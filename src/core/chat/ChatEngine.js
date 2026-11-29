@@ -1,5 +1,8 @@
 import { storage } from '../../services/storage/StorageService';
 import { AIPipeline } from './AIPipeline';
+import { normalizeChat, getDirectPeerId, getChatActivityTimestamp, isTaskParticipant } from './ChatNormalizer';
+import { dedupeDirectSocialChats } from './ChatDeduplicator';
+import { votePoll, POLL_NOT_FOUND, buildToolInputSummary } from './ChatPollManager';
 import chatStorage from '../../services/storage/ChatStorageService';
 import { cleanMessageContent } from '../../features/chat/services/chatService';
 import { extractGroupMemoriesAsync } from '../memory/ContextCompressor'; // T12 Opt-3
@@ -45,32 +48,6 @@ export function deriveChatTitle(content) {
     const words = firstThought.split(/\s+/).filter(Boolean);
     const title = words.slice(0, 6).join(' ');
     return title.length > 48 ? `${title.slice(0, 47)}…` : title;
-}
-
-// T13: Build a human-readable summary of tool input arguments
-function _buildToolInputSummary(toolName, args) {
-    const labels = {
-        run_code: args?.language ? `Running ${args.language} code…` : 'Executing code…',
-        search_docs: `Searching docs: "${args?.query || ''}"`,
-        analyze_code: 'Analyzing code…',
-        web_search: `Searching: "${args?.query || ''}"`,
-        sonar_search: `Web search: "${args?.query || ''}"`,
-        deep_research: `Deep research: "${args?.query || ''}"`,
-        fact_check: `Fact-checking: "${args?.claim || ''}"`,
-        cite_sources: 'Generating citations…',
-        immersive_translate: `Translating to ${args?.targetLang || 'target language'}…`,
-        detect_content_domain: 'Detecting content domain…',
-        execute_math: `Computing: ${args?.expression || ''}`,
-        check_prerequisites: `Checking prerequisites for "${args?.topic || ''}"`,
-        generate_quiz: `Generating quiz on "${args?.topic || ''}"`,
-        track_progress: `Tracking: ${args?.topic || ''} (${args?.status || ''})`,
-        generate_image: `Generating image: "${args?.prompt || ''}"`,
-        color_palette: `Building ${args?.mood || 'custom'} palette`,
-        delegate_task: `Delegating to ${args?.agentId || 'agent'}…`,
-        MEMORY_REQUEST: `Memory request → ${args?.target || ''}: "${args?.topic || ''}"`,
-    };
-    const summary = labels[toolName] || `Running tool: ${toolName}…`;
-    return summary.length > 140 ? `${summary.slice(0, 137)}…` : summary;
 }
 
 /**
@@ -135,7 +112,7 @@ export class ChatEngine {
         this.personas = personas;
         this.chats = this._loadChatsWithMigration();
         void this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
-        const { chats: dedupedChats, changed } = this._dedupeDirectSocialChats(this.chats);
+        const { chats: dedupedChats, changed } = dedupeDirectSocialChats(this.chats, this.personas, this.currentUserId);
         if (changed) {
             this.chats = dedupedChats;
             storage.set(this.storageKey, this.chats);
@@ -157,7 +134,7 @@ export class ChatEngine {
         if (generation !== this._hydrationGeneration) return;
         if (!Array.isArray(hydrated)) return;
 
-        const normalized = hydrated.map(chat => this._normalizeChat(chat)).filter(Boolean);
+        const normalized = hydrated.map(normalizeChat).filter(Boolean);
         if (JSON.stringify(normalized) === JSON.stringify(this.chats)) return;
 
         // A user mutation that happens while IndexedDB is loading is newer than
@@ -168,7 +145,7 @@ export class ChatEngine {
             return;
         }
 
-        this.chats = this._dedupeDirectSocialChats(normalized).chats;
+        this.chats = dedupeDirectSocialChats(normalized, this.personas, this.currentUserId).chats;
         storage.set(this.storageKey, this.chats);
         this._notify();
     }
@@ -187,7 +164,7 @@ export class ChatEngine {
         }
 
         const normalized = loadedChats
-            .map(chat => this._normalizeChat(chat))
+            .map(normalizeChat)
             .filter(Boolean);
 
         // Canonical write-back to keep storage source consistent.
@@ -207,185 +184,6 @@ export class ChatEngine {
         }
 
         return normalized;
-    }
-
-    _normalizeChat(chat) {
-        if (!chat || typeof chat !== 'object' || !chat.id) return null;
-
-        const messages = Array.isArray(chat.messages)
-            ? chat.messages.map(msg => this._normalizeMessage(msg)).filter(Boolean)
-            : [];
-
-        const lastMessage = chat.lastMessage && typeof chat.lastMessage === 'object'
-            ? this._normalizeMessage(chat.lastMessage)
-            : messages[messages.length - 1] || null;
-
-        const createdAt = chat.createdAt || chat.updatedAt || new Date().toISOString();
-        const updatedAt = chat.updatedAt || lastMessage?.timestamp || createdAt;
-        const participants = Array.isArray(chat.participants)
-            ? chat.participants
-            : ['user-me'];
-
-        return {
-            ...chat,
-            name: chat.name || 'New Chat',
-            participants,
-            messages,
-            lastMessage,
-            createdAt,
-            updatedAt,
-            polls: Array.isArray(chat.polls) ? chat.polls : [],
-            pinnedMessages: Array.isArray(chat.pinnedMessages) ? chat.pinnedMessages : [],
-            settings: chat.settings || { muteValues: {} }
-        };
-    }
-
-    _normalizeMessage(message) {
-        if (!message || typeof message !== 'object') return null;
-        if (!message.id || !message.senderId || typeof message.content !== 'string') return null;
-
-        return {
-            ...message,
-            timestamp: message.timestamp || new Date().toISOString(),
-            status: message.status || 'sent',
-            readBy: Array.isArray(message.readBy) ? message.readBy : []
-        };
-    }
-
-    _isTaskParticipant(participantId) {
-        if (!participantId || participantId === this.currentUserId) return false;
-        const persona = this.personas.find(p => p.id === participantId);
-        if (persona?.agentType === 'task-specialist') return true;
-        return String(participantId).startsWith('agent-');
-    }
-
-    _getDirectPeerId(chat) {
-        if (!chat || !Array.isArray(chat.participants)) return null;
-        const uniqueParticipants = [...new Set(chat.participants.filter(Boolean))];
-        if (uniqueParticipants.length !== 2) return null;
-        if (!uniqueParticipants.includes(this.currentUserId)) return null;
-        return uniqueParticipants.find(id => id !== this.currentUserId) || null;
-    }
-
-    _getChatActivityTimestamp(chat) {
-        return chat?.lastMessage?.timestamp || chat?.updatedAt || chat?.createdAt || new Date(0).toISOString();
-    }
-
-    _mergeDirectChatCluster(cluster) {
-        const sorted = [...cluster].sort(
-            (a, b) => new Date(this._getChatActivityTimestamp(b)) - new Date(this._getChatActivityTimestamp(a))
-        );
-        const canonical = sorted[0];
-
-        const messageMap = new Map();
-        sorted.forEach((chat) => {
-            (chat.messages || []).forEach((message) => {
-                const normalized = this._normalizeMessage(message);
-                if (!normalized) return;
-                if (!messageMap.has(normalized.id)) {
-                    messageMap.set(normalized.id, normalized);
-                }
-            });
-        });
-
-        const messages = Array.from(messageMap.values()).sort(
-            (a, b) => new Date(a.timestamp) - new Date(b.timestamp)
-        );
-
-        const mergedPollsMap = new Map();
-        sorted.forEach((chat) => {
-            (chat.polls || []).forEach((poll) => {
-                if (poll?.id && !mergedPollsMap.has(poll.id)) {
-                    mergedPollsMap.set(poll.id, poll);
-                }
-            });
-        });
-
-        const mergedPinnedMessages = Array.from(
-            new Set(sorted.flatMap(chat => Array.isArray(chat.pinnedMessages) ? chat.pinnedMessages : []))
-        );
-
-        const mergedMuteValues = {};
-        sorted.forEach((chat) => {
-            Object.assign(mergedMuteValues, chat?.settings?.muteValues || {});
-        });
-
-        const createdAt = sorted.reduce((earliest, chat) => {
-            const value = chat?.createdAt || chat?.updatedAt;
-            if (!value) return earliest;
-            if (!earliest) return value;
-            return new Date(value) < new Date(earliest) ? value : earliest;
-        }, null) || canonical.createdAt || new Date().toISOString();
-
-        const lastMessage = messages[messages.length - 1] || canonical.lastMessage || null;
-        const updatedAt = lastMessage?.timestamp || canonical.updatedAt || createdAt;
-        const name = canonical.name || sorted.find(chat => chat.name)?.name || 'New Chat';
-        const avatar = canonical.avatar || sorted.find(chat => chat.avatar)?.avatar || null;
-        const admins = Array.from(
-            new Set(sorted.flatMap(chat => Array.isArray(chat.admins) ? chat.admins : []))
-        ).filter(Boolean);
-        if (!admins.includes(this.currentUserId)) {
-            admins.unshift(this.currentUserId);
-        }
-
-        return {
-            ...canonical,
-            name,
-            avatar,
-            participants: [this.currentUserId, this._getDirectPeerId(canonical)].filter(Boolean),
-            admins,
-            messages,
-            lastMessage,
-            createdAt,
-            updatedAt,
-            isPinned: sorted.some(chat => chat.isPinned),
-            isUnread: sorted.some(chat => chat.isUnread),
-            pinnedMessages: mergedPinnedMessages,
-            polls: Array.from(mergedPollsMap.values()),
-            settings: {
-                ...(canonical.settings || {}),
-                muteValues: mergedMuteValues
-            }
-        };
-    }
-
-    _dedupeDirectSocialChats(chats = []) {
-        if (!Array.isArray(chats) || chats.length === 0) {
-            return { chats: [], changed: false };
-        }
-
-        const socialDirectGroups = new Map();
-        const passthrough = [];
-        let changed = false;
-
-        chats.forEach((chat) => {
-            const peerId = this._getDirectPeerId(chat);
-            if (!peerId || this._isTaskParticipant(peerId)) {
-                passthrough.push(chat);
-                return;
-            }
-
-            if (!socialDirectGroups.has(peerId)) {
-                socialDirectGroups.set(peerId, []);
-            }
-            socialDirectGroups.get(peerId).push(chat);
-        });
-
-        const mergedSocialDirectChats = [];
-        socialDirectGroups.forEach((cluster) => {
-            if (cluster.length <= 1) {
-                mergedSocialDirectChats.push(cluster[0]);
-                return;
-            }
-            changed = true;
-            mergedSocialDirectChats.push(this._mergeDirectChatCluster(cluster));
-        });
-
-        const nextChats = [...passthrough, ...mergedSocialDirectChats].sort(
-            (a, b) => new Date(this._getChatActivityTimestamp(b)) - new Date(this._getChatActivityTimestamp(a))
-        );
-
-        return { chats: nextChats, changed };
     }
 
     /**
@@ -572,10 +370,10 @@ export class ChatEngine {
         const isDirect = normalizedParticipantIds.length === 1;
         const directPeerId = isDirect ? normalizedParticipantIds[0] : null;
 
-        if (isDirect && !this._isTaskParticipant(directPeerId)) {
+        if (isDirect && !isTaskParticipant(directPeerId, this.personas, this.currentUserId)) {
             const existingDirectChat = this.chats
-                .filter(chat => this._getDirectPeerId(chat) === directPeerId)
-                .sort((a, b) => new Date(this._getChatActivityTimestamp(b)) - new Date(this._getChatActivityTimestamp(a)))[0];
+                .filter(chat => getDirectPeerId(chat, this.currentUserId) === directPeerId)
+                .sort((a, b) => new Date(getChatActivityTimestamp(b)) - new Date(getChatActivityTimestamp(a)))[0];
 
             if (existingDirectChat) {
                 const needsUpdate = (!existingDirectChat.avatar && avatar) ||
@@ -693,63 +491,13 @@ export class ChatEngine {
     votePoll(chatId, pollId, optionId, action = 'switch') {
         const chatIndex = this.chats.findIndex(c => c.id === chatId);
         if (chatIndex === -1) return;
-        const chat = this.chats[chatIndex];
-
-        const polls = chat.polls || [];
-        const pollIndex = polls.findIndex(p => p.id === pollId);
-        if (pollIndex === -1) return;
-
-        const poll = { ...polls[pollIndex] };
-        const userId = 'user-me';
-
-        // Check if poll has expired
-        if (poll.expiresAt && new Date(poll.expiresAt).getTime() <= Date.now()) {
-            return { success: false, error: 'Poll has expired' };
+        const result = votePoll(this.chats[chatIndex], pollId, optionId, action);
+        if (!result.success) {
+            if (result.error === POLL_NOT_FOUND) return;
+            return { success: false, error: result.error };
         }
 
-        let updatedOptions;
-
-        if (action === 'add') {
-            // Multi-choice: add vote to this option
-            updatedOptions = poll.options.map(opt => {
-                if (opt.id === optionId && !opt.votes?.includes(userId)) {
-                    return { ...opt, votes: [...(opt.votes || []), userId] };
-                }
-                return opt;
-            });
-        } else if (action === 'remove') {
-            // Multi-choice: remove vote from this option
-            updatedOptions = poll.options.map(opt => {
-                if (opt.id === optionId) {
-                    return { ...opt, votes: opt.votes?.filter(v => v !== userId) || [] };
-                }
-                return opt;
-            });
-        } else {
-            // Single choice (switch): remove from all other options, toggle this one
-            const currentlyVoted = poll.options.find(opt => opt.id === optionId && opt.votes?.includes(userId));
-
-            updatedOptions = poll.options.map(opt => {
-                if (opt.id === optionId) {
-                    // Toggle this option
-                    if (currentlyVoted) {
-                        return { ...opt, votes: opt.votes?.filter(v => v !== userId) || [] };
-                    } else {
-                        return { ...opt, votes: [...(opt.votes || []), userId] };
-                    }
-                } else {
-                    // Remove vote from other options (single choice behavior)
-                    return { ...opt, votes: opt.votes?.filter(v => v !== userId) || [] };
-                }
-            });
-        }
-
-        poll.options = updatedOptions;
-
-        const newPolls = [...polls];
-        newPolls[pollIndex] = poll;
-
-        this._replaceChatAt(chatIndex, { ...chat, polls: newPolls });
+        this._replaceChatAt(chatIndex, result.chat);
         this.save();
         return { success: true };
     }
@@ -1065,7 +813,7 @@ export class ChatEngine {
         if (chatIndex === -1) return null;
 
         const msgId = 'tool-evt-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
-        const inputSummary = _buildToolInputSummary(toolName, args);
+        const inputSummary = buildToolInputSummary(toolName, args);
 
         const toolMsg = {
             id: msgId,

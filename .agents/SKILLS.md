@@ -17,7 +17,6 @@ Load only the Skill whose trigger matches the current task. A Skill may be reuse
 | `webapp-testing` | Browser verification using available browser tools or the repository Playwright suite |
 | `ux-audit` | Structured user-experience, accessibility, and interaction flow audits |
 | `ui-ux-pro-max` (global) | General UI/UX design system guidance via global skill (`~/.gemini/config/skills/ui-ux-pro-max`) |
-| `distribution-publisher` (Claude Agent) | Dedicated agent (`~/.claude/agents/distribution-publisher.md`) for MCP/Skill registries, ClawHub, `skills.sh`, GEO/`llms.txt`, and launch copy |
 
 ## Maintenance rules
 

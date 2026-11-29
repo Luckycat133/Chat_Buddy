@@ -39,8 +39,8 @@ npm run test:watch
 # Run tests with coverage report
 npm run test:coverage
 
-# Run e2e tests (Playwright, requires dev server on :5173)
-npx playwright test
+# Run e2e tests (Playwright starts or reuses the local dev server)
+npm run test:e2e
 
 # Prompt regression benchmark
 npm run prompt:bench
@@ -105,7 +105,7 @@ src/
 ├── components/        # Shared UI components
 ├── pages/             # Route pages
 ├── data/              # Static data (personas, locales, skills)
-├── test/              # Test setup (MSW server, crypto mock)
+├── test/              # Browser setup and shared network guard
 └── utils/             # Shared utilities (sanitize, logger, validation)
 ```
 
@@ -455,7 +455,7 @@ All major systems log with prefixes: `[ChatEngine]`, `[AIPipeline]`, `[APIClient
 | `src/services/api/APIClient.js` | HTTP client with retry/timeout |
 | `src/services/storage/StorageService.js` | localStorage abstraction |
 | `src/services/storage/ChatStorageService.js` | IndexedDB chat persistence |
-| `src/test/setupTests.js` | Vitest setup (MSW, crypto mock, cleanup) |
+| `src/test/setup.js` | Browser Vitest setup, storage mocks and cleanup |
 | `src/test/msw/server.js` | MSW server for API mocking in tests |
 
 ### Configuration (safe to modify)
@@ -470,31 +470,16 @@ All major systems log with prefixes: `[ChatEngine]`, `[AIPipeline]`, `[APIClient
 
 ## Testing
 
-### Unit Tests (Vitest + jsdom)
+### Unit tests and coverage
 
-- **Config**: `vitest.config.js` — jsdom environment, `src/test/setupTests.js` setup file
-- **Test files**: `src/**/*.spec.{js,jsx}` (16+ spec files)
-- **Setup**: MSW server for API mocking, crypto.randomUUID mocked to `'uuid-fixed'`, auto-cleanup after each test
-- **Coverage thresholds** (enforced): 85% branches, 90% functions, 90% lines, 90% statements
-- **Coverage targets**: `ChatEngine.js`, `AIPipeline.js`, `chatService.js`, `MessageTimeline.jsx`
+[vitest.config.js](../vitest.config.js) owns the two projects, source globs, exclusions and coverage gates. The browser project uses jsdom and [setup.js](../src/test/setup.js). The server and shared TypeScript tests run in Node with the same [network guard](../src/test/networkSetup.js).
 
-```bash
-npm run test              # Run once
-npm run test:watch        # Watch mode
-npm run test:coverage     # With coverage report (text + HTML)
-```
+- `npm test` runs both projects. `npm run test:watch` starts watch mode.
+- `npm run test:coverage` enforces the 60% thresholds over the configured modules. `npm run test:coverage:all` generates a separate observational report.
 
-### E2E Tests (Playwright)
+### Browser tests
 
-- **Config**: `playwright.config.js` — 4 browser projects (chromium, firefox, safari, mobile-chrome)
-- **Location**: `e2e/app.spec.js`
-- **Screenshots**: Captured in `e2e/screenshots/`
-- Run manually with dev server already running on `:5173`, or via CI (`npm run preview` on `:4173`)
-
-```bash
-# With dev server running on :5173
-npx playwright test
-```
+`npm run test:e2e` discovers the specs in [e2e/](../e2e/). The [Playwright configuration](../playwright.config.js) starts or reuses the local dev server on port 5173. CI builds the app and starts the preview server on port 4173. The cloud acceptance specs also need the seeded API and database configured by [CI](../.github/workflows/ci.yml).
 
 ### Manual Testing
 
@@ -516,12 +501,6 @@ Build command: `npm run build`
 
 按当前任务从 `.agents/SKILLS.md` 选择技能；`.claude/skills` 仅提供发现入口，正文维护在项目现有真源。不要一次加载全部技能。
 
-## 当前任务接续提醒（2026-10-06）
+## 项目接续提示
 
-先读 README.md 当前维护范围与 WEB_TO_IOS_MIGRATION.md；Web 当前以关键修复和迁移为主。产品行为任务加载 .agents/skills/chat-buddy-web-demo-development/SKILL.md 并核对当前代码。保护导出备份与 IndexedDB，VITE_* 不是密钥保管位置；迁移设计、mock、真实浏览器数据往返与 iOS 导入分别留证，按当前任务范围验证。
-
-此处承载静态上下文；不另设只重复文本的 Claude SessionStart 钩子。
-
-## 项目接续钩子（2026-10-03）
-
-本项目 Codex 配置仅用于 SessionStart 的短提示；行为、边界和客户端信任说明见 [.codex/hooks/README.md](.codex/hooks/README.md)。配置自检不等于原生客户端已加载，也不替代当前任务验证。
+[项目规则](../.agents/rules/project-context.md)维护静态提示正文。Codex SessionStart 读取同一份规则，钩子范围与信任说明见[钩子说明](../.codex/hooks/README.md)。

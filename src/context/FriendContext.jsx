@@ -119,73 +119,31 @@ export const FriendProvider = ({ children }) => {
         return friendMeta[friendId] || { starred: false, groupId: null, remark: '', pinned: false };
     }, [friendMeta]);
 
-    // Toggle star status
-    const toggleStar = useCallback((friendId) => {
+    const updateFriendMeta = useCallback((friendId, patch) => {
         setFriendData(prev => {
-            const currentMeta = prev.friendMeta?.[friendId] || {};
+            const current = prev.friendMeta?.[friendId] || {};
             return {
                 ...prev,
-                friendMeta: {
-                    ...prev.friendMeta,
-                    [friendId]: {
-                        ...currentMeta,
-                        starred: !currentMeta.starred
-                    }
-                }
+                friendMeta: { ...prev.friendMeta, [friendId]: { ...current, ...patch(current) } }
             };
         });
     }, [setFriendData]);
 
-    // Set remark name
+    const toggleStar = useCallback(friendId => {
+        updateFriendMeta(friendId, current => ({ starred: !current.starred }));
+    }, [updateFriendMeta]);
+
+    const togglePinned = useCallback(friendId => {
+        updateFriendMeta(friendId, current => ({ pinned: !current.pinned }));
+    }, [updateFriendMeta]);
+
     const setRemark = useCallback((friendId, remark) => {
-        setFriendData(prev => {
-            const currentMeta = prev.friendMeta?.[friendId] || {};
-            return {
-                ...prev,
-                friendMeta: {
-                    ...prev.friendMeta,
-                    [friendId]: {
-                        ...currentMeta,
-                        remark: remark.slice(0, 20) // Max 20 chars
-                    }
-                }
-            };
-        });
-    }, [setFriendData]);
+        updateFriendMeta(friendId, () => ({ remark: remark.slice(0, 20) }));
+    }, [updateFriendMeta]);
 
-    // Set friend group
     const setFriendGroup = useCallback((friendId, groupId) => {
-        setFriendData(prev => {
-            const currentMeta = prev.friendMeta?.[friendId] || {};
-            return {
-                ...prev,
-                friendMeta: {
-                    ...prev.friendMeta,
-                    [friendId]: {
-                        ...currentMeta,
-                        groupId
-                    }
-                }
-            };
-        });
-    }, [setFriendData]);
-
-    // Toggle pinned status
-    const togglePinned = useCallback((friendId) => {
-        setFriendData(prev => {
-            const currentMeta = prev.friendMeta?.[friendId] || {};
-            return {
-                ...prev,
-                friendMeta: {
-                    ...prev.friendMeta,
-                    [friendId]: {
-                        ...currentMeta,
-                        pinned: !currentMeta.pinned
-                    }
-                }
-            };
-        });
-    }, [setFriendData]);
+        updateFriendMeta(friendId, () => ({ groupId }));
+    }, [updateFriendMeta]);
 
     // Get display name (remark or original name)
     const getDisplayName = useCallback((friend, language = 'en') => {
@@ -233,20 +191,8 @@ export const FriendProvider = ({ children }) => {
     }, [friendMeta]);
 
     const setSignature = useCallback((friendId, signature) => {
-        setFriendData(prev => {
-            const currentMeta = prev.friendMeta?.[friendId] || {};
-            return {
-                ...prev,
-                friendMeta: {
-                    ...prev.friendMeta,
-                    [friendId]: {
-                        ...currentMeta,
-                        signature: signature.slice(0, 50)
-                    }
-                }
-            };
-        });
-    }, [setFriendData]);
+        updateFriendMeta(friendId, () => ({ signature: signature.slice(0, 50) }));
+    }, [updateFriendMeta]);
 
     // ========== Interaction Records ==========
 

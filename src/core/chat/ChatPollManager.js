@@ -3,10 +3,12 @@
  * 处理聊天中的投票逻辑，从 ChatEngine.js 提取。
  */
 
+export const POLL_NOT_FOUND = 'Poll not found';
+
 export function votePoll(chat, pollId, optionId, action = 'switch', userId = 'user-me') {
   const polls = chat.polls || [];
   const pollIndex = polls.findIndex(p => p.id === pollId);
-  if (pollIndex === -1) return { success: false, error: 'Poll not found', chat };
+  if (pollIndex === -1) return { success: false, error: POLL_NOT_FOUND, chat };
 
   const poll = { ...polls[pollIndex] };
 
@@ -68,8 +70,11 @@ export function buildToolInputSummary(toolName, args) {
     check_prerequisites: `Checking prerequisites for "${args?.topic || ''}"`,
     generate_quiz: `Generating quiz on "${args?.topic || ''}"`,
     track_progress: `Tracking: ${args?.topic || ''} (${args?.status || ''})`,
+    generate_image: `Generating image: "${args?.prompt || ''}"`,
+    color_palette: `Building ${args?.mood || 'custom'} palette`,
     delegate_task: `Delegating to ${args?.agentId || 'agent'}…`,
     MEMORY_REQUEST: `Memory request → ${args?.target || ''}: "${args?.topic || ''}"`,
   };
-  return labels[toolName] || `Running tool: ${toolName}…`;
+  const summary = labels[toolName] || `Running tool: ${toolName}…`;
+  return summary.length > 140 ? `${summary.slice(0, 137)}…` : summary;
 }

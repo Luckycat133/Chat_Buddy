@@ -6,7 +6,7 @@ import {
   memoryGrants,
   memoryItems,
 } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 import {
@@ -32,13 +32,7 @@ export function registerMemoryRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const rows = await db
         .select()
         .from(memoryItems)
@@ -66,13 +60,7 @@ export function registerMemoryRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const id = newId<string>();
       await db.insert(memoryItems).values({
         id,
@@ -107,13 +95,7 @@ export function registerMemoryRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const [mem] = await db
         .select()
         .from(memoryItems)
@@ -159,13 +141,7 @@ export function registerMemoryRoutes(app: FastifyInstance): void {
         .object({ supersedeWithMemoryId: z.string().uuid() })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const [mem] = await db
         .select()
         .from(memoryItems)

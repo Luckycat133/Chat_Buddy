@@ -9,7 +9,7 @@ import {
   groupInvitations,
   worldEvents,
 } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { findRelationship } from './social.js';
@@ -34,13 +34,7 @@ export function registerConversationRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       // Repair receipts may refer to older conversations excluded from the
       // default newest-200 list. Narrow, never broaden, the same permissions.
       const { ids } = z.object({
@@ -88,13 +82,7 @@ export function registerConversationRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request, reply) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const body = z
         .object({
           type: z.enum(['direct', 'group']),

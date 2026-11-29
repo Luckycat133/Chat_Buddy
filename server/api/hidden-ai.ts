@@ -16,7 +16,7 @@ import {
   conversations,
   messages,
 } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { serverEnv } from '../config.js';
 
@@ -34,13 +34,7 @@ export function registerHiddenAiRoutes(app: FastifyInstance): void {
         .object({ with: z.string().uuid() })
         .parse(request.query);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
 
       // Membership-authorized read: the caller and the requested peer must
       // both be members of the same hidden_ai_direct conversation. Humans

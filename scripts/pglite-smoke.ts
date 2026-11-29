@@ -32,7 +32,6 @@ const results: SmokeResult[] = [];
 function record(step: string, ok: boolean, detail?: string): void {
   results.push({ step, ok, detail });
   if (!ok) process.exitCode = 1;
-  // eslint-disable-next-line no-console
   console.log(`${ok ? '✓' : '✗'} ${step}${detail ? ` — ${detail}` : ''}`);
 }
 
@@ -274,7 +273,6 @@ async function main(): Promise<void> {
 
   const passed = results.filter((r) => r.ok).length;
   const failed = results.length - passed;
-  // eslint-disable-next-line no-console
   console.log(`\n${passed}/${results.length} smoke steps passed`);
   if (failed > 0) {
     process.exitCode = 1;
@@ -285,7 +283,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  // eslint-disable-next-line no-console
   console.error('pglite smoke failed', err);
   process.exit(1);
 });

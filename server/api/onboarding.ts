@@ -12,7 +12,7 @@ import {
   relationships,
   worldEvents,
 } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { MIRA_WELCOME_MESSAGE_KEY } from '../../shared/contracts/message.js';
@@ -52,13 +52,7 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const convo = await loadOnboardingConversation(db, actorId);
       if (!convo) return { state: 'welcome' as OnboardingState, facts: {} };
       return parseSnapshot(convo);
@@ -70,8 +64,7 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
+      const actorId = requireActorId(request);
       const convo = await ensureOnboardingConversation(db, actorId);
       if (convo.status !== 'active') throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
       const [welcome] = await db
@@ -98,8 +91,7 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
     '/v1/onboarding/read',
     { preHandler: requireAuth },
     async (request) => {
-      const actorId = request.requestContext.actorId;
-      if (!actorId) throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
+      const actorId = requireActorId(request);
       const { conversationId, messageId } = z.object({
         conversationId: z.string().uuid(),
         messageId: z.string().uuid(),
@@ -134,13 +126,7 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const convo = await ensureOnboardingConversation(db, actorId);
       const snapshot = parseSnapshot(convo);
       if (!ONBOARDING_STATES.includes(snapshot.state)) {

@@ -11,7 +11,7 @@ npm run dev              # 开发服务 (http://localhost:5173)
 npm run build            # 生产构建 (输出 dist/)
 npm run lint             # ESLint 校验
 npm run test             # Vitest + jsdom 单元测试
-npx playwright test      # E2E 测试（需先启 :5173 开发服务）
+npm run test:e2e         # E2E 测试，Playwright 自动启动或复用本地开发服务
 npm run prompt:bench     # Prompt 回归评测
 ```
 

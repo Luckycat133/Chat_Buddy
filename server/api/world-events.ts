@@ -13,8 +13,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { worldEvents } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
-import { ApiError, ApiErrorCodes } from '../errors.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 
 export function registerWorldEventRoutes(app: FastifyInstance): void {
   app.get(
@@ -29,13 +28,7 @@ export function registerWorldEventRoutes(app: FastifyInstance): void {
         })
         .parse(request.query);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const types = q.types?.split(',').filter(Boolean) ?? [];
       const conditions = [] as Array<ReturnType<typeof eq> | ReturnType<typeof sql>>;
       conditions.push(eq(worldEvents.actorId, actorId));

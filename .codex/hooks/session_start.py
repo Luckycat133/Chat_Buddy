@@ -5,7 +5,6 @@ import json
 import sys
 from pathlib import Path
 
-CONTEXT = '先读 README.md 当前维护范围与 WEB_TO_IOS_MIGRATION.md；Web 当前以关键修复和迁移为主。产品行为任务加载 .agents/skills/chat-buddy-web-demo-development/SKILL.md 并核对当前代码。保护导出备份与 IndexedDB，VITE_* 不是密钥保管位置；迁移设计、mock、真实浏览器数据往返与 iOS 导入分别留证，按当前任务范围验证。'
 ROOT = Path(__file__).resolve().parents[2]
 
 def in_project(raw):
@@ -31,8 +30,16 @@ def main():
             if (isinstance(data, dict) and data.get('hook_event_name') == 'SessionStart'
                     and data.get('source') in ('startup', 'resume', 'compact', 'clear')
                     and in_project(data.get('cwd')) and in_project(str(Path.cwd()))):
-                result = {'hookSpecificOutput': {'hookEventName': 'SessionStart',
-                                                'additionalContext': CONTEXT}}
+                # Both clients use the same bounded, project-owned reminder.
+                rule = ROOT / '.agents/rules/project-context.md'
+                if rule.resolve(strict=True) == rule:
+                    with rule.open(encoding='utf-8') as stream:
+                        source = stream.read(1025)
+                    _, separator, context = source.partition('\n---\n')
+                    context = context.strip()
+                    if len(source) <= 1024 and separator and 0 < len(context) <= 500:
+                        result = {'hookSpecificOutput': {'hookEventName': 'SessionStart',
+                                                        'additionalContext': context}}
     except (ValueError, TypeError, OSError, RuntimeError):
         pass
     print(json.dumps(result, ensure_ascii=False))

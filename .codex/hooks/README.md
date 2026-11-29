@@ -1,6 +1,6 @@
 # 项目 SessionStart 提示
 
-2026-10-03：仅在 startup/resume/compact/clear 注入本项目的短接续提示。配置为 `.codex/hooks.json`，实现为 `session_start.py`；提示内容及来源指针可直接在脚本顶部审阅。
+2026-10-03：仅在 startup/resume/compact/clear 注入本项目的短接续提示。配置为 `.codex/hooks.json`，实现为 `session_start.py`；提示正文统一维护在 [project-context.md](../../.agents/rules/project-context.md)。
 
 - 只用 Python 标准库；不读对话、密钥、业务数据或 Git index，不写状态、不联网、不启动模型/引擎，不自动运行测试。
 - 3 秒超时，additionalContextLimit=500；输出仅为 SessionStart additionalContext，不阻断，不改权限，不增加 Stop 续跑。

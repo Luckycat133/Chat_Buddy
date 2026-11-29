@@ -9,7 +9,7 @@ import {
   relationships,
   worldEvents,
 } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 
@@ -305,14 +305,6 @@ export function registerMomentRoutes(app: FastifyInstance): void {
 }
 
 /* ----------------------------- authorization ------------------------------ */
-
-function requireActorId(request: { requestContext: { actorId?: string | null } }): string {
-  const actorId = request.requestContext.actorId;
-  if (!actorId) {
-    throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-  }
-  return actorId;
-}
 
 function requireGraphId(request: { requestContext: { socialGraphId?: string | null } }): string {
   const graphId = request.requestContext.socialGraphId;

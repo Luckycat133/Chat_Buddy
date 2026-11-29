@@ -9,7 +9,7 @@ import {
   worldEvents,
 } from '../../db/schema.js';
 import { actorGraphId } from '../services/graph.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 
@@ -34,13 +34,7 @@ export function registerFriendRequestRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const senderId = request.requestContext.actorId;
-      if (!senderId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const senderId = requireActorId(request);
       if (senderId === body.recipientActorId) {
         throw new ApiError(
           ApiErrorCodes.ValidationFailed,
@@ -150,13 +144,7 @@ export function registerFriendRequestRoutes(app: FastifyInstance): void {
         .parse(request.body);
 
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
 
       const [reqRow] = await db
         .select()
@@ -253,13 +241,7 @@ export function registerFriendRequestRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const rows = await db
         .select()
         .from(friendRequests)

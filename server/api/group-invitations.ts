@@ -9,7 +9,7 @@ import {
   groupInvitations,
   worldEvents,
 } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { ensureSameTemplateIdentityLink } from './social.js';
 import { newId } from '../../shared/contracts/ids.js';
@@ -44,13 +44,7 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
         .parse(request.body);
 
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
 
       const decided = await db.transaction(async (tx) => {
         const [inv] = await tx

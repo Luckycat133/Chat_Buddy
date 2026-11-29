@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { accounts, actorCapabilitySettings, toolExecutions } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 import {
@@ -36,10 +36,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-      }
+      const actorId = requireActorId(request);
       const [settings] = await db
         .select()
         .from(actorCapabilitySettings)
@@ -125,13 +122,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       // Browser approximate location requires the user-gesture consent flag;
       // without it the server refuses rather than silently geolocating.
       if (body.location && body.consent !== true) {
@@ -220,13 +211,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         .object({ query: z.string().min(1).max(400) })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const id = newId<string>();
       await db.insert(toolExecutions).values({
         id,
@@ -270,13 +255,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const id = newId<string>();
       await db.insert(toolExecutions).values({
         id,
@@ -320,10 +299,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         .object({ provider: z.literal('demo') })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-      }
+      const actorId = requireActorId(request);
       const now = new Date();
       await db
         .insert(actorCapabilitySettings)
@@ -356,10 +332,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-      }
+      const actorId = requireActorId(request);
       const [settings] = await db
         .select()
         .from(actorCapabilitySettings)
@@ -411,10 +384,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-      }
+      const actorId = requireActorId(request);
       const [settings] = await db
         .select()
         .from(actorCapabilitySettings)
@@ -451,10 +421,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         )
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-      }
+      const actorId = requireActorId(request);
       const now = new Date();
       await db
         .insert(actorCapabilitySettings)
@@ -522,13 +489,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const id = newId<string>();
       await db.insert(toolExecutions).values({
         id,
@@ -581,13 +542,7 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const id = newId<string>();
       await db.insert(toolExecutions).values({
         id,

@@ -3,7 +3,7 @@ import { and, asc, eq, gt, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { actors, proactiveIntents, worldEvents } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { ProactiveStatus } from '../../shared/contracts/enums.js';
@@ -60,13 +60,7 @@ export function registerProactiveRoutes(app: FastifyInstance): void {
         })
         .parse(request.body);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       if (new Date(body.expiresAt).getTime() <= new Date(body.notBefore).getTime()) {
         throw new ApiError(
           ApiErrorCodes.ValidationFailed,
@@ -149,10 +143,7 @@ export function registerProactiveRoutes(app: FastifyInstance): void {
         .object({ id: z.string().uuid() })
         .parse(request.params);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-      }
+      const actorId = requireActorId(request);
       const [intent] = await db
         .select()
         .from(proactiveIntents)
@@ -187,13 +178,7 @@ export function registerProactiveRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const rows = await db
         .select()
         .from(proactiveIntents)
@@ -219,13 +204,7 @@ export function registerProactiveRoutes(app: FastifyInstance): void {
         .object({ id: z.string().uuid() })
         .parse(request.params);
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
       const [intent] = await db
         .select()
         .from(proactiveIntents)

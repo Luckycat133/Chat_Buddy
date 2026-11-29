@@ -153,18 +153,22 @@ test.describe('Chat Buddy UX acceptance', () => {
   });
 
   test('creates a chat with the keyboard and sends a message through the real UI', async ({ page }) => {
-    let aiRequestCount = 0;
-    let aiRequestBody = null;
+    const chatRequests = [];
+    const memoryRequests = [];
     await page.route('**/chat/completions', async route => {
-      aiRequestCount += 1;
-      aiRequestBody = route.request().postDataJSON();
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: 'Use items[0].' } }],
-        }),
-      });
+      const body = route.request().postDataJSON();
+      if (body.stream) {
+        chatRequests.push(body);
+        await route.fulfill({
+          contentType: 'text/event-stream',
+          body: 'data: {"choices":[{"delta":{"content":"Use items[0]."}}]}\n\ndata: [DONE]\n\n',
+        });
+      } else {
+        memoryRequests.push(body);
+        await route.fulfill({
+          json: { choices: [{ message: { role: 'assistant', content: '{"facts":[]}' } }] },
+        });
+      }
     });
 
     await openReady(page, '/create');
@@ -178,12 +182,16 @@ test.describe('Chat Buddy UX acceptance', () => {
 
     const composer = page.getByRole('textbox', { name: 'Type a message...' });
     await composer.fill('UX acceptance message: items[1]');
+    await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+    await page.getByRole('button', { name: '😀', exact: true }).click();
+    await expect(composer).toHaveValue('UX acceptance message: items[1]😀');
     await composer.press('Enter');
-    await expect(page.getByText('UX acceptance message: items[1]', { exact: true })).toBeVisible();
+    await expect(page.getByText('UX acceptance message: items[1]😀', { exact: true })).toBeVisible();
     await expect(page.getByText('Use items[0].', { exact: true })).toBeVisible({ timeout: 10_000 });
-    await page.waitForTimeout(500);
-    expect(aiRequestCount).toBe(1);
-    expect(aiRequestBody?.model).toBe('chat-buddy-e2e-model');
+    expect(chatRequests).toHaveLength(1);
+    expect(chatRequests[0].model).toBe('chat-buddy-e2e-model');
+    expect(memoryRequests).toHaveLength(1);
+    expect(memoryRequests[0].messages[0].content).toContain('extract durable');
   });
 
   test('shows a model-directed tool call and uses one synthesis follow-up', async ({ page }) => {

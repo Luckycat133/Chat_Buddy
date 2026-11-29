@@ -60,7 +60,7 @@ function authGet(url: string) {
     method: 'GET',
     url,
     headers: { authorization: `Bearer ${accessToken}` },
-  }) as Promise<{ statusCode: number; json: () => any }>;
+  });
 }
 
 function authPost(url: string, body: Record<string, unknown>) {
@@ -69,7 +69,7 @@ function authPost(url: string, body: Record<string, unknown>) {
     url,
     headers: { authorization: `Bearer ${accessToken}` },
     payload: body,
-  }) as Promise<{ statusCode: number; json: () => any }>;
+  });
 }
 
 async function insertMoment(

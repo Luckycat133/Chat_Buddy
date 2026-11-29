@@ -9,7 +9,7 @@ import {
   messages,
   worldEvents,
 } from '../../db/schema.js';
-import { requireAuth } from '../auth/middleware.js';
+import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import {
   appendConversationMessage,
@@ -55,13 +55,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
         .parse(request.body);
 
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
 
       const result = await withConversationWrite(db, params.conversationId, async (tx, conversation) => {
         if (!conversation || conversation.status !== 'active') {
@@ -115,13 +109,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
         .parse(request.query);
 
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
 
       // Check conversation visibility and membership in the same statement
       // as the history read, so deletion cannot race the authorization check.
@@ -163,13 +151,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
         .parse(request.body ?? {});
 
       const db = request.server.db as Database;
-      const actorId = request.requestContext.actorId;
-      if (!actorId) {
-        throw new ApiError(
-          ApiErrorCodes.Forbidden,
-          'No actor bound to session',
-        );
-      }
+      const actorId = requireActorId(request);
 
       const closed = await withConversationWrite(db, params.conversationId, async (tx, conversation) => {
         if (!conversation || conversation.status !== 'active' || conversation.type === 'hidden_ai_direct') return null;

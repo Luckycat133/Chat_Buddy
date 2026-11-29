@@ -58,6 +58,14 @@ async function authenticate(
   request.requestContext.socialGraphId = actor?.socialGraphId ?? null;
 }
 
+export function requireActorId(request: FastifyRequest): string {
+  const actorId = request.requestContext.actorId;
+  if (!actorId) {
+    throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
+  }
+  return actorId;
+}
+
 export function requireBearerToken(request: FastifyRequest): string {
   const token = readBearerToken(request);
   if (!token) {
