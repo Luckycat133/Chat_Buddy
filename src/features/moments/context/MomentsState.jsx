@@ -25,7 +25,7 @@ export const useMomentsState = () => {
 };
 
 export const MomentsStateProvider = ({ children }) => {
-    const [momentsData, setMomentsData] = useLocalStorage('chat-buddy-moments', DEFAULT_MOMENTS_DATA);
+    const [storedMoments, setMomentsData] = useLocalStorage('chat-buddy-moments', DEFAULT_MOMENTS_DATA);
     const [imageApiKey, setImageApiKey] = useState('');
     const cloudMode = cloudEnabled();
     const [actorNames, setActorNames] = useState({});
@@ -33,19 +33,23 @@ export const MomentsStateProvider = ({ children }) => {
     const [cloudFeedLoading, setCloudFeedLoading] = useState(cloudMode);
     const [cloudFeedError, setCloudFeedError] = useState(null);
 
+    // The first cloud page is authoritative. Cached local posts cannot be shown
+    // while it is loading, including the first render before effects run.
+    const waitingForFirstPage = cloudMode && cloudFeedLoading && !cloudFeedCursor;
+    const momentsData = waitingForFirstPage ? { ...storedMoments, posts: [] } : storedMoments;
+
     useEffect(() => {
-        if (!Object.hasOwn(momentsData, 'imageApiKey')) return;
+        if (!Object.hasOwn(storedMoments, 'imageApiKey')) return;
         setMomentsData(({ imageApiKey: _legacyKey, ...rest }) => rest);
-    }, [momentsData, setMomentsData]);
+    }, [storedMoments, setMomentsData]);
 
     useEffect(() => {
         if (!cloudMode) return undefined;
 
         let cancelled = false;
-        setCloudFeedLoading(true);
-        setCloudFeedError(null);
-        setMomentsData(prev => ({ ...prev, posts: [] }));
-
+        // Discard the previous local snapshot once. Posts created during the
+        // request must survive an initial fetch failure.
+        setMomentsData(prev => prev.posts?.length ? { ...prev, posts: [] } : prev);
         Promise.all([
             fetchCloudActorNames(),
             fetchCloudMomentFeed({ limit: 20 }),
@@ -73,9 +77,7 @@ export const MomentsStateProvider = ({ children }) => {
         return () => {
             cancelled = true;
         };
-    // setMomentsData is recreated by useLocalStorage; cloudMode is the stable trigger.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [cloudMode]);
+    }, [cloudMode, setMomentsData]);
 
     const loadMoreMoments = useCallback(async () => {
         if (!cloudMode || !cloudFeedCursor || cloudFeedLoading) return;

@@ -231,6 +231,21 @@ describe('Moments cloud wiring', () => {
         expect(latest.cloudFeedCursor).toBe('next-page');
     });
 
+    it('hides stale local posts before the first cloud request starts', () => {
+        setLocalPosts([localPost()]);
+        mocks.fetchCloudMomentFeed.mockReturnValueOnce(new Promise(() => {}));
+        const firstPaints = [];
+        function ProbeFirstPaint() {
+            const { posts } = useMomentsState();
+            React.useLayoutEffect(() => { firstPaints.push(posts.map(post => post.id)); }, [posts]);
+            return null;
+        }
+
+        render(React.createElement(MomentsStateProvider, null, React.createElement(ProbeFirstPaint)));
+        expect(firstPaints[0]).toEqual([]);
+        expect(mocks.fetchCloudMomentFeed).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps cloud feed failures empty instead of restoring local fake data', async () => {
         setLocalPosts([localPost()]);
         mocks.fetchCloudMomentFeed.mockRejectedValueOnce(new Error('feed unavailable'));

@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.7] - 2026-11-29
+
+- Device sessions and schedule panels now keep the latest refresh result. Cloud Moments hides local posts while the initial cloud feed is pending.
+
 ## [0.5.6] - 2026-11-28
 
 - Reopen deleted private chats only when the complete original history and ownership are verifiable on the server. Preserve original authors and reply links. Hard-deleted, shared, or unverified chat histories are not recoverable.

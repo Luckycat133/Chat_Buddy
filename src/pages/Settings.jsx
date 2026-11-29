@@ -19,7 +19,6 @@ import CheckInPanel from '../components/CheckInPanel';
 import DailyTaskPanel from '../components/DailyTaskPanel';
 import { useOnboarding } from '../hooks/useOnboarding';
 import AccentColorPicker from '../components/AccentColorPicker';
-import MessageSearchPanel from '../features/chat/components/MessageSearchPanel';
 import { clearAllAppData, exportAllData, importData } from '../config/apiConfig';
 import { downloadPortablePreferences } from "../config/portablePreferences";
 import CharacterMemoryPanel from '../components/CharacterMemoryPanel';
@@ -28,6 +27,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { APP_VERSION } from '../utils/appVersion';
 import { DeviceSessionsPanel, TodaySchedulePanel } from '../components/SettingsP1Panels';
 
+const MessageSearchPanel = React.lazy(() => import('../features/chat/components/MessageSearchPanel'));
 const BackgroundSettingsModal = React.lazy(() => import('../features/background/BackgroundSettingsModal'));
 const ApiConfigPanel = React.lazy(() => import('../components/ApiConfigPanel'));
 const KnowledgeBasePanel = React.lazy(() => import('../components/KnowledgeBasePanel'));
@@ -468,13 +468,15 @@ export default function Settings() {
             {showCheckIn && <CheckInPanel onClose={() => setShowCheckIn(false)} />}
             {showDailyTasks && <DailyTaskPanel onClose={() => setShowDailyTasks(false)} />}
             {showSearch && (
-                <MessageSearchPanel
-                    onClose={() => setShowSearch(false)}
-                    onSelectMessage={(chatId, messageId) => {
-                        setShowSearch(false);
-                        navigate(`/chat/${chatId}`, { state: { targetMessageId: messageId } });
-                    }}
-                />
+                <Suspense fallback={<span role="status" className="sr-only">{t('loading')}</span>}>
+                    <MessageSearchPanel
+                        onClose={() => setShowSearch(false)}
+                        onSelectMessage={(chatId, messageId) => {
+                            setShowSearch(false);
+                            navigate(`/chat/${chatId}`, { state: { targetMessageId: messageId } });
+                        }}
+                    />
+                </Suspense>
             )}
             {showApiConfig && (
                 <Suspense fallback={null}>

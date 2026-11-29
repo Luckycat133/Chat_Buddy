@@ -56,7 +56,7 @@ If you configure the provider inside the Settings panel instead of `.env`, the A
 | `npm run lint` | Run ESLint |
 | `npm run test` | Run the Vitest suite once |
 | `npm run test:watch` | Start Vitest in watch mode |
-| `npm run test:coverage` | Enforce the 60% gate on regression-critical logic |
+| `npm run test:coverage` | Run the same 60% coverage gate as CI and generate its coverage artifact |
 | `npm run test:coverage:all` | Generate an observational whole-repository report without a threshold |
 | `npm run test:e2e` | Run the Playwright end-to-end suite |
 | `npm run stress` | Run the UI stress script |
@@ -138,7 +138,7 @@ VITE_AI_MODEL=deepseek-chat
 | `npm run lint` | 运行 ESLint |
 | `npm run test` | 单次运行 Vitest 测试 |
 | `npm run test:watch` | 以监听模式运行 Vitest |
-| `npm run test:coverage` | 对安全、数据与聊天核心逻辑执行 60% 覆盖率门禁 |
+| `npm run test:coverage` | 执行与 CI 相同的 60% 覆盖率检查，并生成覆盖率报告 |
 | `npm run test:coverage:all` | 生成无门槛的全仓覆盖率观测报告 |
 | `npm run test:e2e` | 运行 Playwright 端到端测试 |
 | `npm run stress` | 运行 UI 压力脚本 |

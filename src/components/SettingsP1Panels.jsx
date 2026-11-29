@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CalendarDays, Laptop, RefreshCw, Trash2 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { authedCloudFetch } from '../api/cloud-adapter.js';
@@ -11,6 +11,30 @@ async function jsonRequest(path, init = {}) {
     throw new Error(body?.error?.message || `HTTP ${response.status}`);
   }
   return body;
+}
+
+function usePanelData(path) {
+  const [data, setData] = useState(null);
+  const [status, setStatus] = useState('loading');
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    jsonRequest(path).then(body => {
+      if (!active) return;
+      setData(body);
+      setStatus('ready');
+    }).catch(error => {
+      if (active) setStatus(error.message || 'error');
+    });
+    return () => { active = false; };
+  }, [path, revision]);
+
+  const refresh = () => {
+    setStatus('loading');
+    setRevision(current => current + 1);
+  };
+  return { data, status, setStatus, refresh };
 }
 
 function formatDeviceTime(value, language, t) {
@@ -28,30 +52,16 @@ function formatDeviceTime(value, language, t) {
 
 export function DeviceSessionsPanel() {
   const { t, language } = useLanguage();
-  const [items, setItems] = useState([]);
-  const [status, setStatus] = useState('loading');
+  const { data, status, setStatus, refresh } = usePanelData('/v1/auth/sessions');
+  const items = Array.isArray(data?.items) ? data.items : [];
   const [busyId, setBusyId] = useState(null);
-
-  const load = useCallback(async () => {
-    setStatus('loading');
-    try {
-      const body = await jsonRequest('/v1/auth/sessions');
-      setItems(Array.isArray(body.items) ? body.items : []);
-      setStatus('ready');
-    } catch (error) {
-      setStatus(error.message || 'error');
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
 
   const revoke = async (item) => {
     if (item.current || !window.confirm(t('revoke_session'))) return;
     setBusyId(item.id);
     try {
       await jsonRequest(`/v1/auth/sessions/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      setStatus(t('session_revoked'));
-      await load();
+      refresh();
     } catch (error) {
       setStatus(error.message || t('session_revoke_failed'));
     } finally {
@@ -67,7 +77,7 @@ export function DeviceSessionsPanel() {
           <h2 className="font-bold text-[var(--color-text-primary)]">{t('device_sessions')}</h2>
           <p className="text-xs text-[var(--color-text-secondary)] mt-1">{t('device_sessions_desc')}</p>
         </div>
-        <button type="button" className="btn btn-ghost btn-icon ml-auto" onClick={load} aria-label={t('refresh_sessions')}>
+        <button type="button" className="btn btn-ghost btn-icon ml-auto" onClick={refresh} aria-label={t('refresh_sessions')}>
           <RefreshCw size={16} className={status === 'loading' ? 'animate-spin' : ''} />
         </button>
       </div>
@@ -106,21 +116,8 @@ export function DeviceSessionsPanel() {
 
 export function TodaySchedulePanel() {
   const { t, language } = useLanguage();
-  const [data, setData] = useState(null);
-  const [status, setStatus] = useState('loading');
+  const { data, status, setStatus, refresh } = usePanelData('/v1/capabilities/calendar/today');
   const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    setStatus('loading');
-    try {
-      setData(await jsonRequest('/v1/capabilities/calendar/today'));
-      setStatus('ready');
-    } catch (error) {
-      setStatus(error.message || 'error');
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
 
   const connect = async () => {
     setBusy(true);
@@ -130,7 +127,7 @@ export function TodaySchedulePanel() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ provider: 'demo' }),
       });
-      await load();
+      refresh();
     } catch (error) {
       setStatus(error.message || t('calendar_connect_failed'));
     } finally {
@@ -154,7 +151,7 @@ export function TodaySchedulePanel() {
           <h2 className="font-bold text-[var(--color-text-primary)]">{t('today_schedule')}</h2>
           <p className="text-xs text-[var(--color-text-secondary)] mt-1">{t('today_schedule_desc')}</p>
         </div>
-        <button type="button" className="btn btn-ghost btn-icon ml-auto" onClick={load} aria-label={t('refresh_sessions')}>
+        <button type="button" className="btn btn-ghost btn-icon ml-auto" onClick={refresh} aria-label={t('refresh_sessions')}>
           <RefreshCw size={16} className={status === 'loading' ? 'animate-spin' : ''} />
         </button>
       </div>

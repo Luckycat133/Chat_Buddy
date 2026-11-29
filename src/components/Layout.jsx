@@ -9,8 +9,8 @@ import { useOnboarding } from '../hooks/useOnboarding';
 import KeyboardShortcutsModal from './KeyboardShortcutsModal';
 import { cloudEnabled } from '../api/cloud-adapter';
 import OnboardingTutorial from './OnboardingTutorial';
-import MessageSearchPanel from '../features/chat/components/MessageSearchPanel';
 
+const MessageSearchPanel = React.lazy(() => import('../features/chat/components/MessageSearchPanel'));
 const BackgroundLayer = React.lazy(() => import('../features/background/BackgroundLayer'));
 
 export default function Layout() {
@@ -148,13 +148,15 @@ export default function Layout() {
 
             {/* Global Search (Ctrl+K) */}
             {showGlobalSearch && (
-                <MessageSearchPanel
-                    onClose={() => setShowGlobalSearch(false)}
-                    onSelectMessage={(chatId, messageId) => {
-                        setShowGlobalSearch(false);
-                        navigate(`/chat/${chatId}`, { state: { targetMessageId: messageId } });
-                    }}
-                />
+                <Suspense fallback={<span role="status" className="sr-only">{t('loading')}</span>}>
+                    <MessageSearchPanel
+                        onClose={() => setShowGlobalSearch(false)}
+                        onSelectMessage={(chatId, messageId) => {
+                            setShowGlobalSearch(false);
+                            navigate(`/chat/${chatId}`, { state: { targetMessageId: messageId } });
+                        }}
+                    />
+                </Suspense>
             )}
 
             {/* Onboarding Tutorial */}

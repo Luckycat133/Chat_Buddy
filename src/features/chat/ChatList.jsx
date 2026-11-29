@@ -236,7 +236,7 @@ export default function ChatList() {
             activeTab,
             ({ meta }) => meta.type === 'social',
         );
-    }, [chats, getChatMetadata, searchTerm, activeTab]);
+    }, [chats, getChatMetadata, searchTerm, activeTab, friendMeta, personas]);
 
     // Memoize event handlers
     const handleContextMenu = useCallback((e, chatId) => {
