@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 import { cn } from '../../../../utils/cn';
 import { useLanguage } from '../../../../context/LanguageContext';
-import { formatTimeSeparator, shouldShowTimeSeparator } from '../../../../utils/formatTime';
+import MessageTimeSeparator from '../MessageTimeSeparator';
+import { shouldShowTimeSeparator } from '../../../../utils/formatTime';
 import { PortableAttachmentSchema } from '../../../../../shared/contracts/portable-backup';
 import TTSButton from '../TTSButton';
 
@@ -142,11 +143,7 @@ export default function CloudMessageTimeline({ messages, actorMap, currentActorI
       {items.map((item) => (
         <React.Fragment key={item.key}>
           {item.showTimeSeparator && (
-            <div className="flex justify-center my-6">
-              <span className="px-3 py-1 bg-[var(--color-bg-active)] text-[var(--color-text-muted)] text-[11px] font-medium rounded-full shadow-sm">
-                {formatTimeSeparator(item.time, language)}
-              </span>
-            </div>
+            <MessageTimeSeparator timestamp={item.time} language={language} />
           )}
           <CloudMessageBubble
             message={item.message}

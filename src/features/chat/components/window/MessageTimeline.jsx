@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useCallback, useState, lazy, Suspense, useMemo, memo } from 'react';
 import { cn } from '../../../../utils/cn';
-import { formatTimeSeparator, shouldShowTimeSeparator } from '../../../../utils/formatTime';
+import MessageTimeSeparator from '../MessageTimeSeparator';
+import { shouldShowTimeSeparator } from '../../../../utils/formatTime';
 import { downloadFile } from '../../../../utils/fileUtils';
 import { Paperclip, MoreHorizontal, Coins, Gamepad2 } from 'lucide-react';
 import { useLanguage } from '../../../../context/LanguageContext';
@@ -54,41 +55,35 @@ const HighlightedMentions = memo(function HighlightedMentions({ content, partici
         }
     }, [participants, onMentionClick]);
 
-    // Split content by mentions and render with highlighting
-    const parts = mentionPattern ? content.split(mentionPattern) : null;
-
-    // Use reduce to avoid cursor reassignment after render
     return useMemo(() => {
-        if (!parts || !mentionPattern) return content;
-        
-        return parts.reduce((acc, part, partIndex) => {
-            const offset = parts.slice(0, partIndex).reduce((sum, p) => sum + p.length, 0);
-            const key = `mention-${offset}-${partIndex}`;
-            if (partIndex % 2 === 1) {
-                const isCurrentUser = participants?.find(p => p.name === part)?.id === currentUserId;
-                acc.push(
-                    <button
-                        key={key}
-                        type="button"
-                        onClick={(e) => handleMentionClick(e, part)}
-                        className={cn(
-                            'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md font-medium cursor-pointer',
-                            'transition-all duration-200 hover:scale-105',
-                            isCurrentUser
-                                ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] shadow-sm'
-                                : 'bg-[var(--color-primary)]/15 text-[var(--color-primary)]'
-                        )}
-                        title={isCurrentUser ? t('mention_you') : `@${part}`}
-                    >
-                        @{part}
-                    </button>
-                );
-            } else {
-                acc.push(part);
-            }
-            return acc;
-        }, []);
-    }, [parts, mentionPattern, content, participants, currentUserId, handleMentionClick, t]);
+        if (!mentionPattern) return content;
+
+        let offset = 0;
+        return content.split(mentionPattern).map((part, partIndex) => {
+            const start = offset;
+            offset += part.length;
+            if (partIndex % 2 === 0) return part;
+
+            const isCurrentUser = participants?.find(p => p.name === part)?.id === currentUserId;
+            return (
+                <button
+                    key={`mention-${start}-${partIndex}`}
+                    type="button"
+                    onClick={(e) => handleMentionClick(e, part)}
+                    className={cn(
+                        'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md font-medium cursor-pointer',
+                        'transition-all duration-200 hover:scale-105',
+                        isCurrentUser
+                            ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] shadow-sm'
+                            : 'bg-[var(--color-primary)]/15 text-[var(--color-primary)]'
+                    )}
+                    title={isCurrentUser ? t('mention_you') : `@${part}`}
+                >
+                    @{part}
+                </button>
+            );
+        });
+    }, [mentionPattern, content, participants, currentUserId, handleMentionClick, t]);
 });
 
 const CodeBlock = memo(function CodeBlock({ language, children }) {
@@ -138,6 +133,10 @@ const LinkWithPreview = memo(function LinkWithPreview({ href, children, ...props
     );
 });
 
+function personaName(persona, language) {
+    return language === 'zh' ? (persona?.name_zh || persona?.name) : persona?.name;
+}
+
 /**
  * Message Item Component - Memoized to prevent unnecessary re-renders
  */
@@ -151,10 +150,8 @@ const MessageItem = memo(function MessageItem({
     onVotePoll,
     onMentionClick,
     highlightedMessageId,
-    _setHighlightedMessageId,
     setLightboxImage,
     language,
-    _bubbleStyle,
     setMessageRef,
     mentionParticipants
 }) {
@@ -165,12 +162,7 @@ const MessageItem = memo(function MessageItem({
     const isMe = msg.senderId === 'user-me';
     const sender = isMe ? currentUser : personas.find(p => p.id === msg.senderId);
 
-    // Memoized sender name
-    const senderName = useMemo(() => {
-        if (msg.senderId === 'user-me') return t('you');
-        const s = personas.find(p => p.id === msg.senderId);
-        return language === 'zh' ? (s?.name_zh || s?.name) : s?.name;
-    }, [msg.senderId, personas, language, t]);
+    const senderName = isMe ? t('you') : personaName(sender, language);
 
     // Memoized quoted message data
     const quotedData = useMemo(() => {
@@ -179,11 +171,9 @@ const MessageItem = memo(function MessageItem({
         if (!quotedMsg) return null;
         return {
             ...quotedMsg,
-            senderName: (() => {
-                if (quotedMsg.senderId === 'user-me') return t('you');
-                const s = personas.find(p => p.id === quotedMsg.senderId);
-                return language === 'zh' ? (s?.name_zh || s?.name) : s?.name;
-            })()
+            senderName: quotedMsg.senderId === 'user-me'
+                ? t('you')
+                : personaName(personas.find(p => p.id === quotedMsg.senderId), language),
         };
     }, [msg.quotedMessageId, chat.messages, personas, language, t]);
 
@@ -264,11 +254,7 @@ const MessageItem = memo(function MessageItem({
         return (
             <React.Fragment key={`msg-${msg.id}`}>
                 {showTimeSeparator && (
-                    <div className="flex justify-center my-6">
-                        <span className="px-3 py-1 bg-[var(--color-bg-active)] text-[var(--color-text-muted)] text-[11px] font-medium rounded-full shadow-sm">
-                            {formatTimeSeparator(msg.timestamp, language)}
-                        </span>
-                    </div>
+                    <MessageTimeSeparator timestamp={msg.timestamp} language={language} />
                 )}
                 <div
                     ref={(node) => setMessageRef(msg.id, node)}
@@ -289,11 +275,7 @@ const MessageItem = memo(function MessageItem({
     return (
         <React.Fragment key={`msg-${msg.id}`}>
             {showTimeSeparator && (
-                <div className="flex justify-center my-6">
-                    <span className="px-3 py-1 bg-[var(--color-bg-active)] text-[var(--color-text-muted)] text-[11px] font-medium rounded-full shadow-sm">
-                        {formatTimeSeparator(msg.timestamp, language)}
-                    </span>
-                </div>
+                <MessageTimeSeparator timestamp={msg.timestamp} language={language} />
             )}
 
             <div
@@ -536,8 +518,7 @@ const MessageItem = memo(function MessageItem({
         prev.msg.readBy === next.msg.readBy &&
         prev.chat?.polls === next.chat?.polls &&
         prev.highlightedMessageId === next.highlightedMessageId &&
-        prev.language === next.language &&
-        prev.bubbleStyle === next.bubbleStyle
+        prev.language === next.language
     );
 });
 
@@ -659,10 +640,8 @@ export default function MessageTimeline({
                         onVotePoll={onVotePoll}
                         onMentionClick={onMentionClick}
                         highlightedMessageId={highlightedMessageId}
-                        _setHighlightedMessageId={setHighlightedMessageId}
                         setLightboxImage={setLightboxImage}
                         language={language}
-                        _bubbleStyle={bubbleStyle}
                         setMessageRef={setMessageRef}
                         mentionParticipants={mentionParticipants}
                     />

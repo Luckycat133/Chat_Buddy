@@ -220,9 +220,7 @@ export function registerMomentRoutes(app: FastifyInstance): void {
         );
       }
 
-      // Optimistic clients replay the same client key; replay returns the
-      // original interaction instead of writing a second copy.
-      if (body.clientIdempotencyKey) {
+      const findReplay = async (clientKey: string) => {
         const [existing] = await db
           .select()
           .from(momentInteractions)
@@ -230,10 +228,17 @@ export function registerMomentRoutes(app: FastifyInstance): void {
             and(
               eq(momentInteractions.momentId, moment.id),
               eq(momentInteractions.actorId, actorId),
-              eq(momentInteractions.clientIdempotencyKey, body.clientIdempotencyKey),
+              eq(momentInteractions.clientIdempotencyKey, clientKey),
             ),
           )
           .limit(1);
+        return existing;
+      };
+
+      // Optimistic clients replay the same client key; replay returns the
+      // original interaction instead of writing a second copy.
+      if (body.clientIdempotencyKey) {
+        const existing = await findReplay(body.clientIdempotencyKey);
         if (existing) {
           return { interaction: existing, duplicate: true };
         }
@@ -276,17 +281,7 @@ export function registerMomentRoutes(app: FastifyInstance): void {
           isUniqueViolation(err, 'moment_interactions_client_key_idx') &&
           body.clientIdempotencyKey
         ) {
-          const [existing] = await db
-            .select()
-            .from(momentInteractions)
-            .where(
-              and(
-                eq(momentInteractions.momentId, moment.id),
-                eq(momentInteractions.actorId, actorId),
-                eq(momentInteractions.clientIdempotencyKey, body.clientIdempotencyKey),
-              ),
-            )
-            .limit(1);
+          const existing = await findReplay(body.clientIdempotencyKey);
           if (existing) {
             return { interaction: existing, duplicate: true };
           }

@@ -1,5 +1,5 @@
-import React, { useState, useRef } from 'react';
-import { X, Plus, Upload, Check, Sparkles, Palette, User, Heart, MessageCircle } from 'lucide-react';
+import { useState, useRef } from 'react';
+import { X, Plus, Upload, Check, Sparkles, Palette, User, MessageCircle } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { cn } from '../utils/cn';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -22,14 +22,14 @@ const SPEAKING_STYLES = [
 
 // Theme color presets
 const THEME_COLORS = [
-    { id: 'rose', name: 'Rose', bg: 'bg-rose-100', text: 'text-rose-800', border: 'border-rose-300', primary: '#e11d48' },
-    { id: 'blue', name: 'Ocean', bg: 'bg-blue-100', text: 'text-blue-800', border: 'border-blue-300', primary: '#2563eb' },
-    { id: 'green', name: 'Forest', bg: 'bg-green-100', text: 'text-green-800', border: 'border-green-300', primary: '#16a34a' },
-    { id: 'purple', name: 'Lavender', bg: 'bg-purple-100', text: 'text-purple-800', border: 'border-purple-300', primary: '#9333ea' },
-    { id: 'orange', name: 'Sunset', bg: 'bg-orange-100', text: 'text-orange-800', border: 'border-orange-300', primary: '#ea580c' },
-    { id: 'teal', name: 'Teal', bg: 'bg-teal-100', text: 'text-teal-800', border: 'border-teal-300', primary: '#0d9488' },
-    { id: 'indigo', name: 'Indigo', bg: 'bg-indigo-100', text: 'text-indigo-800', border: 'border-indigo-300', primary: '#4f46e5' },
-    { id: 'amber', name: 'Amber', bg: 'bg-amber-100', text: 'text-amber-800', border: 'border-amber-300', primary: '#d97706' },
+    { id: 'rose', name: 'Rose', bg: 'bg-rose-100', text: 'text-rose-800', primary: '#e11d48' },
+    { id: 'blue', name: 'Ocean', bg: 'bg-blue-100', text: 'text-blue-800', primary: '#2563eb' },
+    { id: 'green', name: 'Forest', bg: 'bg-green-100', text: 'text-green-800', primary: '#16a34a' },
+    { id: 'purple', name: 'Lavender', bg: 'bg-purple-100', text: 'text-purple-800', primary: '#9333ea' },
+    { id: 'orange', name: 'Sunset', bg: 'bg-orange-100', text: 'text-orange-800', primary: '#ea580c' },
+    { id: 'teal', name: 'Teal', bg: 'bg-teal-100', text: 'text-teal-800', primary: '#0d9488' },
+    { id: 'indigo', name: 'Indigo', bg: 'bg-indigo-100', text: 'text-indigo-800', primary: '#4f46e5' },
+    { id: 'amber', name: 'Amber', bg: 'bg-amber-100', text: 'text-amber-800', primary: '#d97706' },
 ];
 
 // Preset avatars for characters
@@ -42,13 +42,8 @@ const PRESET_AVATARS = [
     '/avatars/default_minimalist.png',
 ];
 
-export default function CharacterCreatorModal({ isOpen, onClose, onCreate }) {
-    const { t, language } = useLanguage();
-    const fileInputRef = useRef(null);
-    const trapRef = useFocusTrap(isOpen, onClose);
-
-    // Form state
-    const [formData, setFormData] = useState({
+function createCharacterForm() {
+    return {
         name: '',
         name_zh: '',
         personality: '',
@@ -58,7 +53,16 @@ export default function CharacterCreatorModal({ isOpen, onClose, onCreate }) {
         style: 'casual',
         avatar: PRESET_AVATARS[0],
         themeColor: 'purple',
-    });
+    };
+}
+
+export default function CharacterCreatorModal({ isOpen, onClose, onCreate }) {
+    const { t, language } = useLanguage();
+    const fileInputRef = useRef(null);
+    const trapRef = useFocusTrap(isOpen, onClose);
+
+    // Form state
+    const [formData, setFormData] = useState(createCharacterForm);
 
     const [currentStep, setCurrentStep] = useState(1);
     const [interestInput, setInterestInput] = useState('');
@@ -67,6 +71,8 @@ export default function CharacterCreatorModal({ isOpen, onClose, onCreate }) {
     if (!isOpen) return null;
 
     const totalSteps = 4;
+    const selectedStyle = SPEAKING_STYLES.find(style => style.id === formData.style);
+    const selectedColor = THEME_COLORS.find(color => color.id === formData.themeColor);
 
     const handleInputChange = (field, value) => {
         setFormData(prev => ({ ...prev, [field]: value }));
@@ -120,8 +126,7 @@ export default function CharacterCreatorModal({ isOpen, onClose, onCreate }) {
     };
 
     const generateSystemPrompt = () => {
-        const styleName = SPEAKING_STYLES.find(s => s.id === formData.style);
-        const styleDesc = language === 'zh' ? styleName?.desc_zh : styleName?.desc;
+        const styleDesc = language === 'zh' ? selectedStyle?.desc_zh : selectedStyle?.desc;
 
         return `You are ${formData.name}${formData.name_zh ? ` (${formData.name_zh})` : ''}.
 
@@ -146,7 +151,7 @@ Guidelines:
         // Simulate processing delay
         await new Promise(resolve => setTimeout(resolve, 500));
 
-        const themeColor = THEME_COLORS.find(c => c.id === formData.themeColor) || THEME_COLORS[3];
+        const themeColor = selectedColor || THEME_COLORS[3];
 
         const newPersona = {
             id: `custom-${Date.now()}`,
@@ -179,17 +184,7 @@ Guidelines:
         onClose();
 
         // Reset form
-        setFormData({
-            name: '',
-            name_zh: '',
-            personality: '',
-            personality_zh: '',
-            interests: [],
-            interests_zh: [],
-            style: 'casual',
-            avatar: PRESET_AVATARS[0],
-            themeColor: 'purple',
-        });
+        setFormData(createCharacterForm());
         setCurrentStep(1);
     };
 
@@ -200,7 +195,6 @@ Guidelines:
             case 2:
                 return formData.personality.trim().length > 0;
             case 3:
-                return true;
             case 4:
                 return true;
             default:
@@ -413,8 +407,7 @@ Guidelines:
                     </div>
                 );
 
-            case 4: {
-                const selectedColor = THEME_COLORS.find(c => c.id === formData.themeColor);
+            case 4:
                 return (
                     <div className="space-y-4">
                         <div className="text-center mb-6">
@@ -466,14 +459,13 @@ Guidelines:
                                 <div className="flex-1">
                                     <div className="font-medium">{formData.name || t('unnamed')}</div>
                                     <div className={cn("text-xs px-2 py-0.5 rounded-full inline-block mt-1", selectedColor?.bg, selectedColor?.text)}>
-                                        {SPEAKING_STYLES.find(s => s.id === formData.style)?.name}
+                                        {selectedStyle?.name}
                                     </div>
                                 </div>
                             </div>
                         </div>
                     </div>
                 );
-            }
 
             default:
                 return null;

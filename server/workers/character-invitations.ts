@@ -117,18 +117,22 @@ export async function runCharacterInvitationTick(
     result.considered += 1;
     const request = row.request;
 
-    // Platform-level actor facts gate every decision path.
-    if (row.recipientStatus !== 'active') {
-      const applied = await applyDecision(db, request, row.socialGraphId, {
-        decision: 'declined',
-        reasonCode: 'character_unavailable',
-        source: 'deterministic',
-      }, now);
+    async function applyAndCount(decision: AppliedDecision) {
+      const applied = await applyDecision(db, request, row.socialGraphId, decision, now);
       if (applied) {
         result.decided += 1;
       } else {
         result.skipped += 1;
       }
+    }
+
+    // Platform-level actor facts gate every decision path.
+    if (row.recipientStatus !== 'active') {
+      await applyAndCount({
+        decision: 'declined',
+        reasonCode: 'character_unavailable',
+        source: 'deterministic',
+      });
       continue;
     }
 
@@ -138,46 +142,31 @@ export async function runCharacterInvitationTick(
       .where(eq(actors.id, request.senderActorId))
       .limit(1);
     if (senderStatus[0] && senderStatus[0].status !== 'active') {
-      const applied = await applyDecision(db, request, row.socialGraphId, {
+      await applyAndCount({
         decision: 'declined',
         reasonCode: 'sender_unavailable',
         source: 'deterministic',
-      }, now);
-      if (applied) {
-        result.decided += 1;
-      } else {
-        result.skipped += 1;
-      }
+      });
       continue;
     }
 
     const social = await loadSocialFacts(db, request);
     if (social.relationshipState === 'blocked') {
       // Contract: blocking stops future contact. No model call.
-      const applied = await applyDecision(db, request, row.socialGraphId, {
+      await applyAndCount({
         decision: 'declined',
         reasonCode: 'blocked',
         source: 'deterministic',
-      }, now);
-      if (applied) {
-        result.decided += 1;
-      } else {
-        result.skipped += 1;
-      }
+      });
       continue;
     }
     if (social.relationshipState === 'accepted') {
       // Stale duplicate of an existing friendship; resolve idempotently.
-      const applied = await applyDecision(db, request, row.socialGraphId, {
+      await applyAndCount({
         decision: 'accepted',
         reasonCode: 'already_related',
         source: 'deterministic',
-      }, now);
-      if (applied) {
-        result.decided += 1;
-      } else {
-        result.skipped += 1;
-      }
+      });
       continue;
     }
 
@@ -190,18 +179,7 @@ export async function runCharacterInvitationTick(
       continue;
     }
 
-    const applied = await applyDecision(
-      db,
-      request,
-      row.socialGraphId,
-      decision,
-      now,
-    );
-    if (applied) {
-      result.decided += 1;
-    } else {
-      result.skipped += 1;
-    }
+    await applyAndCount(decision);
   }
 
   return result;
