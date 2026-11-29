@@ -1,5 +1,7 @@
 # Delivery Status and Acceptance Evidence
 
+2026-11-29 follow-up (0.5.9): shared identifier generation now requires Web Crypto UUIDs and rejects missing capability. This removes the weak-random fallback flagged by CodeQL; existing token generation and saved IDs are unchanged. This is a code/test correction, not a new hosted or iOS acceptance result.
+
 Review date: **2026-11-15**. Product contract: **2026-08-18-demo-v1**, unchanged.
 
 ## 1. Scope and evidence rules

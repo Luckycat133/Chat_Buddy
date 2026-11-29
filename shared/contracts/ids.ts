@@ -31,13 +31,12 @@ export type ToolExecutionId = Brand<string, 'ToolExecutionId'>;
 export type DeviceId = Brand<string, 'DeviceId'>;
 export type ActorIdentityLinkId = Brand<string, 'ActorIdentityLinkId'>;
 
-/** New ID minting. Uses crypto.randomUUID() where available, with fallback. */
+/** Mint opaque UUIDs only when the runtime provides secure randomness. */
 export function newId<T extends string>(): Brand<string, T> {
-  const raw =
-    typeof globalThis.crypto?.randomUUID === 'function'
-      ? globalThis.crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
-  return raw as Brand<string, T>;
+  if (typeof globalThis.crypto?.randomUUID !== 'function') {
+    throw new Error('Web Crypto randomUUID is required to generate identifiers');
+  }
+  return globalThis.crypto.randomUUID() as Brand<string, T>;
 }
 
 /** Cast a raw string to a branded id (server-side trust boundary). */

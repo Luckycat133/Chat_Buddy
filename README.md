@@ -18,7 +18,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.5.8-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.9-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19+-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -48,6 +48,8 @@ A modern, responsive AI chat application featuring multiple personalities, anime
 ---
 
 ## Features
+
+Version 0.5.9 requires Web Crypto `randomUUID()` for new shared identifiers; use the supported Node runtime and HTTPS or localhost in browsers. Existing saved IDs remain readable.
 
 Maintenance update 0.5.8 fixes Mermaid labels and moves ELK layout off the UI
 thread. Dependency updates and local validation are described in the

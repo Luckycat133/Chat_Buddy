@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.5.8-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.9-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -44,6 +44,8 @@
 ---
 
 ## 功能特性
+
+0.5.9 新建共享标识符必须使用 Web Crypto `randomUUID()`；浏览器请使用 HTTPS 或 localhost。缺少能力时明确失败，既有保存的 ID 仍可读取。
 
 0.5.8 维护更新修复 Mermaid 图中文字和错误误判，将 ELK 布局移到独立 Worker。
 依赖升级与验证边界见[开发指南](docs/DEVELOPMENT.md#mermaid-and-validation-maintenance)。

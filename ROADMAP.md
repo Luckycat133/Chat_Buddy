@@ -1,5 +1,7 @@
 # Chat Buddy Delivery Roadmap
 
+2026-11-29 follow-up (0.5.9): shared identifier generation now requires Web Crypto UUIDs and rejects missing capability. This removes the weak-random fallback flagged by CodeQL; existing token generation and saved IDs are unchanged. This is a code/test correction, not a new hosted or iOS acceptance result.
+
 Updated: **2026-11-15**. Reviewed source: `remake@be4d237eeeaf80b7116b0445b01bfcc4c0933fcb` (2026-11-12). Product contract remains `2026-08-18-demo-v1`.
 
 Chat Buddy is a WeChat-style social application with human and AI contacts, independent group participation, Moments, private branches and persistent character continuity. The next milestone is a trustworthy cloud social loop, not more unrelated panels or professional-agent features.

@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.9] - 2026-11-29
+
+- Require Web Crypto `randomUUID()` when minting account, session and other shared identifiers. Missing secure randomness now fails explicitly instead of falling back to time plus `Math.random()`. Existing identifiers remain readable; access and refresh tokens retain their existing cryptographic generation.
+- Cover real UUID generation, absent/unsupported Web Crypto, and stored-ID compatibility in regression tests. Supported Node runtimes provide Web Crypto; browser clients need HTTPS or localhost.
+
 ## [0.5.8] - 2026-11-29
 
 - Render valid Mermaid diagrams instead of treating their shared error stylesheet as a syntax error. Use SVG labels so sanitization preserves visible text while still rejecting foreign objects.
