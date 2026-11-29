@@ -9,7 +9,7 @@ const isoDatetime = z.string().datetime();
 export const SyncUpsertSchema = z.object({
   table: z.string().min(1).max(64),
   id: z.string(),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
 });
 
 export const SyncTombstoneSchema = z.object({

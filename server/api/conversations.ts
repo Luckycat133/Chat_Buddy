@@ -38,7 +38,7 @@ export function registerConversationRoutes(app: FastifyInstance): void {
       // Repair receipts may refer to older conversations excluded from the
       // default newest-200 list. Narrow, never broaden, the same permissions.
       const { ids } = z.object({
-        ids: z.string().max(3699).transform(value => value.split(',')).pipe(z.array(z.string().uuid()).min(1).max(100)).optional(),
+        ids: z.string().max(3699).transform(value => value.split(',')).pipe(z.array(z.guid()).min(1).max(100)).optional(),
       }).parse(request.query);
       const rows = await db
         .select({
@@ -87,7 +87,7 @@ export function registerConversationRoutes(app: FastifyInstance): void {
         .object({
           type: z.enum(['direct', 'group']),
           publicName: z.string().min(1).max(120).optional(),
-          inviteeActorIds: z.array(z.string().uuid()).min(1).max(64),
+          inviteeActorIds: z.array(z.guid()).min(1).max(64),
         })
         .parse(request.body);
 

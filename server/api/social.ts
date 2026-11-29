@@ -227,7 +227,7 @@ export function registerSocialRoutes(app: FastifyInstance): void {
   app.delete('/v1/invites/:id', { preHandler: requireAuth }, async (request) => {
     const db = request.server.db as Database;
     const ctx = await requireHumanActor(db, request.requestContext.actorId);
-    const params = z.object({ id: z.string().uuid() }).parse(request.params);
+    const params = z.object({ id: z.guid() }).parse(request.params);
     const updated = await db
       .update(contactInvites)
       .set({ status: 'revoked' })
@@ -346,7 +346,7 @@ export function registerSocialRoutes(app: FastifyInstance): void {
   app.post('/v1/actors/:actorId/block', { preHandler: requireAuth }, async (request) => {
     const db = request.server.db as Database;
     const ctx = await requireHumanActor(db, request.requestContext.actorId);
-    const params = z.object({ actorId: z.string().uuid() }).parse(request.params);
+    const params = z.object({ actorId: z.guid() }).parse(request.params);
     if (params.actorId === ctx.actorId) {
       throw new ApiError(ApiErrorCodes.ValidationFailed, 'Cannot block yourself');
     }
@@ -406,7 +406,7 @@ export function registerSocialRoutes(app: FastifyInstance): void {
   app.delete('/v1/actors/:actorId/block', { preHandler: requireAuth }, async (request) => {
     const db = request.server.db as Database;
     const ctx = await requireHumanActor(db, request.requestContext.actorId);
-    const params = z.object({ actorId: z.string().uuid() }).parse(request.params);
+    const params = z.object({ actorId: z.guid() }).parse(request.params);
     const [actorAId, actorBId] = orderedPair(ctx.actorId, params.actorId);
     const [existing] = await db
       .select({ id: relationships.id, state: relationships.state })
@@ -442,7 +442,7 @@ export function registerSocialRoutes(app: FastifyInstance): void {
   app.post('/v1/actors/:actorId/report', { preHandler: requireAuth }, async (request, reply) => {
     const db = request.server.db as Database;
     const ctx = await requireHumanActor(db, request.requestContext.actorId);
-    const params = z.object({ actorId: z.string().uuid() }).parse(request.params);
+    const params = z.object({ actorId: z.guid() }).parse(request.params);
     const body = z
       .object({
         reason: z.enum(['spam', 'harassment', 'inappropriate', 'other']),
@@ -477,7 +477,7 @@ export function registerSocialRoutes(app: FastifyInstance): void {
   app.delete('/v1/actors/:actorId/friend', { preHandler: requireAuth }, async (request) => {
     const db = request.server.db as Database;
     const ctx = await requireHumanActor(db, request.requestContext.actorId);
-    const params = z.object({ actorId: z.string().uuid() }).parse(request.params);
+    const params = z.object({ actorId: z.guid() }).parse(request.params);
     const [actorAId, actorBId] = orderedPair(ctx.actorId, params.actorId);
     const [existing] = await db
       .select({ id: relationships.id, state: relationships.state })

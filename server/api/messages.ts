@@ -28,7 +28,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request, reply) => {
       const params = z
-        .object({ conversationId: z.string().uuid() })
+        .object({ conversationId: z.guid() })
         .parse(request.params);
       const body = z
         .object({
@@ -50,7 +50,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
             .refine((v) => !v.includes('\u0000'), {
               message: 'content must not contain NUL (\\u0000) characters',
             }),
-          replyToMessageId: z.string().uuid().optional(),
+          replyToMessageId: z.guid().optional(),
         })
         .parse(request.body);
 
@@ -99,7 +99,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ conversationId: z.string().uuid() })
+        .object({ conversationId: z.guid() })
         .parse(request.params);
       const q = z
         .object({
@@ -142,7 +142,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ conversationId: z.string().uuid() })
+        .object({ conversationId: z.guid() })
         .parse(request.params);
       const body = z
         .object({

@@ -117,3 +117,21 @@ Exit: all clauses of A01-A25 have behavior-linked evidence in the same hosted en
 Start with the privacy/reliability and migration/acceptance repairs, then deliver **one complete group-social vertical slice**, rather than adding more tools or another AI pipeline. The demonstration should connect one burst, independent decisions, source-scoped memories, an actually viewed Moment and later private recall. Offline re-entry extends that same history rather than creating a parallel simulation.
 
 Each implementation PR must update the corresponding ledger finding and scenario evidence with its new SHA, exact assertions, test mode, command/run URL, skips and remaining gaps. Documentation revisions alone must not check off the runtime tasks above.
+
+
+## 2026-11-29 maintenance addendum
+
+Candidate 0.5.8 is based on refactor head `42a9194cf4b63c5cc50630ed5f29e882cfa2b103`.
+The Mermaid renderer now checks actual error SVG elements and keeps labels as SVG
+text. Its ELK adapter owns one same-origin worker with idle/failure/deadline
+cleanup. Dependency updates include Zod 4 with structural GUID and explicit JSON
+record compatibility. The existing CodeQL workflow also accepts refactor pushes.
+
+Source and checks: `MermaidRenderer.jsx` / `MermaidRenderer.spec.jsx`,
+`mermaidElk.js` / `mermaidElk.spec.js`, and the shared/server contract tests.
+Run `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` and `npm audit`.
+Local Chrome comparison uses the production CSP, actual Mermaid SVG labels,
+matching node/edge geometry and worker lifecycle, without model/provider calls.
+This maintenance work does not close the hosted-demo, live-provider or iOS release
+gates listed in the historical review above. Remote checks must match the final
+integrated branch commit; local candidate evidence is not deployment evidence.

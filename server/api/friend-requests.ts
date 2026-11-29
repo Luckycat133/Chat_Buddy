@@ -28,9 +28,9 @@ export function registerFriendRequestRoutes(app: FastifyInstance): void {
     async (request, reply) => {
       const body = z
         .object({
-          recipientActorId: z.string().uuid(),
+          recipientActorId: z.guid(),
           note: z.string().max(800).optional(),
-          introductionEventId: z.string().uuid().optional(),
+          introductionEventId: z.guid().optional(),
         })
         .parse(request.body);
       const db = request.server.db as Database;
@@ -135,7 +135,7 @@ export function registerFriendRequestRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ id: z.string().uuid() })
+        .object({ id: z.guid() })
         .parse(request.params);
       const body = z
         .object({

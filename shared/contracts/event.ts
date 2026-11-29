@@ -38,17 +38,17 @@ export const WorldEventTypes = [
 export type WorldEventType = (typeof WorldEventTypes)[number];
 
 export const WorldEventSchema = z.object({
-  id: z.string().uuid(),
-  socialGraphId: z.string().uuid(),
+  id: z.guid(),
+  socialGraphId: z.guid(),
   type: z.enum(WorldEventTypes),
-  actorId: z.string().uuid(),
-  subjectActorIds: z.array(z.string().uuid()).max(64),
-  conversationId: z.string().uuid().nullable(),
-  momentId: z.string().uuid().nullable(),
-  payload: z.record(z.unknown()),
-  visibilityPolicy: z.record(z.unknown()),
+  actorId: z.guid(),
+  subjectActorIds: z.array(z.guid()).max(64),
+  conversationId: z.guid().nullable(),
+  momentId: z.guid().nullable(),
+  payload: z.record(z.string(), z.unknown()),
+  visibilityPolicy: z.record(z.string(), z.unknown()),
   occurredAt: isoDatetime,
-  causedByEventId: z.string().uuid().nullable(),
+  causedByEventId: z.guid().nullable(),
   idempotencyKey: z.string().min(8).max(128),
 });
 export type WorldEvent = z.infer<typeof WorldEventSchema>;

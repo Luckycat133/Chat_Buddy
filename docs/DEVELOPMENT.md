@@ -10,7 +10,7 @@
 
 ### Prerequisites
 
-- Node.js `^20.19.0`, `^22.13.0`, or `>=24.0.0`
+- Node.js `^22.13.0` or `>=24.0.0`
 - npm v7+
 
 ### Setup
@@ -92,7 +92,7 @@ making the CI gate permanently red.
 
 ### 前置要求
 
-- Node.js `^20.19.0`、`^22.13.0` 或 `>=24.0.0`
+- Node.js `^22.13.0` 或 `>=24.0.0`
 - npm v7+
 
 ### 配置
@@ -165,3 +165,36 @@ Playwright + Axe 验收真实渲染后的 UI；全仓命令继续暴露未覆盖
 
 1. 在 `src/data/locales.js` 的 `en` / `zh` 分区添加 key
 2. 使用：`const { t } = useLanguage(); t('key')`
+
+
+## Mermaid and validation maintenance
+
+The lazy `MermaidRenderer` uses Mermaid 12's global `htmlLabels: false` setting.
+Its SVG sanitizer continues to reject `foreignObject`; valid labels are SVG text.
+Error detection checks actual error paths/text after parsing, not the shared
+`.error-icon` stylesheet present in valid diagrams.
+
+`vite.config.js` redirects only Mermaid's `elkjs/lib/elk.bundled.js` import to
+`mermaidElk.js`. It uses the official ELK API and an emitted same-origin worker,
+with one serialized queue, a five-second layout deadline and five-second idle
+retirement. Failure discards the worker before the next job. The JSON boundary
+omits Mermaid's main-thread shape callbacks; painting still uses the original
+nodes. The bundle warning limit stays at 700 kB. The layout engine is still
+downloaded, and SVG measurement/painting costs remain.
+
+Zod 4.6.7 replaces the vulnerable 3.x validator. `z.guid()` preserves existing
+structural GUID inputs, including imported non-versioned IDs; record schemas now
+supply their string key schema explicitly. API status codes and top-level error
+envelopes remain stable. Diagnostic `details.issues` retain the validator's current
+format rather than pretending to be Zod 3 internals. The KaTeX override reuses the
+application's patched version, and typography's selector-parser override retains
+the supported 6.x API. Review these overrides when upgrading their parent packages.
+
+Validation commands: `npm ci`, `npm audit`, `npm run typecheck`, `npm run lint`,
+`npm test`, and `npm run build`. Renderer regressions cover shared error styles,
+real error SVGs and global SVG-label configuration. ELK regressions use its real
+API with a controlled worker to cover JSON input, independent queued results,
+success/idle retirement, errors, deadlines and recovery. A production-build Chrome
+comparison additionally checks actual SVG labels, node coordinates, edge paths,
+same-origin worker loading and idle termination. These checks do not certify live
+provider behavior, hosted deployment or iOS acceptance.

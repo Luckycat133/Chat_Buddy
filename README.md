@@ -12,13 +12,13 @@
 > deployments must use a server-side proxy or require each user to enter their own
 > key at runtime.
 >
-> **Latest review:** the security, data-integrity, CI, and UI/UX remediation was
+> **Historical review (2026-08-13):** the security, data-integrity, CI, and UI/UX remediation was
 > verified through a real OpenRouter Agent/persona conversation on 2026-08-13 in the [comprehensive review](docs/CODE_REVIEW_REPORT_2026-08-11.md).
 
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.8-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19+-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -48,6 +48,11 @@ A modern, responsive AI chat application featuring multiple personalities, anime
 ---
 
 ## Features
+
+Maintenance update 0.5.8 fixes Mermaid labels and moves ELK layout off the UI
+thread. Dependency updates and local validation are described in the
+[development guide](docs/DEVELOPMENT.md#mermaid-and-validation-maintenance).
+
 
 ### 🤖 AI Friend System
 - **13 Unique AI Personas**: 5 original characters + 8 anime characters
@@ -109,7 +114,7 @@ Meet your favorite anime characters:
 
 | Requirement | Version |
 |-------------|---------|
-| Node.js | `^20.19.0`, `^22.13.0`, or `>=24.0.0` |
+| Node.js | `^22.13.0` or `>=24.0.0` |
 | npm | v7+ |
 | DeepSeek API Key | Optional, for AI responses |
 

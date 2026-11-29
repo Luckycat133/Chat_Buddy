@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.8] - 2026-11-29
+
+- Render valid Mermaid diagrams instead of treating their shared error stylesheet as a syntax error. Use SVG labels so sanitization preserves visible text while still rejecting foreign objects.
+- Run ELK layout in one lazy, same-origin worker, reuse it across diagrams, and retire it after idle, failure, or timeout. Preserve layout algorithms; do not raise the bundle warning threshold.
+- Patch dependency advisories, including Zod 4 validation. Preserve legacy structural GUIDs and JSON record values; keep stable API error envelopes while retaining the current validator's diagnostic issue details.
+- Run the existing CodeQL analysis on refactor branch pushes as well as default branches.
+
 ## [0.5.7] - 2026-11-29
 
 - Device sessions and schedule panels now keep the latest refresh result. Cloud Moments hides local posts while the initial cloud feed is pending.

@@ -327,8 +327,8 @@ export function registerCapabilityRoutes(app: FastifyInstance): void {
     async (request) => {
       const body = z
         .object({
-          toolExecutionId: z.string().uuid(),
-          result: z.record(z.unknown()),
+          toolExecutionId: z.guid(),
+          result: z.record(z.string(), z.unknown()),
         })
         .parse(request.body);
       const db = request.server.db as Database;

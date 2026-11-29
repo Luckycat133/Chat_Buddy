@@ -8,7 +8,7 @@ import {
 const isoDatetime = z.string().datetime();
 
 export const PersonaTemplateSchema = z.object({
-  id: z.string().uuid(),
+  id: z.guid(),
   slug: z
     .string()
     .min(2)
@@ -46,12 +46,12 @@ export const PersonaTemplateSchema = z.object({
 export type PersonaTemplate = z.infer<typeof PersonaTemplateSchema>;
 
 export const ActorSchema = z.object({
-  id: z.string().uuid(),
-  socialGraphId: z.string().uuid(),
+  id: z.guid(),
+  socialGraphId: z.guid(),
   type: z.nativeEnum(ActorType),
   publicName: z.string().min(1).max(80),
-  avatarAssetId: z.string().uuid().nullable(),
-  templateId: z.string().uuid().nullable(),
+  avatarAssetId: z.guid().nullable(),
+  templateId: z.guid().nullable(),
   status: z.nativeEnum(ActorStatus),
   createdAt: isoDatetime,
   updatedAt: isoDatetime,
@@ -59,31 +59,31 @@ export const ActorSchema = z.object({
 export type Actor = z.infer<typeof ActorSchema>;
 
 export const CharacterActorSchema = z.object({
-  actorId: z.string().uuid(),
-  templateId: z.string().uuid(),
+  actorId: z.guid(),
+  templateId: z.guid(),
   templateRevision: z.number().int().min(1),
-  socialGraphId: z.string().uuid(),
-  publicState: z.record(z.unknown()),
-  nativeWorldState: z.record(z.unknown()),
-  availabilityState: z.record(z.unknown()),
+  socialGraphId: z.guid(),
+  publicState: z.record(z.string(), z.unknown()),
+  nativeWorldState: z.record(z.string(), z.unknown()),
+  availabilityState: z.record(z.string(), z.unknown()),
   lastSimulatedAt: isoDatetime.nullable(),
   nextSimulationAfter: isoDatetime.nullable(),
 });
 export type CharacterActor = z.infer<typeof CharacterActorSchema>;
 
 export const SocialGraphSchema = z.object({
-  id: z.string().uuid(),
+  id: z.guid(),
   status: z.enum(['active', 'archived']),
   createdAt: isoDatetime,
 });
 export type SocialGraph = z.infer<typeof SocialGraphSchema>;
 
 export const ActorIdentityLinkSchema = z.object({
-  id: z.string().uuid(),
-  canonicalActorId: z.string().uuid(),
-  linkedActorId: z.string().uuid(),
-  templateId: z.string().uuid(),
-  createdByEventId: z.string().uuid(),
+  id: z.guid(),
+  canonicalActorId: z.guid(),
+  linkedActorId: z.guid(),
+  templateId: z.guid(),
+  createdByEventId: z.guid(),
   activeFrom: isoDatetime,
   status: z.enum(['active', 'inactive']),
   mergePolicyVersion: z.string().regex(/^\d+\.\d+\.\d+$/),

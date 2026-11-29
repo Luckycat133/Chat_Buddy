@@ -34,7 +34,7 @@ describe('MermaidRenderer', () => {
     expect(mermaidMock.initialize).toHaveBeenCalledWith(expect.objectContaining({
       securityLevel: 'strict',
       suppressErrorRendering: true,
-      flowchart: { htmlLabels: false },
+      htmlLabels: false,
     }));
     expect(container.querySelector('script')).not.toBeInTheDocument();
     expect(container.querySelector('foreignObject')).not.toBeInTheDocument();
@@ -47,5 +47,22 @@ describe('MermaidRenderer', () => {
     expect(await screen.findByText('Diagram is too large to render safely')).toBeInTheDocument();
     expect(mermaidMock.parseAsync).not.toHaveBeenCalled();
     expect(mermaidMock.render).not.toHaveBeenCalled();
+  });
+
+  it('accepts error styles and error-related labels inside an otherwise valid diagram', async () => {
+    mermaidMock.render.mockResolvedValue({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg"><style>.error-icon { fill: red; }</style><text>Syntax error in text</text></svg>',
+    });
+    const { container } = render(<MermaidRenderer content="graph TD; A-->B" />);
+    await waitFor(() => expect(container.querySelector('svg text')).toHaveTextContent('Syntax error in text'));
+    expect(screen.queryByText('Diagram Error')).not.toBeInTheDocument();
+  });
+
+  it('rejects an actual error SVG returned without a thrown parser error', async () => {
+    mermaidMock.render.mockResolvedValue({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg"><path class="error-icon" d="M0,0L1,1"/><text class="error-text">Syntax error in text</text></svg>',
+    });
+    render(<MermaidRenderer content="graph TD; broken" />);
+    expect(await screen.findByText('Invalid Mermaid syntax')).toBeInTheDocument();
   });
 });

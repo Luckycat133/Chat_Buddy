@@ -101,7 +101,7 @@ const ToolRequestsSchema = z.object({
     .array(
       z.object({
         toolName: z.string().min(1).max(64),
-        arguments: z.record(z.unknown()).default({}),
+        arguments: z.record(z.string(), z.unknown()).default({}),
       }),
     )
     .max(8)

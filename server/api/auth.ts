@@ -38,7 +38,7 @@ export function registerAuthRoutes(app: FastifyInstance): void {
           displayName: z.string().min(1).max(80),
           email: z.string().email().optional(),
           appleSubject: z.string().optional(),
-          socialGraphId: z.string().uuid().optional(),
+          socialGraphId: z.guid().optional(),
         })
         .parse(request.body);
 
@@ -97,7 +97,7 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     '/v1/auth/sessions/:id',
     { preHandler: requireAuth },
     async (request) => {
-      const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+      const { id } = z.object({ id: z.guid() }).parse(request.params);
       const db = request.server.db as Database;
       const accountId = requireAccountId(request.requestContext.accountId);
       if (id === request.requestContext.sessionId) {

@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -49,13 +50,19 @@ export default defineConfig(({ mode }) => ({
   resolve: {
     alias: {
       '@': '/src',
+      'elkjs/lib/elk.bundled.js': fileURLToPath(new URL('./src/features/chat/components/mermaidElk.js', import.meta.url)),
     },
+  },
+  worker: {
+    // Explicitly minify worker output: the UI's esbuild minifier is not applied
+    // to Vite 8's separate Rolldown worker bundle.
+    rolldownOptions: { output: { minify: true } },
   },
   build: {
     outDir: 'dist',
-    // Mermaid 11.16's optional parser is a lazy 669 kB/151 kB-gzip chunk.
-    // Keep the budget just above that known boundary; all eagerly loaded
-    // application chunks remain well below it.
+    // Mermaid's optional parser is a lazy ~638 kB chunk. ELK's larger
+    // engine is emitted as a same-origin worker, not a UI-thread chunk.
+    // Keep the existing warning budget; eager application chunks are smaller.
     chunkSizeWarningLimit: 700,
     minify: 'esbuild',
     target: 'es2020',

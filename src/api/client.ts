@@ -21,21 +21,21 @@ import type {
 } from '../../shared/contracts/index.js';
 
 const ActorListItemSchema = z.object({
-  id: z.string().uuid(),
+  id: z.guid(),
   type: z.enum(['human', 'character']),
   publicName: z.string(),
-  avatarAssetId: z.string().uuid().nullable(),
-  templateId: z.string().uuid().nullable(),
+  avatarAssetId: z.guid().nullable(),
+  templateId: z.guid().nullable(),
   status: z.enum(['active', 'unavailable', 'blocked', 'retired']),
 });
 const ActorListSchema = z.object({ items: z.array(ActorListItemSchema) });
 const ActorDetailSchema = z.object({
   actor: z.object({
-    id: z.string().uuid(),
+    id: z.guid(),
     type: z.enum(['human', 'character']),
     publicName: z.string(),
-    avatarAssetId: z.string().uuid().nullable(),
-    templateId: z.string().uuid().nullable(),
+    avatarAssetId: z.guid().nullable(),
+    templateId: z.guid().nullable(),
     status: z.enum(['active', 'unavailable', 'blocked', 'retired']),
   }),
   character: z.unknown().nullable(),
@@ -48,7 +48,7 @@ const ReadySchema = z.object({
 });
 const MessageListSchema = z.object({ items: z.array(MessageSchema) });
 const SendMessageResultSchema = z.object({
-  id: z.string().uuid(),
+  id: z.guid(),
   sequence: z.number().int().min(0),
 });
 const ImageGenerationResultSchema = z.object({

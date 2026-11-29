@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const MAX_PORTABLE_BACKUP_BYTES = 4 * 1024 * 1024;
 const id = z.string().min(1).max(256);
-const jsonRecord = z.record(z.unknown());
+const jsonRecord = z.record(z.string(), z.unknown());
 export const PortableAttachmentSchema = z.object({
   id, name: z.string().max(512), mimeType: z.string().max(128),
   byteLength: z.number().int().nonnegative().max(MAX_PORTABLE_BACKUP_BYTES),
@@ -36,7 +36,7 @@ export const PortableBackupSchema = z.object({
   }).strict(),
   attachments: z.array(PortableAttachmentSchema).max(10000).optional(),
   cloudAccount: z.object({
-    accountId: z.string().uuid(), actorId: z.string().uuid(),
+    accountId: z.guid(), actorId: z.guid(),
     displayName: z.string(), locale: z.string(), timezone: z.string(),
     conversations: z.array(cloudConversation).max(100000),
   }).strict().optional(),
@@ -54,7 +54,7 @@ const mergeStats = z.object({
 export const PortableMergeReceiptSchema = z.object({
   archiveSha256: z.string().regex(/^[0-9a-f]{64}$/),
   counts: z.object({ conversations: mergeStats, messages: mergeStats, attachments: mergeStats }).strict(),
-  restoredConversationIds: z.array(z.string().uuid()).max(100).optional(),
+  restoredConversationIds: z.array(z.guid()).max(100).optional(),
   unsupportedConversationIds: z.array(id).max(50).optional(),
   conflicts: z.object({ conversations: z.array(id).max(50), messages: z.array(id).max(50), attachments: z.array(id).max(50) }).strict().optional(),
 }).strict();
@@ -63,7 +63,7 @@ export const PortableMergePreviewSchema = PortableMergeReceiptSchema.extend({
 });
 export const PortableMergeResultSchema = PortableMergeReceiptSchema.extend({
   restoredAt: z.string().datetime().optional(),
-  affectedConversationIds: z.array(z.string().uuid()).max(100),
-  affectedConversationStarts: z.record(z.string().uuid(), z.number().int().positive()),
+  affectedConversationIds: z.array(z.guid()).max(100),
+  affectedConversationStarts: z.record(z.guid(), z.number().int().positive()),
 });
 export const PortableMergeCommitSchema = z.object({ previewToken: z.string().min(1).max(512), confirm: z.literal(true) }).strict();

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { AccountStatus } from './enums.js';
 
 export const AccountSchema = z.object({
-  id: z.string().uuid(),
+  id: z.guid(),
   status: z.nativeEnum(AccountStatus),
   primaryEmail: z.string().email().nullable(),
   appleSubject: z.string().nullable(),

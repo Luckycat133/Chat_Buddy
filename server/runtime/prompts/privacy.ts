@@ -137,7 +137,7 @@ export async function readPromptNarrative(db: Reader, audience: PromptAudience) 
     .orderBy(desc(relationshipNarratives.version))
     .limit(1);
   if (!narrative) return null;
-  const parsed = z.array(z.string().uuid()).safeParse(narrative.sources);
+  const parsed = z.array(z.guid()).safeParse(narrative.sources);
   if (!parsed.success) return null;
   const sources = [...new Set(parsed.data)];
   if (sources.length > 0) {
@@ -150,7 +150,7 @@ export async function readPromptNarrative(db: Reader, audience: PromptAudience) 
   return narrative;
 }
 
-const id = z.string().uuid();
+const id = z.guid();
 const generatedScopeSchema = z.object({
   origin: z.literal('generation'),
   conversationId: id,

@@ -31,7 +31,7 @@ export function registerHiddenAiRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const q = z
-        .object({ with: z.string().uuid() })
+        .object({ with: z.guid() })
         .parse(request.query);
       const db = request.server.db as Database;
       const actorId = requireActorId(request);
@@ -83,7 +83,7 @@ export function registerHiddenAiRoutes(app: FastifyInstance): void {
     '/v1/audit/hidden-ai-conversations/:id/messages',
     async (request) => {
       const params = z
-        .object({ id: z.string().uuid() })
+        .object({ id: z.guid() })
         .parse(request.params);
       const env = serverEnv();
       if (!env.SERVER_AUDIT_TOKEN) {

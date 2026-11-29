@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.8-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -26,7 +26,7 @@
 > **API 密钥提示**：浏览器构建中的 `VITE_*_API_KEY` 会进入公开 JavaScript；公开部署应使用
 > 服务端代理，或要求用户在运行时输入自己的密钥。
 >
-> **最新审查**：安全、数据完整性、CI 与 UI/UX 修复已于 2026-08-13 通过真实 OpenRouter Agent/角色对话验证，详见
+> **历史审查（2026-08-13）**：安全、数据完整性、CI 与 UI/UX 修复已于 2026-08-13 通过真实 OpenRouter Agent/角色对话验证，详见
 > [综合审查报告](docs/CODE_REVIEW_REPORT_2026-08-11.md)。
 
 ---
@@ -44,6 +44,10 @@
 ---
 
 ## 功能特性
+
+0.5.8 维护更新修复 Mermaid 图中文字和错误误判，将 ELK 布局移到独立 Worker。
+依赖升级与验证边界见[开发指南](docs/DEVELOPMENT.md#mermaid-and-validation-maintenance)。
+
 
 ### 🤖 AI好友系统
 
@@ -127,7 +131,7 @@
 
 | 要求             | 版本                 |
 | ---------------- | -------------------- |
-| Node.js          | `^20.19.0`、`^22.13.0` 或 `>=24.0.0` |
+| Node.js          | `^22.13.0` 或 `>=24.0.0` |
 | npm              | v7+                  |
 | 兼容 API Key | 可选，用于AI智能回复 |
 

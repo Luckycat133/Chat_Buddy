@@ -74,7 +74,7 @@ export function registerActorRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ actorId: z.string().uuid() })
+        .object({ actorId: z.guid() })
         .parse(request.params);
       const db = request.server.db as Database;
       const graphId = request.requestContext.socialGraphId;

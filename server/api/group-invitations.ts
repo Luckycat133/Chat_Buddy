@@ -34,7 +34,7 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ id: z.string().uuid() })
+        .object({ id: z.guid() })
         .parse(request.params);
       const body = z
         .object({

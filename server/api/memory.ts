@@ -49,9 +49,9 @@ export function registerMemoryRoutes(app: FastifyInstance): void {
     async (request, reply) => {
       const body = z
         .object({
-          relationshipId: z.string().uuid().optional(),
-          sourceEventId: z.string().uuid(),
-          sourceActorId: z.string().uuid().optional(),
+          relationshipId: z.guid().optional(),
+          sourceEventId: z.guid(),
+          sourceActorId: z.guid().optional(),
           type: z.nativeEnum(MemoryType),
           objectiveFact: z.string().min(1).max(4000),
           subjectiveInterpretation: z.string().max(4000),
@@ -84,14 +84,14 @@ export function registerMemoryRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ id: z.string().uuid() })
+        .object({ id: z.guid() })
         .parse(request.params);
       const body = z
         .object({
-          granteeActorId: z.string().uuid(),
+          granteeActorId: z.guid(),
           permission: z.nativeEnum(MemoryGrantPermission),
           expiresAt: z.string().datetime().optional(),
-          grantedByEventId: z.string().uuid(),
+          grantedByEventId: z.guid(),
         })
         .parse(request.body);
       const db = request.server.db as Database;
@@ -135,10 +135,10 @@ export function registerMemoryRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ id: z.string().uuid() })
+        .object({ id: z.guid() })
         .parse(request.params);
       const body = z
-        .object({ supersedeWithMemoryId: z.string().uuid() })
+        .object({ supersedeWithMemoryId: z.guid() })
         .parse(request.body);
       const db = request.server.db as Database;
       const actorId = requireActorId(request);

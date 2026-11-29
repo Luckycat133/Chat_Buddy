@@ -155,3 +155,21 @@ npm run build
 Run root-wide lint, coverage and the relevant cloud browser specs separately when claiming those gates. Repair and test the official migration/build/start path under controlled PostgreSQL before release. Until R5 is repaired, do not present CI's manual SQL loop as validation of `npm run db:migrate`.
 
 Then run deterministic full social scenarios through the real API/worker/UI chain with controlled provider stubs, followed by explicitly authorized real-provider and cross-device release checks. Keep A01-A25 acceptance requirements intact. Update [the current roadmap](../../../../ROADMAP.md) with evidence, not optimistic percentages.
+
+
+## 2026-11-29 maintenance addendum
+
+Candidate 0.5.8 is based on refactor head `42a9194cf4b63c5cc50630ed5f29e882cfa2b103`.
+The Mermaid renderer now checks actual error SVG elements and keeps labels as SVG
+text. Its ELK adapter owns one same-origin worker with idle/failure/deadline
+cleanup. Dependency updates include Zod 4 with structural GUID and explicit JSON
+record compatibility. The existing CodeQL workflow also accepts refactor pushes.
+
+Source and checks: `MermaidRenderer.jsx` / `MermaidRenderer.spec.jsx`,
+`mermaidElk.js` / `mermaidElk.spec.js`, and the shared/server contract tests.
+Run `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` and `npm audit`.
+Local Chrome comparison uses the production CSP, actual Mermaid SVG labels,
+matching node/edge geometry and worker lifecycle, without model/provider calls.
+This maintenance work does not close the hosted-demo, live-provider or iOS release
+gates listed in the historical review above. Remote checks must match the final
+integrated branch commit; local candidate evidence is not deployment evidence.

@@ -47,16 +47,16 @@ export function registerProactiveRoutes(app: FastifyInstance): void {
     async (request, reply) => {
       const body = z
         .object({
-          targetActorId: z.string().uuid(),
-          sourceEventId: z.string().uuid(),
+          targetActorId: z.guid(),
+          sourceEventId: z.guid(),
           reason: z.string().min(1).max(800),
           desiredEffect: z.string().max(800),
           notBefore: z.string().datetime(),
           expiresAt: z.string().datetime(),
           priority: z.number().int().min(0).max(100).default(50),
           dedupeKey: z.string().min(8).max(128),
-          quietHoursPolicy: z.record(z.unknown()).optional(),
-          privateContext: z.record(z.unknown()).optional(),
+          quietHoursPolicy: z.record(z.string(), z.unknown()).optional(),
+          privateContext: z.record(z.string(), z.unknown()).optional(),
         })
         .parse(request.body);
       const db = request.server.db as Database;
@@ -140,7 +140,7 @@ export function registerProactiveRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ id: z.string().uuid() })
+        .object({ id: z.guid() })
         .parse(request.params);
       const db = request.server.db as Database;
       const actorId = requireActorId(request);
@@ -201,7 +201,7 @@ export function registerProactiveRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const params = z
-        .object({ id: z.string().uuid() })
+        .object({ id: z.guid() })
         .parse(request.params);
       const db = request.server.db as Database;
       const actorId = requireActorId(request);

@@ -27,7 +27,7 @@ export const ActionEnvelopeSchema = z.object({
       z.object({
         target: z.enum(['current_conversation', 'private_chat']),
         text: z.string().min(1).max(32_000),
-        replyToMessageId: z.string().uuid().optional(),
+        replyToMessageId: z.guid().optional(),
       }),
     )
     .max(8),
@@ -38,8 +38,8 @@ export const ActionEnvelopeSchema = z.object({
         objectiveFact: z.string().min(1).max(4000),
         subjectiveInterpretation: z.string().max(4000),
         confidence: z.nativeEnum(MemoryConfidence),
-        sharePolicy: z.record(z.unknown()).optional(),
-        visibilityPolicy: z.record(z.unknown()).optional(),
+        sharePolicy: z.record(z.string(), z.unknown()).optional(),
+        visibilityPolicy: z.record(z.string(), z.unknown()).optional(),
       }),
     )
     .max(16),
@@ -55,15 +55,15 @@ export const ActionEnvelopeSchema = z.object({
     .array(
       z.object({
         type: z.string().min(1).max(64),
-        subjectActorIds: z.array(z.string().uuid()).max(64),
-        payload: z.record(z.unknown()).optional(),
+        subjectActorIds: z.array(z.guid()).max(64),
+        payload: z.record(z.string(), z.unknown()).optional(),
       }),
     )
     .max(16),
   proactive_intents: z
     .array(
       z.object({
-        targetActorId: z.string().uuid(),
+        targetActorId: z.guid(),
         reason: z.string().min(1).max(800),
         desiredEffect: z.string().max(800),
         notBefore: z.string().datetime(),
@@ -76,7 +76,7 @@ export const ActionEnvelopeSchema = z.object({
     .array(
       z.object({
         toolName: z.string().min(1).max(64),
-        arguments: z.record(z.unknown()),
+        arguments: z.record(z.string(), z.unknown()),
         requiresConfirmation: z.boolean().default(true),
       }),
     )
@@ -85,7 +85,7 @@ export const ActionEnvelopeSchema = z.object({
     .array(
       z.object({
         action: z.nativeEnum(AttentionAction),
-        targetActorId: z.string().uuid().nullable(),
+        targetActorId: z.guid().nullable(),
         urgency: z.nativeEnum(AttentionUrgency),
         decisionSummary: z.string().max(400),
       }),

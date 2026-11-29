@@ -8,8 +8,8 @@ export const ApiErrorSchema = z.object({
   error: z.object({
     code: z.string().min(1).max(64),
     message: z.string().min(1).max(800),
-    requestId: z.string().uuid(),
-    details: z.record(z.unknown()).optional(),
+    requestId: z.guid(),
+    details: z.record(z.string(), z.unknown()).optional(),
   }),
 });
 export type ApiError = z.infer<typeof ApiErrorSchema>;

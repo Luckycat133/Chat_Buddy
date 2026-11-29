@@ -93,8 +93,8 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
     async (request) => {
       const actorId = requireActorId(request);
       const { conversationId, messageId } = z.object({
-        conversationId: z.string().uuid(),
-        messageId: z.string().uuid(),
+        conversationId: z.guid(),
+        messageId: z.guid(),
       }).parse(request.body);
       const db = request.server.db as Database;
       const convo = await loadOnboardingConversation(db, actorId);
@@ -122,7 +122,7 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
       const body = z
         .object({
           to: z.enum(ONBOARDING_STATES),
-          facts: z.record(z.string().min(1).max(400)).optional(),
+          facts: z.record(z.string(), z.string().min(1).max(400)).optional(),
         })
         .parse(request.body);
       const db = request.server.db as Database;

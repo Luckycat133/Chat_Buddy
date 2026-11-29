@@ -51,7 +51,7 @@ export function registerMomentRoutes(app: FastifyInstance): void {
 
       const q = z
         .object({
-          cursor: z.string().uuid().optional(),
+          cursor: z.guid().optional(),
           limit: z.coerce.number().int().min(1).max(100).default(50),
         })
         .parse(request.query);
@@ -115,17 +115,17 @@ export function registerMomentRoutes(app: FastifyInstance): void {
           mediaAssets: z
             .array(
               z.object({
-                assetId: z.string().uuid(),
+                assetId: z.guid(),
                 altText: z.string().max(280).nullable().optional(),
               }),
             )
             .max(8)
             .optional(),
           audiencePolicy: z.object({
-            allowedActorIds: z.array(z.string().uuid()).max(64),
+            allowedActorIds: z.array(z.guid()).max(64),
             class: z.enum(AUDIENCE_CLASSES),
           }),
-          sourceEventId: z.string().uuid().optional(),
+          sourceEventId: z.guid().optional(),
         })
         .parse(request.body);
       const db = request.server.db as Database;
@@ -184,12 +184,12 @@ export function registerMomentRoutes(app: FastifyInstance): void {
     '/v1/moments/:id/interactions',
     { preHandler: requireAuth },
     async (request) => {
-      const params = z.object({ id: z.string().uuid() }).parse(request.params);
+      const params = z.object({ id: z.guid() }).parse(request.params);
       const body = z
         .object({
           type: z.enum(['view', 'reaction', 'comment', 'reply']),
           content: z.string().max(2000).optional(),
-          parentInteractionId: z.string().uuid().optional(),
+          parentInteractionId: z.guid().optional(),
           clientIdempotencyKey: z.string().min(8).max(128).optional(),
         })
         .parse(request.body);

@@ -44,7 +44,7 @@ export default function MermaidRenderer({ content }) {
                     securityLevel: 'strict',
                     fontFamily: 'system-ui, -apple-system, sans-serif',
                     suppressErrorRendering: true, // Crucial: prevents Mermaid from drawing the giant bomb SVG
-                    flowchart: { htmlLabels: false },
+                    htmlLabels: false,
                 });
 
                 // Clear previous content safely
@@ -74,10 +74,6 @@ export default function MermaidRenderer({ content }) {
 
                 if (cancelled) return;
 
-                // Fail-safe: if mermaid still returns an error SVG silently
-                if (svg.includes('Syntax error in text') || svg.includes('error-icon')) {
-                    throw new Error('Invalid Mermaid syntax');
-                }
                 if (svg.length > MAX_SVG_LENGTH) {
                     throw new Error('Diagram output is too large to display safely');
                 }
@@ -93,6 +89,12 @@ export default function MermaidRenderer({ content }) {
                 const svgElement = doc.documentElement;
                 if (svgElement.localName !== 'svg' || doc.querySelector('parsererror')) {
                     throw new Error('Diagram output was not valid SVG');
+                }
+
+                // Mermaid includes error styles in valid diagrams too. Inspect the
+                // rendered elements, not stylesheet text or user-provided labels.
+                if (svgElement.querySelector('path.error-icon, text.error-text')) {
+                    throw new Error('Invalid Mermaid syntax');
                 }
 
                 // Add maximum bounds so huge diagrams don't break the layout
