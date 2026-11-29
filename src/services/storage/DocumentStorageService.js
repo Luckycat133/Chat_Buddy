@@ -3,103 +3,26 @@
  * Stores document metadata and RAG index in IndexedDB.
  */
 
-const DB_NAME = 'chat-buddy-main';
-const DB_VERSION = 1;
-const STORE_NAME = 'kv';
+import { MainKeyValueStore } from './indexedDB.js';
 
 const DOCS_KEY = 'chat-buddy-documents';
 const INDEX_KEY = 'chat-buddy-rag-index';
 
-class DocumentStorageService {
-    constructor() {
-        this._db = null;
-        this._initPromise = null;
+class DocumentStorageService extends MainKeyValueStore {
+    loadDocuments() {
+        return this.loadArray(DOCS_KEY, []);
     }
 
-    async init() {
-        if (typeof window === 'undefined' || !window.indexedDB) return null;
-        if (this._db) return this._db;
-        if (this._initPromise) return this._initPromise;
-
-        this._initPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(DB_NAME, DB_VERSION);
-
-            req.onupgradeneeded = (event) => {
-                const db = event.target.result;
-                if (!db.objectStoreNames.contains(STORE_NAME)) {
-                    db.createObjectStore(STORE_NAME, { keyPath: 'key' });
-                }
-            };
-
-            req.onsuccess = (event) => {
-                this._db = event.target.result;
-                resolve(this._db);
-            };
-
-            req.onerror = () => reject(req.error);
-        });
-
-        return this._initPromise;
+    saveDocuments(documents) {
+        return this.saveArray(DOCS_KEY, documents);
     }
 
-    async get(key) {
-        const db = await this.init();
-        if (!db) return null;
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readonly');
-            const store = tx.objectStore(STORE_NAME);
-            const req = store.get(key);
-            req.onsuccess = () => resolve(req.result?.value ?? null);
-            req.onerror = () => reject(req.error);
-        });
+    loadIndex() {
+        return this.loadArray(INDEX_KEY, []);
     }
 
-    async set(key, value) {
-        const db = await this.init();
-        if (!db) return;
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            const req = store.put({ key, value, updatedAt: Date.now() });
-            req.onsuccess = () => resolve();
-            req.onerror = () => reject(req.error);
-        });
-    }
-
-    async loadDocuments() {
-        try {
-            const value = await this.get(DOCS_KEY);
-            return Array.isArray(value) ? value : [];
-        } catch {
-            return [];
-        }
-    }
-
-    async saveDocuments(documents) {
-        try {
-            await this.set(DOCS_KEY, documents);
-        } catch {
-            // non-fatal
-        }
-    }
-
-    async loadIndex() {
-        try {
-            const value = await this.get(INDEX_KEY);
-            return Array.isArray(value) ? value : [];
-        } catch {
-            return [];
-        }
-    }
-
-    async saveIndex(indexedChunks) {
-        try {
-            await this.set(INDEX_KEY, indexedChunks);
-        } catch {
-            // non-fatal
-        }
+    saveIndex(indexedChunks) {
+        return this.saveArray(INDEX_KEY, indexedChunks);
     }
 
     async migrateFromLocalStorage() {

@@ -5,6 +5,7 @@
  * Supports multiple saved provider profiles.
  */
 import { storage } from '../services/storage/StorageService';
+import { isBrowserIndexedDBAvailable, mainStoreSchema, openDatabase } from '../services/storage/indexedDB.js';
 import APIClient from '../services/api/APIClient';
 import { importPortablePreferences } from './portablePreferences';
 import { normalizeBaseUrlForDevProxy } from '../utils/apiUtils';
@@ -20,16 +21,7 @@ const MAX_BACKUP_RECORDS_PER_STORE = 100000;
 const PERSISTED_CONFIG_KEYS = ['baseUrl', 'model', 'temperature', 'maxTokens', 'timeout', 'maxRetries'];
 
 const INDEXED_DB_SCHEMAS = [
-    {
-        dbName: 'chat-buddy-main',
-        version: 1,
-        storeName: 'kv',
-        ensureSchema: (db) => {
-            if (!db.objectStoreNames.contains('kv')) {
-                db.createObjectStore('kv', { keyPath: 'key' });
-            }
-        }
-    },
+    mainStoreSchema,
     {
         dbName: 'chat-buddy-images',
         version: 1,
@@ -341,26 +333,6 @@ export async function validateConfig(config) {
 }
 
 // ─── Data export / import ───────────────────────────────────
-
-function isBrowserIndexedDBAvailable() {
-    return typeof window !== 'undefined' && Boolean(window.indexedDB);
-}
-
-function openDatabase(schema) {
-    return new Promise((resolve, reject) => {
-        if (!isBrowserIndexedDBAvailable()) {
-            resolve(null);
-            return;
-        }
-
-        const request = indexedDB.open(schema.dbName, schema.version);
-        request.onupgradeneeded = (event) => {
-            schema.ensureSchema?.(event.target.result);
-        };
-        request.onsuccess = (event) => resolve(event.target.result);
-        request.onerror = () => reject(request.error);
-    });
-}
 
 async function getAllStoreRecords(schema) {
     const db = await openDatabase(schema);

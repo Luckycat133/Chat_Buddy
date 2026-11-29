@@ -38,112 +38,29 @@ import {
   ModelGatewayErrorCode,
   type ChatCompletionResult,
 } from './model-gateway.js';
+import {
+  fallbackReplyText,
+  parseCompletionBubbles,
+  SEND_MESSAGE_TOOLS,
+  type SendMessageBubble,
+  uniqueReplyBubbles,
+} from './generation-replies.js';
+
+export {
+  fallbackReplyText,
+  filterEchoedReplies,
+  MAX_SEND_DELAY_MS,
+  MAX_SEND_MESSAGE_TEXT_CHARS,
+  parseReplyContent,
+  parseSendMessageToolCalls,
+  SEND_MESSAGE_TOOL,
+  SEND_MESSAGE_TOOL_NAME,
+  SEND_MESSAGE_TOOLS,
+  type SendMessageBubble,
+  splitPlainReplyIntoBubbles,
+} from './generation-replies.js';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
-
-interface EnvelopeMessages {
-  messages?: unknown;
-  /** Some models put the whole reply here instead of messages[]. */
-  message?: unknown;
-}
-
-interface EnvelopeMessageEntry {
-  text?: unknown;
-  content?: unknown;
-}
-
-/**
- * Split one long plain-text reply into multiple chat bubbles, the way a
- * real person texts: blank-line separated thoughts become their own
- * bubbles; a single wall-of-text is split at sentence boundaries into at
- * most 3 parts. Short replies stay untouched.
- */
-export function splitPlainReplyIntoBubbles(text: string): string[] {
-  const paragraphs = text
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0);
-  if (paragraphs.length <= 1) {
-    const single = paragraphs[0] ?? text.trim();
-    // One dense block: split at sentence enders only when it reads long.
-    if (single.length <= 44) return single.length > 0 ? [single] : [];
-    const sentences = single.match(/[^。！？!?～….]+[。！？!?～….]+\s*|[^。！？!?～….]+$/g) ?? [single];
-    if (sentences.length < 2) return [single];
-    const parts: string[] = [];
-    let current = '';
-    for (const sentence of sentences) {
-      if (current && (current + sentence).length > 44) {
-        parts.push(current.trim());
-        current = sentence;
-      } else {
-        current += sentence;
-      }
-    }
-    if (current.trim()) parts.push(current.trim());
-    return parts.slice(0, 3);
-  }
-  return paragraphs.slice(0, 4);
-}
-
-/**
- * Best-effort parse of the JSON envelope the output schema requests.
- * Accepts `{text}` or `{content}` string fields per message; anything
- * not matching falls back to plain text split into chat bubbles.
- */
-export function parseReplyContent(content: string): string[] {
-  const trimmed = content.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
-  const candidate = fenced ? fenced[1]! : trimmed;
-  if (candidate.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(candidate) as EnvelopeMessages;
-      if (Array.isArray(parsed.messages)) {
-        const texts = parsed.messages
-          .filter(
-            (m): m is string | EnvelopeMessageEntry =>
-              typeof m === 'string' ||
-              (typeof m === 'object' &&
-                m !== null &&
-                (typeof (m as EnvelopeMessageEntry).text === 'string' ||
-                  typeof (m as EnvelopeMessageEntry).content === 'string')),
-          )
-          .map((m) => {
-            if (typeof m === 'string') return m;
-            const t =
-              typeof m.text === 'string'
-                ? m.text
-                : typeof m.content === 'string'
-                  ? m.content
-                  : '';
-            return t.trim();
-          })
-          .filter((t) => t.length > 0);
-        if (texts.length > 0) return texts;
-      }
-      if (
-        typeof parsed.message === 'string' &&
-        parsed.message.trim().length > 0
-      ) {
-        return [parsed.message.trim()];
-      }
-    } catch {
-      // fall through to plain text
-    }
-  }
-  return splitPlainReplyIntoBubbles(trimmed);
-}
-
-/**
- * Drop model replies that exactly echo a message already in the burst.
- * Some models restate the user's line as the first envelope entry.
- */
-export function filterEchoedReplies(
-  texts: string[],
-  burstContents: string[],
-): string[] {
-  const seen = new Set(burstContents.map((c) => c.trim()));
-  return texts.filter((t) => !seen.has(t.trim()));
-}
 
 function buildSystemPrompt(sections: {
   persona: string;
@@ -229,113 +146,6 @@ export function extractToolRequests(
   } catch {
     return [];
   }
-}
-
-/* --------------------- send_message tool (§7.4) ----------------------- */
-
-/** Tool name for the model-visible reply path. */
-export const SEND_MESSAGE_TOOL_NAME = 'send_message';
-
-/** Per-bubble text ceiling (code points). */
-export const MAX_SEND_MESSAGE_TEXT_CHARS = 2000;
-
-/** Inclusive bounds of the typing-rhythm hint. */
-export const MAX_SEND_DELAY_MS = 3000;
-
-/** Upper bound of tool-called bubbles per turn (mirrors the envelope's
- *  messages cap of 8). */
-const MAX_BUBBLES_PER_TURN = 8;
-
-/**
- * The model-visible `send_message` tool. One call = one chat bubble; a
- * reply may call it several times. The runtime re-validates every call
- * (schema is a politeness contract, not a security boundary).
- */
-export const SEND_MESSAGE_TOOL = {
-  type: 'function',
-  function: {
-    name: SEND_MESSAGE_TOOL_NAME,
-    description:
-      'Send one chat bubble to the conversation. Prefer 1-3 short bubbles per turn; call the tool once per bubble.',
-    parameters: {
-      type: 'object',
-      properties: {
-        text: {
-          type: 'string',
-          minLength: 1,
-          maxLength: MAX_SEND_MESSAGE_TEXT_CHARS,
-          description:
-            "The bubble text, in the user's language. At most 2000 characters.",
-        },
-        send_delay_ms: {
-          type: 'integer',
-          minimum: 0,
-          maximum: MAX_SEND_DELAY_MS,
-          description:
-            'Optional typing-rhythm hint in milliseconds (0-3000). The runtime only uses it to pace bubble timestamps; it never blocks the transaction.',
-        },
-      },
-      required: ['text'],
-      additionalProperties: false,
-    },
-  },
-} as const;
-
-/** Tool definitions forwarded with every generation request. */
-export const SEND_MESSAGE_TOOLS: ReadonlyArray<unknown> = [SEND_MESSAGE_TOOL];
-
-const SendMessageArgsSchema = z.object({
-  text: z.string(),
-  send_delay_ms: z.number().optional(),
-});
-
-export interface SendMessageBubble {
-  text: string;
-  /** Clamped typing-rhythm hint (0-3000ms). */
-  sendDelayMs: number;
-}
-
-function clampBubbleText(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return '';
-  const chars = Array.from(trimmed);
-  if (chars.length <= MAX_SEND_MESSAGE_TEXT_CHARS) return trimmed;
-  return `${chars.slice(0, MAX_SEND_MESSAGE_TEXT_CHARS - 1).join('')}…`;
-}
-
-function clampSendDelayMs(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
-  return Math.min(MAX_SEND_DELAY_MS, Math.max(0, Math.round(raw)));
-}
-
-/**
- * Server-authoritative parsing of native `send_message` tool calls.
- * Malformed arguments skip that one bubble; oversized text is truncated;
- * out-of-range delays are clamped. Never throws.
- */
-export function parseSendMessageToolCalls(
-  completion: ChatCompletionResult,
-): SendMessageBubble[] {
-  const calls = completion.toolCalls ?? [];
-  const bubbles: SendMessageBubble[] = [];
-  for (const call of calls) {
-    if (call.name !== SEND_MESSAGE_TOOL_NAME) continue;
-    let args: unknown;
-    try {
-      args = JSON.parse(call.arguments.length > 0 ? call.arguments : '{}');
-    } catch {
-      continue;
-    }
-    const parsed = SendMessageArgsSchema.safeParse(args);
-    if (!parsed.success) continue;
-    const text = clampBubbleText(parsed.data.text);
-    if (!text) continue;
-    bubbles.push({
-      text,
-      sendDelayMs: clampSendDelayMs(parsed.data.send_delay_ms),
-    });
-  }
-  return bubbles.slice(0, MAX_BUBBLES_PER_TURN);
 }
 
 /* -------------------- memory_patches persistence ---------------------- */
@@ -540,12 +350,7 @@ export async function resolveWeatherToolReply(
     });
     // The follow-up may answer via native send_message calls or the
     // legacy envelope; both end up as plain bubbles here.
-    const toolBubbles = parseSendMessageToolCalls(followUp);
-    if (toolBubbles.length > 0) return toolBubbles;
-    return parseReplyContent(followUp.content).map((text) => ({
-      text,
-      sendDelayMs: 0,
-    }));
+    return parseCompletionBubbles(followUp);
   } catch (err) {
     // The tool round is best-effort: log and keep the original replies
     // instead of failing the whole generation.
@@ -606,40 +411,6 @@ async function completeWeatherExecution(
     .where(eq(toolExecutions.id, id));
 }
 
-/**
- * Last-resort one-liner so an empty model reply never strands the user.
- * Language follows the trigger burst (CJK → Chinese; default Chinese,
- * the product's primary locale).
- */
-export function fallbackReplyText(burstContents: string[]): string {
-  const hasCjk = burstContents.some((c) => /[\u3400-\u9fff\uf900-\ufaff]/.test(c));
-  return hasCjk
-    ? '抱歉，我刚才走了一下神，你能再说一遍吗？'
-    : 'Sorry, my mind went blank for a second — could you say that again?';
-}
-
-/** Dedupe bubbles by trimmed text, keeping the first rhythm hint. */
-function dedupeBubbles(bubbles: SendMessageBubble[]): SendMessageBubble[] {
-  const seen = new Set<string>();
-  const out: SendMessageBubble[] = [];
-  for (const bubble of bubbles) {
-    const key = bubble.text.trim();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(bubble);
-  }
-  return out;
-}
-
-/** Drop model bubbles that exactly echo a message already in the burst. */
-function filterEchoedBubbles(
-  bubbles: SendMessageBubble[],
-  burstContents: string[],
-): SendMessageBubble[] {
-  const seen = new Set(burstContents.map((c) => c.trim()));
-  return bubbles.filter((b) => !seen.has(b.text.trim()));
-}
-
 interface ResolvedCompletionReply {
   bubbles: SendMessageBubble[];
   memoryPatches: MemoryPatchExtraction;
@@ -678,35 +449,8 @@ async function resolveReplyFromCompletion(
     prompt: input.prompt,
     model: input.model,
   });
-  if (weatherBubbles && weatherBubbles.length > 0) {
-    return {
-      bubbles: dedupeBubbles(
-        filterEchoedBubbles(weatherBubbles, input.burstContents),
-      ),
-      memoryPatches,
-    };
-  }
-
-  const toolBubbles = parseSendMessageToolCalls(input.completion);
-  if (toolBubbles.length > 0) {
-    return {
-      bubbles: dedupeBubbles(
-        filterEchoedBubbles(toolBubbles, input.burstContents),
-      ),
-      memoryPatches,
-    };
-  }
-
-  const envelopeTexts = filterEchoedReplies(
-    parseReplyContent(input.completion.content),
-    input.burstContents,
-  );
-  return {
-    bubbles: dedupeBubbles(
-      envelopeTexts.map((text) => ({ text, sendDelayMs: 0 })),
-    ),
-    memoryPatches,
-  };
+  const bubbles = weatherBubbles?.length ? weatherBubbles : parseCompletionBubbles(input.completion);
+  return { bubbles: uniqueReplyBubbles(bubbles, input.burstContents), memoryPatches };
 }
 
 /** Generated facts inherit the scope of their observed conversation. */

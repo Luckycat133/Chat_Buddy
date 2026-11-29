@@ -26,6 +26,7 @@ Navigation index for all documentation in `docs/`. For project overview, quick s
 - [DELIVERY_REPORT.md](DELIVERY_REPORT.md) — Code review and fix final delivery report (2026-05-15, 中文)
 - [TEST_VERIFICATION_REPORT_2026-05-15.md](TEST_VERIFICATION_REPORT_2026-05-15.md) — Unit and multi-browser test verification report (2026-05-15, 中文)
 - [UX_QA_REPORT_2026-05-01.md](UX_QA_REPORT_2026-05-01.md) — Page-by-page UX QA report (2026-05-01)
+- [Chat and agent QA screenshots](qa/screenshots/)
 - [UAT-TEST-REPORT-2026-04-25.md](UAT-TEST-REPORT-2026-04-25.md) — UAT test report for v0.3.3 (2026-04-25, 中文)
 - [CODE_REVIEW_REPORT_2026-03-29.md](CODE_REVIEW_REPORT_2026-03-29.md) — Multi-agent code review report for v0.3.3 (2026-03-29, 中文)
 
