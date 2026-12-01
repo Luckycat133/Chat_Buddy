@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.5.10-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.11-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -349,3 +349,5 @@ MIT许可证 - 详见 [LICENSE](LICENSE)。
 </div>
 
 0.5.10 维护更新：两套弹窗共享键盘焦点循环，修复初始 Shift+Tab 越界，并修复 Vite 冷启动时 ELK Worker 的依赖预打包错误。
+
+0.5.11 安全维护：升级 ws 8.23.1 和 cross-spawn 7.1.2，保持现有接口。

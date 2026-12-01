@@ -18,7 +18,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.5.10-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.11-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19+-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -325,3 +325,5 @@ MIT License - see [LICENSE](LICENSE) for details.
 [⬆ Back to Top](#chat-buddy-web)
 
 </div>
+
+0.5.11: ws 8.23.1 / cross-spawn 7.1.2 security maintenance.

@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.11] - 2026-12-02
+
+- Update locked ws to 8.23.1 and cross-spawn to 7.1.2 for the current WebSocket pong-buffer and Windows batch-spawn advisories. Dependency audit reports zero findings.
+
 ## [0.5.10] - 2026-12-02
 
 - Keep the local ELK worker adapter outside dependency pre-bundling so a fresh Vite development server starts successfully; production worker bundling is unchanged.
