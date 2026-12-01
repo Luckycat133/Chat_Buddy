@@ -2,10 +2,10 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.5.11-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.12-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19-61DAFB.svg)
-![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
+[![CI](https://github.com/Luckycat133/Chat_Buddy/actions/workflows/ci.yml/badge.svg)](https://github.com/Luckycat133/Chat_Buddy/actions/workflows/ci.yml)
 ![核心覆盖率](https://img.shields.io/badge/core%20lines-88.86%25-success.svg)
 [![llms.txt](https://img.shields.io/badge/llms.txt-standard-blue.svg)](llms.txt)
 
@@ -16,6 +16,8 @@
 [English](README.md) | [中文](README.zh-CN.md) | [llms.txt](llms.txt) | [llms-full.txt](llms-full.txt)
 
 </div>
+
+维护版 0.5.12 会及时取消 HTTP 重试等待，并保留最终上游响应正文。
 
 ---
 

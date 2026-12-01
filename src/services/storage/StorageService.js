@@ -3,7 +3,7 @@
  * Encapsulates all interactions with the browser's LocalStorage.
  * Future-proofs the app for migration to IndexedDB or other storage engines.
  */
-class StorageService {
+export class StorageService {
     constructor(storage = window.localStorage) {
         this.storage = storage;
         this.prefix = 'chat-buddy:'; // Namespace for safety

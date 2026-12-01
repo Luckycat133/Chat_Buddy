@@ -1,352 +1,114 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import APIClient from './APIClient.js';
 
-// These tests verify HTTP behavior concepts without actually calling fetch
-// (which is mocked by jsdom and can have side effects)
-
-describe('APIClient - HTTP Behavior', () => {
-  describe('HTTP status codes', () => {
-    it('should identify success responses (2xx)', () => {
-      const successStatuses = [200, 201, 202, 204];
-      successStatuses.forEach(status => {
-        const ok = status >= 200 && status < 300;
-        expect(ok).toBe(true);
-      });
-    });
-
-    it('should identify client errors (4xx)', () => {
-      const clientErrors = [400, 401, 403, 404, 429];
-      clientErrors.forEach(status => {
-        const is4xx = status >= 400 && status < 500;
-        expect(is4xx).toBe(true);
-        const notOk = status >= 400;
-        expect(notOk).toBe(true);
-      });
-    });
-
-    it('should identify server errors (5xx)', () => {
-      const serverErrors = [500, 502, 503, 504];
-      serverErrors.forEach(status => {
-        const is5xx = status >= 500 && status < 600;
-        expect(is5xx).toBe(true);
-      });
-    });
+describe('APIClient', () => {
+  let fetchMock;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
-  describe('Request building', () => {
-    it('should build correct request body for JSON API', () => {
-      const requestBody = {
-        model: 'deepseek-chat',
-        messages: [
-          { role: 'system', content: 'You are helpful.' },
-          { role: 'user', content: 'Hello' },
-        ],
-        temperature: 0.7,
-        max_tokens: 1000,
-      };
-
-      const jsonString = JSON.stringify(requestBody);
-      const parsed = JSON.parse(jsonString);
-
-      expect(parsed.model).toBe('deepseek-chat');
-      expect(parsed.messages).toHaveLength(2);
-      expect(parsed.temperature).toBe(0.7);
-      expect(parsed.max_tokens).toBe(1000);
-    });
-
-    it('should build tool calling format correctly', () => {
-      const toolCallRequest = {
-        model: 'deepseek-chat',
-        messages: [{ role: 'user', content: 'Weather?' }],
-        tools: [{
-          type: 'function',
-          function: {
-            name: 'get_weather',
-            description: 'Get current weather',
-            parameters: {
-              type: 'object',
-              properties: {
-                location: { type: 'string', description: 'City name' },
-              },
-              required: ['location'],
-            },
-          },
-        }],
-        tool_choice: 'auto',
-      };
-
-      expect(toolCallRequest.tools[0].function.name).toBe('get_weather');
-      expect(toolCallRequest.tools[0].function.parameters.required).toContain('location');
-    });
-
-    it('should handle streaming request format', () => {
-      const streamingRequest = {
-        model: 'deepseek-chat',
-        messages: [{ role: 'user', content: 'Hi' }],
-        stream: true,
-        max_tokens: 100,
-      };
-
-      expect(streamingRequest.stream).toBe(true);
-      const bodyString = JSON.stringify(streamingRequest);
-      expect(bodyString).toContain('"stream":true');
-    });
-  });
-
-  describe('Response parsing', () => {
-    it('should parse OpenAI completion response', () => {
-      const response = {
-        id: 'chatcmpl-123',
-        object: 'chat.completion',
-        created: 1677652288,
-        model: 'deepseek-chat',
-        choices: [{
-          index: 0,
-          message: {
-            role: 'assistant',
-            content: 'Hello! How can I help you?',
-          },
-          finish_reason: 'stop',
-        }],
-        usage: {
-          prompt_tokens: 10,
-          completion_tokens: 20,
-          total_tokens: 30,
-        },
-      };
-
-      expect(response.choices).toHaveLength(1);
-      expect(response.choices[0].message.content).toBe('Hello! How can I help you?');
-      expect(response.usage.total_tokens).toBe(30);
-    });
-
-    it('should parse streaming chunk format', () => {
-      const chunk1 = 'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n';
-      const chunk2 = 'data: {"choices":[{"delta":{"content":" world"}}]}\n\n';
-      const chunk3 = 'data: [DONE]\n\n';
-
-      // Parse SSE chunks
-      expect(chunk1.startsWith('data:')).toBe(true);
-      expect(chunk2.startsWith('data:')).toBe(true);
-      expect(chunk3).toBe('data: [DONE]\n\n');
-
-      const data1 = JSON.parse(chunk1.replace('data: ', '').replace('\n\n', ''));
-      expect(data1.choices[0].delta.content).toBe('Hello');
-    });
-
-    it('should parse tool call response', () => {
-      const response = {
-        choices: [{
-          message: {
-            role: 'assistant',
-            content: '',
-            tool_calls: [{
-              id: 'call_123',
-              type: 'function',
-              function: {
-                name: 'get_weather',
-                arguments: '{"location":"Beijing"}',
-              },
-            }],
-          },
-        }],
-      };
-
-      const toolCall = response.choices[0].message.tool_calls[0];
-      expect(toolCall.function.name).toBe('get_weather');
-
-      const args = JSON.parse(toolCall.function.arguments);
-      expect(args.location).toBe('Beijing');
-    });
-  });
-
-  describe('Retry logic', () => {
-    it('should determine if retry is needed for status code', () => {
-      const shouldRetry = (status) => status >= 500 && status < 600;
-
-      expect(shouldRetry(500)).toBe(true);
-      expect(shouldRetry(502)).toBe(true);
-      expect(shouldRetry(503)).toBe(true);
-      expect(shouldRetry(400)).toBe(false);
-      expect(shouldRetry(401)).toBe(false);
-      expect(shouldRetry(404)).toBe(false);
-      expect(shouldRetry(429)).toBe(false); // Rate limit should not auto-retry
-    });
-
-    it('should implement exponential backoff', () => {
-      const delays = [1000, 2000, 4000, 8000]; // 1s, 2s, 4s, 8s
-      delays.forEach((delay, i) => {
-        const expected = Math.pow(2, i) * 1000;
-        expect(delay).toBe(expected);
-      });
-    });
-
-    it('should limit retry attempts', () => {
-      const maxRetries = 3;
-      let attempts = 0;
-      const shouldRetry = () => {
-        if (attempts < maxRetries) {
-          attempts++;
-          return true;
-        }
-        return false;
-      };
-
-      expect(shouldRetry()).toBe(true); // attempt 1
-      expect(shouldRetry()).toBe(true); // attempt 2
-      expect(shouldRetry()).toBe(true); // attempt 3
-      expect(shouldRetry()).toBe(false); // no more retries
-      expect(attempts).toBe(3);
-    });
-  });
-
-  describe('Headers', () => {
-    it('should include Content-Type for JSON requests', () => {
-      const headers = {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer sk-xxx',
-      };
-
-      expect(headers['Content-Type']).toBe('application/json');
-      expect(headers['Authorization']).toBe('Bearer sk-xxx');
-    });
-
-    it('should mask API keys in logs', () => {
-      const apiKey = 'sk-abcdef123456789';
-      // Only show prefix for security - mask the rest
-      const maskedKey = apiKey.slice(0, 3) + '***';
-
-      expect(maskedKey).toBe('sk-***');
-      expect(maskedKey.length).toBeLessThan(apiKey.length);
-    });
-  });
-
-  describe('Timeout', () => {
-    it('should support AbortController for cancellation', () => {
-      const controller = new AbortController();
-
-      // Simulate timeout after 100ms
-      setTimeout(() => controller.abort(), 100);
-
-      // Verify abort is triggered
-      expect(controller.signal.aborted).toBe(false);
-    });
-
-    it('should handle abort signal', () => {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 50);
-
-      // After 100ms, abort should have been called
-      setTimeout(() => {
-        clearTimeout(timeoutId);
-        expect(controller.signal.aborted).toBe(true);
-      }, 100);
-    });
-  });
-
-  describe('Error handling', () => {
-    it('should categorize error types', () => {
-      const categorizeError = (status) => {
-        if (status === 0) return 'network';
-        if (status === 401) return 'auth';
-        if (status === 429) return 'rate_limit';
-        if (status >= 400 && status < 500) return 'client';
-        if (status >= 500 && status < 600) return 'server';
-        return 'unknown';
-      };
-
-      expect(categorizeError(0)).toBe('network');
-      expect(categorizeError(401)).toBe('auth');
-      expect(categorizeError(429)).toBe('rate_limit');
-      expect(categorizeError(400)).toBe('client');
-      expect(categorizeError(500)).toBe('server');
-    });
-
-    it('should format error messages', () => {
-      const formatError = (status, statusText) =>
-        `HTTP ${status}: ${statusText || 'Unknown error'}`;
-
-      expect(formatError(401, 'Unauthorized')).toBe('HTTP 401: Unauthorized');
-      expect(formatError(500, 'Internal Server Error')).toBe('HTTP 500: Internal Server Error');
-      expect(formatError(429)).toBe('HTTP 429: Unknown error');
-    });
-  });
-});
-
-describe('APIClient - Integration Patterns', () => {
-  it('should build complete chat completion request', () => {
-    const request = {
-      model: 'deepseek-chat',
-      messages: [
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'What is the weather?' },
-        { role: 'assistant', content: 'I need your location.' },
-        { role: 'user', content: 'Beijing' },
-      ],
-      temperature: 0.7,
-      max_tokens: 500,
-      top_p: 0.9,
-      stream: false,
-    };
-
-    expect(request.messages).toHaveLength(4);
-    expect(request.messages[0].role).toBe('system');
-    expect(request.messages[3].content).toBe('Beijing');
-  });
-
-  it('should parse complex tool call chain', () => {
-    const response = {
-      choices: [{
-        index: 0,
-        message: {
-          role: 'assistant',
-          content: '',
-          tool_calls: [
-            {
-              id: 'call_1',
-              type: 'function',
-              function: {
-                name: 'search',
-                arguments: '{"query":"weather Beijing"}',
-              },
-            },
-          ],
-        },
-        finish_reason: 'tool_calls',
-      }],
-    };
-
-    const toolCall = response.choices[0].message.tool_calls[0];
-    expect(toolCall.id).toBe('call_1');
-    expect(toolCall.function.name).toBe('search');
-
-    const parsedArgs = JSON.parse(toolCall.function.arguments);
-    expect(parsedArgs.query).toBe('weather Beijing');
-  });
-
-  it('should handle multi-turn conversation with tools', () => {
-    const conversation = [
-      { role: 'user', content: 'Search for news' },
-      {
-        role: 'assistant',
-        content: '',
-        tool_calls: [{
-          id: 'call_search',
-          function: { name: 'web_search', arguments: '{"query":"latest news"}' },
-        }],
+  it('builds the actual request and returns the untouched response', async () => {
+    const response = new Response('raw upstream error', { status: 401 });
+    fetchMock.mockResolvedValue(response);
+    const client = new APIClient({ baseURL: 'https://example.test/v1/chat/completions/' });
+    client.setAuthToken('test-token');
+    expect(await client.post('/chat/completions', { stream: true })).toBe(response);
+    expect(fetchMock).toHaveBeenCalledWith('https://example.test/v1/chat/completions', expect.objectContaining({
+      method: 'POST', body: '{"stream":true}', headers: {
+        'Content-Type': 'application/json', Authorization: 'Bearer test-token',
       },
-      {
-        role: 'tool',
-        tool_call_id: 'call_search',
-        content: 'Breaking news about AI...',
-      },
-      { role: 'assistant', content: 'Here are the latest news...' },
-      { role: 'user', content: 'Thanks!' },
-    ];
+    }));
+    expect(await response.text()).toBe('raw upstream error');
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
-    expect(conversation).toHaveLength(5);
-    expect(conversation[0].role).toBe('user');
-    expect(conversation[1].tool_calls).toBeDefined();
-    expect(conversation[2].role).toBe('tool');
-    expect(conversation[3].content).toContain('news');
+  it('does not start a request with an already cancelled signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(new APIClient().get('/chat', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([429, 503, 'network'])('cancels the %s retry wait without issuing another request', async status => {
+    if (status === 'network') fetchMock.mockRejectedValue(new TypeError('offline'));
+    else fetchMock.mockResolvedValue(new Response('retry', { status }));
+    const controller = new AbortController();
+    const request = new APIClient({ maxRetries: 2 }).get('/chat', { signal: controller.signal });
+    const rejected = expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    await rejected;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses the per-request retry budget and discards only intermediate bodies', async () => {
+    const retryBody = new Response('busy', { status: 429 });
+    const cancel = vi.spyOn(retryBody.body, 'cancel');
+    const final = new Response('ok');
+    fetchMock.mockResolvedValueOnce(retryBody).mockResolvedValueOnce(final);
+    const request = new APIClient().get('/chat', { retries: 1 });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await request).toBe(final);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(final.bodyUsed).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retries even when discarding an intermediate body fails', async () => {
+    const body = new ReadableStream({ start(controller) { controller.error(new Error('broken body')); } });
+    const final = new Response('ok');
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 503 })).mockResolvedValueOnce(final);
+    const request = new APIClient({ maxRetries: 1 }).get('/chat');
+    await vi.runAllTimersAsync();
+    expect(await request).toBe(final);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the final server error after exhausting retries', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(new Response('busy', { status: 503 })));
+    const request = new APIClient({ maxRetries: 2 }).get('/chat');
+    await vi.runAllTimersAsync();
+    expect((await request).status).toBe(503);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not retry a timed out request', async () => {
+    fetchMock.mockImplementation((url, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const request = new APIClient({ timeout: 50, maxRetries: 2 }).get('/chat');
+    const rejected = expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(50);
+    await rejected;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('preserves custom external cancellation reasons without retrying', async () => {
+    const controller = new AbortController();
+    fetchMock.mockImplementation((url, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const reason = new Error('cancelled by caller');
+    const request = new APIClient({ maxRetries: 2 }).get('/chat', { signal: controller.signal });
+    const rejected = expect(request).rejects.toBe(reason);
+    controller.abort(reason);
+    await rejected;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

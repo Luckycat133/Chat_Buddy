@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.12] - 2026-12-02
+
+- Unify HTTP retry control, cancel pending retry waits, honor pre-aborted signals and per-request retry budgets, and release intermediate response bodies. Final upstream responses remain untouched.
+- Replace concept-only HTTP tests and a copied storage implementation with tests of the production services; remove the redundant mock-only storage suite.
+
 ## [0.5.11] - 2026-12-02
 
 - Update locked ws to 8.23.1 and cross-spawn to 7.1.2 for the current WebSocket pong-buffer and Windows batch-spawn advisories. Dependency audit reports zero findings.

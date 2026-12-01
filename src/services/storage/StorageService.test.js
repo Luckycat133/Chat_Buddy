@@ -1,74 +1,40 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-// 为测试创建StorageService类的访问
-class StorageService {
-  constructor(storageBackend = window.localStorage) {
-    this.storage = storageBackend;
-    this.prefix = 'chat-buddy:';
-  }
-
-  get(key, defaultValue = null) {
-    try {
-      const fullKey = this._getKey(key);
-      const item = this.storage.getItem(fullKey);
-
-      if (item === null) {
-        const legacyItem = this.storage.getItem(key);
-        if (legacyItem !== null) return JSON.parse(legacyItem);
-      }
-
-      return item ? JSON.parse(item) : defaultValue;
-    } catch (_error) {
-      return defaultValue;
-    }
-  }
-
-  set(key, value) {
-    try {
-      const fullKey = this._getKey(key);
-      this.storage.setItem(fullKey, JSON.stringify(value));
-    } catch (error) {
-      console.error(`Error setting key "${key}":`, error);
-    }
-  }
-
-  remove(key) {
-    try {
-      this.storage.removeItem(this._getKey(key));
-      this.storage.removeItem(key);
-    } catch (error) {
-      console.error(`Error removing key "${key}":`, error);
-    }
-  }
-
-  clear() {
-    try {
-      Object.keys(this.storage).forEach(k => {
-        if (k.startsWith(this.prefix)) {
-          this.storage.removeItem(k);
-        }
-      });
-    } catch (error) {
-      console.error('Error clearing storage:', error);
-    }
-  }
-
-  _getKey(key) {
-    if (key.startsWith(this.prefix)) return key;
-    const legacyKeys = ['chat-buddy-chats'];
-    if (legacyKeys.includes(key)) return key;
-    return `${this.prefix}${key}`;
-  }
-}
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { StorageService } from './StorageService.js';
 
 describe('StorageService', () => {
   let storage;
   let mockStorage;
+  let frame;
 
   beforeEach(() => {
-    // 清空localStorage mock
-    localStorage.clear();
-    mockStorage = localStorage;
+    // Use a real DOM Storage object: the global test mock cannot enumerate keys.
+    frame = document.createElement('iframe');
+    document.body.append(frame);
+    mockStorage = frame.contentWindow.localStorage;
+    mockStorage.clear();
     storage = new StorageService(mockStorage);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    frame.remove();
+  });
+
+  it('clears only app namespaces, including legacy data', () => {
+    for (const key of ['chat-buddy:test', 'chat-buddy-chats', 'chat-buddy-old', 'unrelated']) {
+      mockStorage.setItem(key, 'value');
+    }
+    storage.clear();
+    expect(Object.keys(mockStorage)).toEqual(['unrelated']);
+  });
+
+  it('reports quota failures without deleting existing data', () => {
+    storage.set('kept', 'existing');
+    vi.spyOn(frame.contentWindow.Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => storage.set('new', 'value')).not.toThrow();
+    expect(storage.get('kept')).toBe('existing');
+    expect(log).toHaveBeenCalled();
   });
 
   describe('get()', () => {

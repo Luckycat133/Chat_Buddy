@@ -85,61 +85,51 @@ class APIClient {
         return `${normalizedBase}${normalizedEndpoint}`;
     }
 
-    async _fetchWithRetry(url, config, retriesLeft) {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-        let abortListener = null;
-
-        // Merge signals if provided
-        if (config.signal) {
-            abortListener = () => controller.abort();
-            config.signal.addEventListener('abort', abortListener, { once: true });
-        }
-
-        const cleanup = () => {
-            clearTimeout(timeoutId);
-            if (config.signal && abortListener) {
-                config.signal.removeEventListener('abort', abortListener);
+    async _fetchWithRetry(url, config, retries) {
+        for (let attempt = 0; ; attempt++) {
+            config.signal?.throwIfAborted();
+            const controller = new AbortController();
+            const abort = () => controller.abort(config.signal.reason);
+            config.signal?.addEventListener('abort', abort, { once: true });
+            const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+            let waitTime = 1000;
+            let response;
+            try {
+                response = await fetch(url, { ...config, signal: controller.signal });
+                if (attempt >= retries || (response.status !== 429 && response.status < 500)) {
+                    return response;
+                }
+                if (response.status === 429) waitTime = 1000 * (attempt + 1) + Math.random() * 500;
+            } catch (error) {
+                if (controller.signal.aborted || error.name === 'AbortError' || attempt >= retries) throw error;
+            } finally {
+                clearTimeout(timeoutId);
+                config.signal?.removeEventListener('abort', abort);
             }
-        };
-
-        try {
-            const response = await fetch(url, { ...config, signal: controller.signal });
-
-            // Handle 429 Rate Limiting with Backoff
-            if (response.status === 429 && retriesLeft > 0) {
-                cleanup();
-                const waitTime = 1000 * (this.maxRetries - retriesLeft + 1) + Math.random() * 500;
-                console.warn(`[APIClient] Rate limited, retrying in ${waitTime}ms...`);
-                await new Promise(r => setTimeout(r, waitTime));
-                return this._fetchWithRetry(url, config, retriesLeft - 1);
-            }
-
-            // Normal retry for 5xx errors
-            if (!response.ok && response.status >= 500 && retriesLeft > 0) {
-                cleanup();
-                console.warn(`[APIClient] Server error ${response.status}, retrying...`);
-                await new Promise(r => setTimeout(r, 1000));
-                return this._fetchWithRetry(url, config, retriesLeft - 1);
-            }
-
-            // Return raw response for caller to handle JSON parsing and specific status codes
-            // or we could normalize error here. Let's return response object but handle basic network errors.
-            return response;
-
-        } catch (error) {
-            if (retriesLeft > 0 && error.name !== 'AbortError') {
-                cleanup();
-                console.warn(`[APIClient] Network error: ${error.message}, retrying...`);
-                await new Promise(r => setTimeout(r, 1000));
-                return this._fetchWithRetry(url, config, retriesLeft - 1);
-            }
-            throw error;
-        } finally {
-            cleanup();
+            // Only intermediate responses are discarded; the final body belongs to the caller.
+            // A broken error body must not replace the request's retry outcome.
+            if (response?.body) void response.body.cancel().catch(() => {});
+            await waitForRetry(waitTime, config.signal);
         }
     }
 }
 
-// Export a default instance if needed, or just the class
+// A cancelled request must also stop while no fetch is active.
+function waitForRetry(delay, signal) {
+    signal?.throwIfAborted();
+    return new Promise((resolve, reject) => {
+        const finish = () => {
+            signal?.removeEventListener('abort', abort);
+            resolve();
+        };
+        const timer = setTimeout(finish, delay);
+        const abort = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', abort);
+            reject(signal.reason);
+        };
+        signal?.addEventListener('abort', abort, { once: true });
+    });
+}
+
 export default APIClient;
