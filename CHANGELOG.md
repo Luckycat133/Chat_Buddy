@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.10] - 2026-12-02
+
+- Keep the local ELK worker adapter outside dependency pre-bundling so a fresh Vite development server starts successfully; production worker bundling is unchanged.
+
+- Share focusable-element selection and Tab boundaries between both modal hooks, preserving their initial focus, Escape, scroll locking and cleanup policies.
+- Keep Shift+Tab inside an initially container-focused dialog and recover focus moved outside the trap. Exclude hidden descendants consistently.
+
 ## [0.5.9] - 2026-11-29
 
 - Require Web Crypto `randomUUID()` when minting account, session and other shared identifiers. Missing secure randomness now fails explicitly instead of falling back to time plus `Math.random()`. Existing identifiers remain readable; access and refresh tokens retain their existing cryptographic generation.

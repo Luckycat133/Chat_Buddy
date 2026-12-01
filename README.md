@@ -18,7 +18,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.5.9-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.10-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19+-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -48,6 +48,9 @@ A modern, responsive AI chat application featuring multiple personalities, anime
 ---
 
 ## Features
+
+Maintenance 0.5.10 shares keyboard trapping across dialogs and keeps Shift+Tab
+inside a newly opened dialog, including when the dialog container has focus.
 
 Version 0.5.9 requires Web Crypto `randomUUID()` for new shared identifiers; use the supported Node runtime and HTTPS or localhost in browsers. Existing saved IDs remain readable.
 

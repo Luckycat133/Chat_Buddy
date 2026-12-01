@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-0.5.9-blue.svg)
+![Version](https://img.shields.io/badge/version-0.5.10-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![React](https://img.shields.io/badge/React-19-61DAFB.svg)
 ![Tests](https://img.shields.io/badge/tests-471%20passing-success.svg)
@@ -347,3 +347,5 @@ MIT许可证 - 详见 [LICENSE](LICENSE)。
 [⬆ 返回顶部](#chat-buddy-remake)
 
 </div>
+
+0.5.10 维护更新：两套弹窗共享键盘焦点循环，修复初始 Shift+Tab 越界，并修复 Vite 冷启动时 ELK Worker 的依赖预打包错误。

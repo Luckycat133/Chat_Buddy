@@ -159,7 +159,10 @@ export default defineConfig(({ mode }) => ({
     headers: SECURITY_HEADERS,
   },
   optimizeDeps: {
-    include: ['react', 'react-dom', 'react-router-dom', 'lucide-react'],
+    // The local ELK adapter contains a Vite ?worker import; transform it as
+    // source instead of absorbing it into Mermaid dependency pre-bundling.
+    exclude: ['elkjs/lib/elk.bundled.js'],
+    include: ['react', 'react-dom', 'react-router-dom', 'lucide-react', 'elkjs/lib/elk-api.js'],
   },
   define: {
     __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.4.1'),

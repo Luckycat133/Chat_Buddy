@@ -1,8 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-const FOCUSABLE_SELECTOR =
-    'a[href], button:not([disabled]), textarea:not([disabled]), ' +
-    'input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import { getFocusable, trapTabKey } from './focusTrap';
 
 /**
  * Traps keyboard focus within a container while active.
@@ -27,13 +25,9 @@ export function useFocusTrap(isActive = true, onClose) {
 
         const container = containerRef.current;
 
-        const getFocusable = () =>
-            [...container.querySelectorAll(FOCUSABLE_SELECTOR)]
-                .filter(el => !el.closest('[hidden]') && el.offsetParent !== null);
-
         // Focus first focusable element
         const focusFrame = requestAnimationFrame(() => {
-            const elements = getFocusable();
+            const elements = getFocusable(container);
             const preferred = container.querySelector('[autofocus]');
             if (preferred instanceof HTMLElement && preferred.offsetParent !== null) {
                 preferred.focus();
@@ -51,28 +45,7 @@ export function useFocusTrap(isActive = true, onClose) {
                 onCloseRef.current();
                 return;
             }
-            if (e.key !== 'Tab') return;
-            const elements = getFocusable();
-            if (elements.length === 0) {
-                e.preventDefault();
-                container.focus();
-                return;
-            }
-
-            const first = elements[0];
-            const last = elements[elements.length - 1];
-
-            if (e.shiftKey) {
-                if (document.activeElement === first) {
-                    e.preventDefault();
-                    last.focus();
-                }
-            } else {
-                if (document.activeElement === last) {
-                    e.preventDefault();
-                    first.focus();
-                }
-            }
+            trapTabKey(e, container);
         };
 
         container.addEventListener('keydown', handleKeyDown);
