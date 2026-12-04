@@ -21,9 +21,10 @@ export function mockAnalyzeCode(_code) {
 - Potential Issues: None detected`;
 }
 
-export async function executeGenerateImage(args) {
+export async function executeGenerateImage(args, signal) {
     const { prompt } = args;
     if (!prompt) return '[Image Generation Error] No prompt provided';
+    signal?.throwIfAborted?.();
 
     if (cloudEnabled()) {
         try {
@@ -31,10 +32,12 @@ export async function executeGenerateImage(args) {
                 prompt,
                 ...(args.aspectRatio ? { aspectRatio: args.aspectRatio } : {}),
             });
+            signal?.throwIfAborted?.();
             const image = result.images?.[0];
             if (!image) throw new Error('Cloud image provider returned no image');
             return `[IMG:${image}]`;
         } catch (err) {
+            if (signal?.aborted || err?.name === 'AbortError') throw err;
             return `[Image Generation Error] ${err?.message || String(err)}`;
         }
     }
@@ -47,8 +50,10 @@ export async function executeGenerateImage(args) {
                 null,
                 { aspectRatio: args.aspectRatio || '1:1', promptOptimizer: true }
             );
+            signal?.throwIfAborted?.();
             return `[IMG:${result.imageUrl}]`;
         } catch (err) {
+            if (signal?.aborted || err?.name === 'AbortError') throw err;
             return `[Image Generation Error] ${err?.message || String(err)}`;
         }
     }
@@ -100,7 +105,7 @@ export async function executeMemoryRequest(args, personas, requesterId = '__unkn
     return requestMemory(requesterId, target, topic, personas);
 }
 
-export async function executeDelegateTask(args, personas, depth = 0) {
+export async function executeDelegateTask(args, personas, depth = 0, signal) {
     const { agentId, prompt } = args;
 
     if (!agentId || !prompt) {
@@ -126,13 +131,14 @@ export async function executeDelegateTask(args, personas, depth = 0) {
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: prompt },
             ],
-            { agentId, maxTokens: 800, temperature: 0.7 }
+            { agentId, maxTokens: 800, temperature: 0.7, ...(signal ? { signal } : {}) }
         );
-
+        signal?.throwIfAborted?.();
         if (!result) return `[Delegate Error] ${targetAgent.name} did not respond.`;
 
         return `[Delegated response from ${targetAgent.name}]\n${result}`;
     } catch (e) {
+        if (signal?.aborted || e?.name === 'AbortError') throw e;
         return `[Delegate Error] ${targetAgent.name} failed: ${e.message}`;
     }
 }

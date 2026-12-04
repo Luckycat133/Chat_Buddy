@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   accountPortableMergeQuotas,
   actors,
@@ -38,6 +38,12 @@ export interface PrivateConversationMemberRow {
 
 type Attachment = NonNullable<PortableBackup['attachments']>[number];
 type StoredConversation = typeof conversations.$inferSelect;
+
+export function compareBigIntStrings(left: string, right: string): number {
+  const a = BigInt(left);
+  const b = BigInt(right);
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 export function stalePortableMergePreview(): never {
   throw new ApiError(ApiErrorCodes.Conflict, 'Merge preview expired or changed. Preview again.');
@@ -168,9 +174,9 @@ export function isEligiblePrivateDirectConversation(
 }
 
 /**
- * Acquire deterministic advisory locks (matching live writers) followed by row
- * locks on owned candidate conversations and their member/actor rows inside
- * the caller's existing transaction.
+ * Acquire deterministic numeric advisory locks (matching live writers) followed
+ * by deterministically ordered row locks on owned candidate conversations and
+ * their member/actor rows inside the caller's existing transaction.
  */
 export async function lockPrivateMergeConversations(
   tx: ConversationWriteTransaction,
@@ -194,14 +200,20 @@ export async function lockPrivateMergeConversations(
             inArray(conversations.status, allowDeleted ? ['active', 'deleted'] : ['active']),
           ),
         )
+        .orderBy(asc(conversations.id))
     : [];
   const ownIds = owners.map((row) => row.id);
-  const lockKeys = [...new Set(ownIds.map(conversationAdvisoryKey))].sort();
+  const lockKeys = [...new Set(ownIds.map(conversationAdvisoryKey))].sort(compareBigIntStrings);
   for (const key of lockKeys) {
     await tx.execute(sql`select pg_advisory_xact_lock(${key}::bigint)`);
   }
   const present = ownIds.length
-    ? await tx.select().from(conversations).where(inArray(conversations.id, ownIds)).for('update')
+    ? await tx
+        .select()
+        .from(conversations)
+        .where(inArray(conversations.id, ownIds))
+        .orderBy(asc(conversations.id))
+        .for('update')
     : [];
   const members = ownIds.length
     ? await tx
@@ -217,6 +229,7 @@ export async function lockPrivateMergeConversations(
         .from(conversationMembers)
         .innerJoin(actors, eq(conversationMembers.actorId, actors.id))
         .where(inArray(conversationMembers.conversationId, ownIds))
+        .orderBy(asc(conversationMembers.conversationId), asc(conversationMembers.actorId))
         .for('update')
     : [];
   return {

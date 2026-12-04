@@ -44,7 +44,6 @@ function extractAssistantContent(data) {
         if (text) return text;
     }
 
-    // OpenAI Responses-style fallback for compatible gateways.
     if (Array.isArray(data?.output)) {
         const outputText = data.output
             .map((item) => {
@@ -119,7 +118,7 @@ function collectStreamingToolCalls(data, collected) {
     });
 }
 
-async function parseSSEStream(response, onDelta) {
+async function parseSSEStream(response, onDelta, signal) {
     const reader = response.body?.getReader?.();
     if (!reader) return null;
 
@@ -129,17 +128,27 @@ async function parseSSEStream(response, onDelta) {
     let finishReason = null;
     let streamError = null;
     const collectedToolCalls = new Map();
+    const cancelReader = () => {
+        void reader.cancel(signal?.reason).catch(() => {});
+    };
+    if (signal?.aborted) {
+        cancelReader();
+        return { content: '', toolCallMarker: null, finishReason: null, streamError: null, aborted: true };
+    }
+    signal?.addEventListener('abort', cancelReader, { once: true });
 
     try {
         while (true) {
+            if (signal?.aborted) break;
             const { value, done } = await reader.read();
-            if (done) break;
+            if (done || signal?.aborted) break;
 
             buffer += decoder.decode(value, { stream: true });
             const events = buffer.split(/\r?\n\r?\n/);
             buffer = events.pop() || '';
 
             for (const event of events) {
+                if (signal?.aborted) break;
                 const dataLines = event
                     .split(/\r?\n/)
                     .filter(line => line.startsWith('data:'))
@@ -153,7 +162,7 @@ async function parseSSEStream(response, onDelta) {
                     const json = JSON.parse(dataPayload);
                     const choice = json?.choices?.[0];
                     const delta = extractDeltaContent(json);
-                    if (delta) {
+                    if (delta && !signal?.aborted) {
                         fullText += delta;
                         onDelta?.(delta, fullText, json);
                     }
@@ -165,12 +174,19 @@ async function parseSSEStream(response, onDelta) {
             }
         }
     } catch (error) {
-        streamError = error;
-        console.warn('[SSE] Stream error:', error);
+        if (!signal?.aborted) {
+            streamError = error;
+            console.warn('[SSE] Stream error:', error);
+        }
+    } finally {
+        signal?.removeEventListener('abort', cancelReader);
     }
 
-    // Flush remaining bytes from decoder (buffer not needed after stream ends)
     decoder.decode();
+    if (signal?.aborted) {
+        return { content: '', toolCallMarker: null, finishReason: null, streamError: null, aborted: true };
+    }
+
     const toolCalls = [...collectedToolCalls.entries()]
         .sort(([left], [right]) => left - right)
         .map(([, call]) => call)
@@ -183,6 +199,7 @@ async function parseSSEStream(response, onDelta) {
             : null,
         finishReason,
         streamError,
+        aborted: false,
     };
 }
 
@@ -198,8 +215,6 @@ function buildCompletionEndpoints(baseURL = '') {
     const endpoints = ['/chat/completions'];
     const normalized = String(baseURL || '').trim().replace(/\/+$/, '');
 
-    // If base URL has no explicit API version, try /v1 fallback for
-    // OpenAI-compatible providers that require it.
     if (
         normalized &&
         !/\/v\d+$/i.test(normalized) &&
@@ -229,16 +244,13 @@ function reportCallFailure(options, details) {
 
 /**
  * Call the AI API with the given messages history
- * @param {Array} messages - List of message objects {role, content}
- * @param {Object} options - Optional configuration for the API call
- * @param {string} options.systemPrompt - Custom system prompt for specialized agents
- * @param {string} options.agentId - Agent ID for logging/tracking
- * @param {number} options.maxTokens - Caller-selected, task-aware response ceiling
- * @param {number} options.temperature - Response temperature (default: 0.8)
- * @param {boolean} options.disableReasoning - Disable optional OpenRouter extended reasoning
- * @returns {Promise<string|null>} - The AI response content or null if failed
  */
 export async function callAI(messages, options = {}) {
+    if (options.signal?.aborted) {
+        reportCallFailure(options, { code: 'cancelled', aborted: true });
+        return null;
+    }
+
     const aiClient = getAIClient();
     const config = getAIConfiguration();
 
@@ -248,56 +260,41 @@ export async function callAI(messages, options = {}) {
         return null;
     }
 
-    // Build messages array with optional system prompt
-    let apiMessages = [...messages];
+    const apiMessages = [...messages];
 
-    // Prepend system prompt if provided (for specialized task agents)
     if (options.systemPrompt) {
-        // Check if there's already a system message at the start
         if (apiMessages.length > 0 && apiMessages[0].role === 'system') {
-            // Enhance existing system message
             apiMessages[0] = {
                 role: 'system',
-                content: options.systemPrompt + '\n\n---\n\n' + apiMessages[0].content
+                content: options.systemPrompt + '\n\n---\n\n' + apiMessages[0].content,
             };
         } else {
-            // Add new system message at the beginning
             apiMessages.unshift({
                 role: 'system',
-                content: options.systemPrompt
+                content: options.systemPrompt,
             });
         }
     }
 
-    // Configure tokens and model based on options
-    // REMOVED: Default token limits. Let the model/provider decide the limit to prevent truncation.
     const maxTokens = options.maxTokens;
     const temperature = options.temperature ?? 0.8;
-    // Every text feature shares the single configured model. Specialized
-    // providers (search/image/speech) use their own explicit service clients.
     const selectedModel = config.model;
 
     const requestBody = {
         model: selectedModel,
         messages: apiMessages,
-        temperature: temperature
+        temperature: temperature,
     };
 
     if (maxTokens) {
         requestBody.max_tokens = maxTokens;
     }
 
-    // The configured OpenRouter model can otherwise spend the whole completion
-    // budget on a duplicated reasoning trace and never produce a final answer.
-    // Keep this provider-specific switch off other compatible endpoints.
     if (
         options.disableReasoning === true &&
         isOpenRouterEndpoint(config.baseUrl || aiClient.baseURL)
     ) {
         requestBody.reasoning = {
-            // `enabled: false` is not honored consistently by every upstream
-            // streaming adapter. OpenRouter documents `effort: "none"` as the
-            // explicit off switch; excluding traces is an additional guard.
             effort: 'none',
             exclude: true,
         };
@@ -319,15 +316,17 @@ export async function callAI(messages, options = {}) {
 
     try {
         const endpoints = buildCompletionEndpoints(aiClient.baseURL);
+        const postOptions = options.signal ? { signal: options.signal } : undefined;
 
         for (let i = 0; i < endpoints.length; i++) {
             const endpoint = endpoints[i];
-            const response = await aiClient.post(endpoint, requestBody);
+            const response = postOptions
+                ? await aiClient.post(endpoint, requestBody, postOptions)
+                : await aiClient.post(endpoint, requestBody);
             let data = null;
 
             if (!response.ok) {
                 data = await parseResponseBody(response);
-                // Retry with /v1 only on obvious route mismatch.
                 if ((response.status === 404 || response.status === 405) && i < endpoints.length - 1) {
                     continue;
                 }
@@ -342,7 +341,11 @@ export async function callAI(messages, options = {}) {
             }
 
             if (options.stream && response.headers?.get?.('content-type')?.includes('text/event-stream')) {
-                const streamed = await parseSSEStream(response, options.onStreamChunk);
+                const streamed = await parseSSEStream(response, options.onStreamChunk, options.signal);
+                if (streamed?.aborted || options.signal?.aborted) {
+                    reportCallFailure(options, { code: 'cancelled', aborted: true });
+                    return null;
+                }
                 if (streamed?.toolCallMarker) return streamed.toolCallMarker;
                 if (streamed?.content) {
                     if (REASONING_TRACE_PREFIX.test(streamed.content)) {
@@ -377,8 +380,6 @@ export async function callAI(messages, options = {}) {
                 return null;
             }
 
-            // OpenRouter can return HTTP 200 while the selected upstream failed,
-            // placing the actual error on the first choice.
             const choiceError = data?.choices?.[0]?.error;
             if (choiceError) {
                 console.error('API Provider Error:', choiceError, options.agentId ? `(Agent: ${options.agentId})` : '');
@@ -413,13 +414,20 @@ export async function callAI(messages, options = {}) {
                 return content.trim();
             }
 
-            // Endpoint is reachable but payload has no usable content.
             reportCallFailure(options, { code: 'empty_response' });
             return null;
         }
 
         return null;
     } catch (error) {
+        if (options.signal?.aborted) {
+            reportCallFailure(options, {
+                code: 'cancelled',
+                aborted: true,
+                message: error?.message || 'Request cancelled',
+            });
+            return null;
+        }
         console.error('API Call Failed:', error, options.agentId ? `(Agent: ${options.agentId})` : '');
         reportCallFailure(options, {
             code: error?.name === 'AbortError' ? 'timeout' : 'network_error',
@@ -429,78 +437,37 @@ export async function callAI(messages, options = {}) {
     }
 }
 
-/**
- * Clean tool markers from message content
- * @param {string} content - Raw AI response
- * @returns {string} - Cleaned content for display
- */
 export function cleanMessageContent(content) {
     if (!content) return '';
     let cleaned = content;
 
-    // Remove MULTI tags with all content (greedy within the tag)
     cleaned = cleaned.replace(/\[(?:MULTI|Multi|multi):[^\]]*\]/gi, '');
-
-    // Remove SCHEDULE tags
     cleaned = cleaned.replace(/\[SCHEDULE:\s*\d+\s*\]/gi, '');
-
-    // Handle REACT tags - extract just the emoji content
-    cleaned = cleaned.replace(/\[REACT:\s*([^\]]*)\]/gi, (match, emoji) => {
+    cleaned = cleaned.replace(/\[REACT:\s*([^\]]*)\]/gi, (_match, emoji) => {
         return emoji ? ` ${emoji.trim()}` : '';
     });
-
-    // Remove SILENCE markers
     cleaned = cleaned.replace(/\[SILENCE\]/gi, '');
-
-    // Transform GAME:Poll messages for AI context instead of removing them
-    cleaned = cleaned.replace(/\[GAME:Poll:\s*(.+?)\]/gi, (match, question) => {
+    cleaned = cleaned.replace(/\[GAME:Poll:\s*(.+?)\]/gi, (_match, question) => {
         return `System: A poll has been created: "${question}". Please vote for an option.`;
     });
-
-    // Note: [POLL:ID] messages are kept as is, handled in context preparation
-
-    // Remove only explicit internal protocol markers. Broad bracket matching is
-    // destructive for JavaScript indices, citations, Markdown, and tuple labels.
     cleaned = cleaned.replace(
         /\[(?:TOOL_CALL(?:_NATIVE)?|TOOL_RESULT|TOOL_ERROR|MEMORY_REQUEST):[^\]]*\]/gi,
         ''
     );
-
-    // Clean up pipe characters ONLY if surrounded by single spaces (MULTI tag remnants)
-    // Preserve pipes at line start/end which are table delimiters
-    // DISABLED: This was breaking markdown tables. Better to leave pipes alone.
-    // cleaned = cleaned.replace(/\s*\|\s*/g, ' ');
-
-    // Clean up double or triple HORIZONTAL spaces only (preserve newlines for Markdown)
     cleaned = cleaned.replace(/[^\S\n]{2,}/g, ' ');
-
-    // Trim whitespace
-    cleaned = cleaned.trim();
-
-    return cleaned;
+    return cleaned.trim();
 }
 
-/**
- * Calculate typing delay based on message length and typing speed
- * @param {number} messageLength 
- * @param {string} typingSpeed - 'slow', 'normal', 'fast'
- * @returns {number} delay in ms
- */
 export function calculateTypingDelay(messageLength, typingSpeed) {
     const baseCharsPerSecond = {
         slow: 3,
         normal: 5,
-        fast: 8
+        fast: 8,
     };
     const charsPerSecond = baseCharsPerSecond[typingSpeed] || 5;
     return Math.min(3000, Math.max(500, (messageLength / charsPerSecond) * 1000));
 }
 
-/**
- * Calculate random delay within range
- * @param {Object} delayConfig - { min, max }
- * @returns {number} delay in ms
- */
 export function getRandomDelay(delayConfig) {
     const { min, max } = delayConfig;
     return min + Math.random() * (max - min);

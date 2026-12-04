@@ -1,8 +1,5 @@
-import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
-import { toolExecutions } from '../../db/schema.js';
-import { newId } from '../../shared/contracts/ids.js';
 import { ToolExecutionStatus } from '../../shared/contracts/enums.js';
 import { ActionEnvelopeSchema } from '../runtime/actions/envelope.js';
 import { resolveWeatherState } from '../runtime/prompts/compiler.js';
@@ -15,6 +12,7 @@ import {
   type SendMessageBubble,
   uniqueReplyBubbles,
 } from './generation-replies.js';
+import { completeToolExecution, insertToolExecution } from './tool-execution-audit.js';
 
 const ToolRequestsSchema = z.object({
   tool_requests: z
@@ -86,8 +84,6 @@ export function extractMemoryPatches(content: string): MemoryPatchExtraction {
       proposesOwnPolicy(parsed.data.sharePolicy) ||
       proposesOwnPolicy(parsed.data.visibilityPolicy)
     ) {
-      // Authorization rejection: the model may record what it observed,
-      // but never decide who else may see it.
       rejected += 1;
       continue;
     }
@@ -101,7 +97,6 @@ export function extractMemoryPatches(content: string): MemoryPatchExtraction {
     seen.add(key);
     return true;
   });
-  // Duplicates are quiet drops (去重), not rejections (拒绝).
   return { accepted: deduped, rejected };
 }
 
@@ -139,49 +134,6 @@ const WEATHER_TOOL_HINT_ENABLED =
 const WEATHER_TOOL_HINT_BLOCKED =
   "The weather tool could not provide data. Answer naturally in character: acknowledge it briefly and, when the capability is not enabled, invite the user to enable the weather capability in this app's settings (and to tell you their default city). Never invent weather data and never send the user to a system or third-party weather app.";
 
-/** Audit row per §11: every capability attempt is provable. */
-async function recordWeatherExecution(
-  db: Database,
-  input: {
-    conversationId: string;
-    humanActorId: string;
-    city: string | null;
-    permissionState: ToolExecutionStatus;
-    result: Record<string, unknown> | null;
-  },
-): Promise<string> {
-  const id = newId<string>();
-  await db.insert(toolExecutions).values({
-    id,
-    requestingActorId: input.humanActorId,
-    targetHumanActorId: input.humanActorId,
-    conversationId: input.conversationId,
-    toolName: WEATHER_TOOL_NAME,
-    arguments: { city: input.city },
-    permissionState: input.permissionState,
-    ...(input.result ? { result: input.result } : {}),
-  });
-  return id;
-}
-
-async function completeWeatherExecution(
-  db: Database,
-  id: string,
-  update: {
-    result: Record<string, unknown>;
-    permissionState: ToolExecutionStatus;
-  },
-): Promise<void> {
-  await db
-    .update(toolExecutions)
-    .set({
-      result: update.result,
-      completedAt: new Date(),
-      permissionState: update.permissionState,
-    })
-    .where(eq(toolExecutions.id, id));
-}
-
 /**
  * One bounded weather tool round (WEB_IMPLEMENTATION §19).
  */
@@ -218,37 +170,36 @@ export async function resolveWeatherToolReply(
       detail: 'The user has not enabled the weather capability, so no weather data was fetched.',
     };
     if (weatherState.humanActorId) {
-      await recordWeatherExecution(db, {
+      await insertToolExecution(db, {
+        actorId: weatherState.humanActorId,
         conversationId: input.conversationId,
-        humanActorId: weatherState.humanActorId,
-        city: requestedCity,
+        toolName: WEATHER_TOOL_NAME,
+        arguments: { city: requestedCity },
         permissionState: ToolExecutionStatus.Requested,
         result: toolResult,
       });
     }
   } else {
     const city = requestedCity ?? weatherState.defaultCity;
-    const executionId = await recordWeatherExecution(db, {
+    const executionId = await insertToolExecution(db, {
+      actorId: weatherState.humanActorId!,
       conversationId: input.conversationId,
-      humanActorId: weatherState.humanActorId!,
-      city,
+      toolName: WEATHER_TOOL_NAME,
+      arguments: { city },
       permissionState: ToolExecutionStatus.Confirmed,
-      result: null,
     });
     try {
-      const weather = await fetchWeather({
-        city: city ?? undefined,
-      });
+      const weather = await fetchWeather({ city: city ?? undefined });
       toolResult = { status: 'ok', weather };
       toolSucceeded = true;
-      await completeWeatherExecution(db, executionId, {
+      await completeToolExecution(db, executionId, {
         result: { ...weather },
         permissionState: ToolExecutionStatus.Succeeded,
       });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       toolResult = { status: 'error', detail };
-      await completeWeatherExecution(db, executionId, {
+      await completeToolExecution(db, executionId, {
         result: { error: detail },
         permissionState: ToolExecutionStatus.Failed,
       });

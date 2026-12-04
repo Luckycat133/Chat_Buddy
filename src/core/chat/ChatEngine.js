@@ -1,6 +1,5 @@
 import { storage } from '../../services/storage/StorageService';
 import { AIPipeline } from './AIPipeline';
-import { getDirectPeerId, getChatActivityTimestamp, isTaskParticipant } from './ChatNormalizer';
 import { dedupeDirectSocialChats } from './ChatDeduplicator';
 import { votePoll, POLL_NOT_FOUND } from './ChatPollManager';
 import chatStorage from '../../services/storage/ChatStorageService';
@@ -27,21 +26,34 @@ import {
     collectRecentGroupMessages,
     completeToolEventChatUpdate,
     createToolEventMessage,
-    deriveChatTitle,
     finalizeAIStreamMessage,
     prepareAIRetryChatUpdate,
     recallLatestAIMessage,
     selectTurnResponder,
     updateIndicatorMap,
 } from './ChatAIOperator';
+import {
+    buildDeletedMessageChatUpdate,
+    buildMarkedReadChatUpdate,
+    buildPinnedMessageChatUpdate,
+    cancelSchedulesForChat,
+    ChatTurnControllerRegistry,
+    clearAllScheduledMessages,
+    deriveTaskAutoTitle,
+    prepareAppendedMessageChatUpdate,
+    readChatMessageStatus,
+    resolveBookmarkRecord,
+    resolveOrCreateChatRecord,
+    scheduleProactiveChatMessage,
+} from './ChatLifecycleCoordinator';
 
 export { deriveChatTitle } from './ChatAIOperator';
 
 /**
  * Domain Layer: Chat Engine
- * The central nervous system for Chat Buddy.
- * Coordinates state subscriptions, session persistence (ChatPersistenceStore),
- * and AI turn state transitions (ChatAIOperator + AIPipeline).
+ * Coordinates state subscriptions, persistence (ChatPersistenceStore),
+ * session/turn lifecycle (ChatLifecycleCoordinator), and AI turn reducers
+ * (ChatAIOperator + AIPipeline).
  */
 export class ChatEngine {
     constructor() {
@@ -54,21 +66,19 @@ export class ChatEngine {
         this.personas = [];
         this.listeners = new Set();
 
-        // Ephemeral state
         this.typingIndicators = {};
         this.editingIndicators = {};
         this.presenceMap = {};
         this.moodMap = {};
         this._scheduledMessages = new Map();
+        this._turnRegistry = new ChatTurnControllerRegistry();
         this._saveTimer = null;
         this._mutationRevision = 0;
         this._hydrationGeneration = 0;
 
-        // T06: Callback hooks & context provider
         this._onUserMessageCallbacks = [];
         this._contextProvider = null;
 
-        // Sub-systems
         this.aiPipeline = new AIPipeline({
             onTyping: this._handleAITyping.bind(this),
             onEditing: this._handleAIEditing.bind(this),
@@ -103,7 +113,6 @@ export class ChatEngine {
 
         this._startPresenceUpdates(personas);
         this._startGreetingChecker();
-
         this._notify();
     }
 
@@ -147,11 +156,8 @@ export class ChatEngine {
     addPersona(persona) {
         if (!persona?.id) return;
         const idx = this.personas.findIndex((p) => p.id === persona.id);
-        if (idx === -1) {
-            this.personas.push(persona);
-        } else {
-            this.personas[idx] = persona;
-        }
+        if (idx === -1) this.personas.push(persona);
+        else this.personas[idx] = persona;
     }
 
     removePersona(personaId) {
@@ -201,57 +207,33 @@ export class ChatEngine {
         });
     }
 
-    // =========================================================================
-    // Business Logic: Message & Chat Mutations
-    // =========================================================================
-
     sendMessage(chatId, content, senderId = 'user-me', quotedMessageId = null) {
-        // User-authored text is data, not an internal control protocol.
-        const cleaned = senderId === 'user-me'
-            ? (typeof content === 'string' ? content.trim() : '')
-            : cleanPersonaMessageContent(
-                content,
-                this.personas.find((persona) => persona.id === senderId),
-                cleanMessageContent
-            );
-        if (!cleaned) return;
-
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
-        const targetChat = this.chats[chatIndex];
-        const isDirectChat = targetChat.participants?.length === 2;
+
         const isAIResponding = Boolean(
             this.typingIndicators[chatId]?.length || this.editingIndicators[chatId]?.length
         );
-        if (senderId === 'user-me' && isDirectChat && isAIResponding) {
-            return { success: false, error: 'ai_busy' };
-        }
-
-        const newMessage = {
-            id: crypto.randomUUID(),
+        const prepared = prepareAppendedMessageChatUpdate({
+            chat: this.chats[chatIndex],
+            content,
             senderId,
-            content: cleaned,
-            timestamp: new Date().toISOString(),
-            status: 'sent',
             quotedMessageId,
-            readBy: [],
-        };
+            personas: this.personas,
+            cleanMessageContent,
+            cleanPersonaMessageContent,
+            isAIResponding,
+        });
+        if (prepared.status === 'empty') return;
+        if (prepared.status === 'busy') return prepared.response;
 
-        const updatedChat = { ...this.chats[chatIndex] };
-        const messagesBeforeAppend = senderId === 'user-me'
-            ? updatedChat.messages.filter((message) => message.type !== 'ai_error')
-            : updatedChat.messages;
-        updatedChat.messages = [...messagesBeforeAppend, newMessage];
-        updatedChat.lastMessage = newMessage;
-        updatedChat.updatedAt = newMessage.timestamp;
-
+        const { updatedChat, newMessage } = prepared;
         this._replaceChatAt(chatIndex, updatedChat);
         this.save();
 
         if (senderId === 'user-me') {
             const aiIds = updatedChat.participants.filter((id) => id !== 'user-me');
             this._onUserMessageCallbacks.forEach((cb) => cb(chatId, aiIds));
-
             this._checkAutoNaming(updatedChat);
             this._triggerAIResponse(updatedChat);
 
@@ -272,66 +254,27 @@ export class ChatEngine {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        const chat = this.chats[chatIndex];
-        const updatedMessages = chat.messages.filter((m) => m.id !== messageId);
-        const lastMessage = updatedMessages[updatedMessages.length - 1] || null;
-
-        this._replaceChatAt(chatIndex, {
-            ...chat,
-            messages: updatedMessages,
-            lastMessage,
-            updatedAt: lastMessage?.timestamp || chat.createdAt || chat.updatedAt,
-            pinnedMessages: (chat.pinnedMessages || []).filter((id) => id !== messageId),
-        });
+        this._replaceChatAt(chatIndex, buildDeletedMessageChatUpdate(this.chats[chatIndex], messageId));
         this.save();
     }
 
     createChat(name, participantIds, avatar = null) {
-        const normalizedParticipantIds = [
-            ...new Set((participantIds || []).filter((id) => id && id !== this.currentUserId)),
-        ];
-        const isDirect = normalizedParticipantIds.length === 1;
-        const directPeerId = isDirect ? normalizedParticipantIds[0] : null;
-
-        if (isDirect && !isTaskParticipant(directPeerId, this.personas, this.currentUserId)) {
-            const existingDirectChat = this.chats
-                .filter((chat) => getDirectPeerId(chat, this.currentUserId) === directPeerId)
-                .sort((a, b) => new Date(getChatActivityTimestamp(b)) - new Date(getChatActivityTimestamp(a)))[0];
-
-            if (existingDirectChat) {
-                const needsUpdate = (!existingDirectChat.avatar && avatar) ||
-                    (!existingDirectChat.name || existingDirectChat.name === 'New Chat');
-
-                if (needsUpdate) {
-                    this.updateChat(existingDirectChat.id, {
-                        avatar: existingDirectChat.avatar || avatar,
-                        name: existingDirectChat.name && existingDirectChat.name !== 'New Chat'
-                            ? existingDirectChat.name
-                            : (name || existingDirectChat.name),
-                    });
-                }
-                return existingDirectChat.id;
-            }
-        }
-
-        const nowIso = new Date().toISOString();
-        const newChat = {
-            id: crypto.randomUUID(),
+        const resolution = resolveOrCreateChatRecord(this.chats, {
             name,
+            participantIds,
             avatar,
-            participants: [this.currentUserId, ...normalizedParticipantIds],
-            admins: ['user-me'],
-            messages: [],
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            theme: 'default',
-            settings: { muteValues: {} },
-            polls: [],
-        };
-
-        this.chats = [newChat, ...this.chats];
+            personas: this.personas,
+            currentUserId: this.currentUserId,
+        });
+        if (resolution.mode === 'reuse') {
+            if (resolution.updates) {
+                this.updateChat(resolution.chatId, resolution.updates);
+            }
+            return resolution.chatId;
+        }
+        this.chats = [resolution.chat, ...this.chats];
         this.save();
-        return newChat.id;
+        return resolution.chatId;
     }
 
     updateChat(chatId, updates) {
@@ -355,6 +298,7 @@ export class ChatEngine {
         if (nextChats.length === this.chats.length) return;
 
         this.chats = nextChats;
+        this._turnRegistry.abortChatTurns(chatId);
         delete this.typingIndicators[chatId];
         delete this.editingIndicators[chatId];
         this._cancelSchedulesForChat(chatId);
@@ -365,6 +309,9 @@ export class ChatEngine {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
+        this._turnRegistry.abortChatTurns(chatId);
+        delete this.typingIndicators[chatId];
+        delete this.editingIndicators[chatId];
         this._cancelSchedulesForChat(chatId);
         this._replaceChatAt(chatIndex, {
             ...this.chats[chatIndex],
@@ -379,15 +326,10 @@ export class ChatEngine {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        const chat = this.chats[chatIndex];
-        const pinnedMessages = chat.pinnedMessages || [];
-        if (isPinned && pinnedMessages.includes(messageId)) return;
+        const updated = buildPinnedMessageChatUpdate(this.chats[chatIndex], messageId, isPinned);
+        if (!updated) return;
 
-        const newPinned = isPinned
-            ? [...pinnedMessages, messageId]
-            : pinnedMessages.filter((id) => id !== messageId);
-
-        this._replaceChatAt(chatIndex, { ...chat, pinnedMessages: newPinned });
+        this._replaceChatAt(chatIndex, updated);
         this.save();
     }
 
@@ -405,35 +347,14 @@ export class ChatEngine {
         return { success: true };
     }
 
-    // =========================================================================
-    // Bookmarks & Read Receipts
-    // =========================================================================
-
     bookmarkMessage(chatId, messageId) {
-        const chat = this.chats.find((c) => c.id === chatId);
-        if (!chat) return { success: false, error: 'Chat not found' };
-
-        const message = chat.messages.find((m) => m.id === messageId);
-        if (!message) return { success: false, error: 'Message not found' };
-
-        const sender = this.personas.find((p) => p.id === message.senderId);
-        const senderName = message.senderId === 'user-me' ? 'You' : (sender?.name || 'Unknown');
-
-        const result = addBookmark({
-            messageId,
-            chatId,
-            content: message.content,
-            senderId: message.senderId,
-            senderName,
-            chatName: chat.name,
-        });
-
-        return { success: result, isBookmarked: true };
+        const resolved = resolveBookmarkRecord(this.chats, this.personas, chatId, messageId);
+        if (!resolved.ok) return { success: false, error: resolved.error };
+        return { success: addBookmark(resolved.payload), isBookmarked: true };
     }
 
     unbookmarkMessage(messageId) {
-        const result = removeBookmark(messageId);
-        return { success: result, isBookmarked: false };
+        return { success: removeBookmark(messageId), isBookmarked: false };
     }
 
     getBookmarkedMessages() {
@@ -448,50 +369,27 @@ export class ChatEngine {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        const chat = this.chats[chatIndex];
-        let hasChanges = false;
-        const updatedMessages = chat.messages.map((msg) => {
-            if (msg.senderId !== readerId) {
-                const readBy = msg.readBy || [];
-                if (!readBy.includes(readerId)) {
-                    hasChanges = true;
-                    return { ...msg, readBy: [...readBy, readerId] };
-                }
-            }
-            return msg;
-        });
-
-        if (hasChanges) {
-            this._replaceChatAt(chatIndex, { ...chat, messages: updatedMessages });
+        const updated = buildMarkedReadChatUpdate(this.chats[chatIndex], readerId);
+        if (updated) {
+            this._replaceChatAt(chatIndex, updated);
             this.save();
         }
     }
 
     getMessageReadStatus(messageId, chatId) {
-        const chat = this.chats.find((c) => c.id === chatId);
-        if (!chat) return { readBy: [], isRead: false };
-
-        const message = chat.messages.find((m) => m.id === messageId);
-        if (!message) return { readBy: [], isRead: false };
-
-        const readBy = message.readBy || [];
-        return {
-            readBy,
-            isRead: readBy.length > 0,
-            readCount: readBy.length,
-        };
+        return readChatMessageStatus(this.chats, messageId, chatId);
     }
 
-    // =========================================================================
-    // AI Orchestration & Turn State Transitions
-    // =========================================================================
-
     _handleAITyping(chatId, aiId, isTyping) {
+        if (isTyping && !this.chats.some((c) => c.id === chatId)) return;
+        if (!isTyping && !this.typingIndicators[chatId]?.includes(aiId)) return;
         this.typingIndicators = updateIndicatorMap(this.typingIndicators, chatId, aiId, isTyping);
         this._notify();
     }
 
     _handleAIEditing(chatId, aiId, isEditing) {
+        if (isEditing && !this.chats.some((c) => c.id === chatId)) return;
+        if (!isEditing && !this.editingIndicators[chatId]?.includes(aiId)) return;
         this.editingIndicators = updateIndicatorMap(this.editingIndicators, chatId, aiId, isEditing);
         this._notify();
     }
@@ -599,35 +497,18 @@ export class ChatEngine {
     }
 
     _cancelSchedulesForChat(chatId) {
-        for (const [key, timeoutId] of this._scheduledMessages.entries()) {
-            if (key.startsWith(`${chatId}:`)) {
-                clearTimeout(timeoutId);
-                this._scheduledMessages.delete(key);
-            }
-        }
+        cancelSchedulesForChat(this._scheduledMessages, chatId);
     }
 
     _handleAISchedule(chatId, ai, minutes) {
-        const parsedMinutes = Math.max(1, Math.min(Number(minutes) || 1, 24 * 60));
-        const scheduleKey = `${chatId}:${ai.id}`;
-        const existing = this._scheduledMessages.get(scheduleKey);
-        if (existing) clearTimeout(existing);
-
-        console.log(`[ChatEngine] Scheduling proactive msg for ${ai.name} in ${parsedMinutes}m`);
-
-        const timeoutId = setTimeout(() => {
-            this._scheduledMessages.delete(scheduleKey);
-            const chat = this.chats.find((c) => c.id === chatId);
-            if (!chat) return;
-            const lastMsg = chat.messages[chat.messages.length - 1];
-            if (!lastMsg) return;
-            const timeDiff = Date.now() - new Date(lastMsg.timestamp).getTime();
-            if (timeDiff > parsedMinutes * 60 * 1000 * 0.8) {
-                this.sendMessage(chatId, '回来时跟我说一声，我还在这里。', ai.id);
-            }
-        }, parsedMinutes * 60 * 1000);
-
-        this._scheduledMessages.set(scheduleKey, timeoutId);
+        scheduleProactiveChatMessage({
+            scheduledMessages: this._scheduledMessages,
+            chatId,
+            ai,
+            minutes,
+            getChat: (id) => this.chats.find((c) => c.id === id),
+            onSendProactive: (id, text, senderId) => this.sendMessage(id, text, senderId),
+        });
     }
 
     _triggerAIResponse(chat) {
@@ -635,39 +516,34 @@ export class ChatEngine {
         if (!selection) return;
         const { responder: ai, isDirect } = selection;
 
+        const { controller, signal } = this._turnRegistry.beginTurn(chat.id, ai.id);
         const recentGroupMessages = collectRecentGroupMessages(this.chats, chat.id);
         const baseContext = this._contextProvider?.(ai.id) || {};
-        const context = { ...baseContext, recentGroupMessages, isGroupChat: !isDirect };
+        const context = { ...baseContext, recentGroupMessages, isGroupChat: !isDirect, signal };
 
         this._handleAITyping(chat.id, ai.id, true);
         Promise.resolve(this.aiPipeline.processTurn(chat, this.personas, ai, context))
             .catch((error) => {
+                if (signal.aborted || error?.name === 'AbortError') return;
                 console.error('[ChatEngine] AI turn failed:', error);
                 this._handleAIError(chat.id, ai.id, {
                     code: 'pipeline_error',
                     userMessageId: chat.lastMessage?.senderId === 'user-me' ? chat.lastMessage.id : null,
                 });
             })
-            .finally(() => this._handleAITyping(chat.id, ai.id, false));
+            .finally(() => {
+                if (this._turnRegistry.finishTurn(chat.id, ai.id, controller)) {
+                    this._handleAITyping(chat.id, ai.id, false);
+                }
+            });
     }
 
     _checkAutoNaming(chat) {
-        if (chat.messages.length !== 1 || chat.participants.length !== 2) return;
-        const aiId = chat.participants.find((p) => p !== 'user-me');
-        const ai = this.personas.find((p) => p.id === aiId);
-        if (!ai || ai.agentType !== 'task-specialist') return;
-
-        const firstMessage = chat.messages[0]?.content;
-        if (!firstMessage) return;
-        const title = deriveChatTitle(firstMessage);
+        const title = deriveTaskAutoTitle(chat, this.personas);
         if (title && this.chats.find((c) => c.id === chat.id)) {
             this.updateChat(chat.id, { name: title });
         }
     }
-
-    // =========================================================================
-    // Presence & Greeting
-    // =========================================================================
 
     _startPresenceUpdates(personas) {
         this._updatePresence(personas);
@@ -702,6 +578,7 @@ export class ChatEngine {
 
     destroy() {
         this._hydrationGeneration += 1;
+        this._turnRegistry.abortAllTurns();
         if (this._presenceInterval) clearInterval(this._presenceInterval);
         if (this._greetingInterval) clearInterval(this._greetingInterval);
         if (
@@ -714,10 +591,7 @@ export class ChatEngine {
         ) {
             this._saveTimer = null;
         }
-        for (const timeoutId of this._scheduledMessages.values()) {
-            clearTimeout(timeoutId);
-        }
-        this._scheduledMessages.clear();
+        clearAllScheduledMessages(this._scheduledMessages);
     }
 }
 

@@ -2,7 +2,7 @@ import { callAI } from '../chatService';
 import { translateWithReflection, detectDomain } from '../../../../services/ai/translationService';
 import { getCombinedGlossary } from '../../../../data/glossary';
 
-export async function executeAITranslate(text, targetLang = 'Chinese') {
+export async function executeAITranslate(text, targetLang = 'Chinese', signal) {
     const systemPrompt = `You are a professional translator.
 1. Translate directly
 2. Polish for naturalness
@@ -10,13 +10,13 @@ export async function executeAITranslate(text, targetLang = 'Chinese') {
 
     const result = await callAI(
         [{ role: 'user', content: `Translate into ${targetLang}:\n${text}` }],
-        { systemPrompt, maxTokens: 1000, temperature: 0.3 }
+        { systemPrompt, maxTokens: 1000, temperature: 0.3, ...(signal ? { signal } : {}) }
     );
-
+    signal?.throwIfAborted?.();
     return result || '[Translation Failed]';
 }
 
-export async function executeGrammarCheck(text) {
+export async function executeGrammarCheck(text, signal) {
     if (!text) return '[Grammar Check Error] No text provided';
 
     const systemPrompt = `You are a professional grammar checker and writing coach.
@@ -38,19 +38,20 @@ Format your response clearly with markdown.`;
     try {
         const result = await callAI(
             [{ role: 'user', content: text }],
-            { systemPrompt, maxTokens: 600, temperature: 0.2 }
+            { systemPrompt, maxTokens: 600, temperature: 0.2, ...(signal ? { signal } : {}) }
         );
-
+        signal?.throwIfAborted?.();
         return `## Grammar Check Results
 
 ${result}`;
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[Grammar Check Error]', error);
         return `[Grammar Check Error] ${error.message}`;
     }
 }
 
-export async function executeDataAnalysis(args) {
+export async function executeDataAnalysis(args, signal) {
     const { data, type = 'general' } = args;
     if (!data) return '[Data Analysis Error] No data provided';
 
@@ -66,19 +67,20 @@ Format your response clearly with markdown. Be concise but thorough.`;
         const dataStr = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
         const result = await callAI(
             [{ role: 'user', content: `Analyze this ${type} data:\n${dataStr}` }],
-            { systemPrompt, maxTokens: 800, temperature: 0.3 }
+            { systemPrompt, maxTokens: 800, temperature: 0.3, ...(signal ? { signal } : {}) }
         );
-
+        signal?.throwIfAborted?.();
         return `## Data Analysis Results
 
 ${result}`;
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[Data Analysis Error]', error);
         return `[Data Analysis Error] ${error.message}`;
     }
 }
 
-export async function executeImmersiveTranslate(args) {
+export async function executeImmersiveTranslate(args, signal) {
     const { text, targetLang = 'Chinese', domain, context } = args;
 
     if (!text) {
@@ -96,7 +98,9 @@ export async function executeImmersiveTranslate(args) {
             domain: detectedDomain,
             glossary,
             context,
+            ...(signal ? { signal } : {}),
         });
+        signal?.throwIfAborted?.();
 
         const domainLabels = {
             technical: '技术文档 (Technical)',
@@ -124,6 +128,7 @@ export async function executeImmersiveTranslate(args) {
 
 💡 *Step 2 是推荐的最终译文*`;
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[ImmersiveTranslate] Error:', error);
         return `[Translation Error] ${error.message}
 

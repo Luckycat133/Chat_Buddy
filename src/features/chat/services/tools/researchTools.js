@@ -5,7 +5,7 @@ import {
     isTavilyConfigured,
 } from '../../../../services/tavilyService';
 
-export async function executeTavilyWebSearch(query, options = {}) {
+export async function executeTavilyWebSearch(query, options = {}, signal) {
     if (!query) return '[Web Search Error] 请提供搜索查询。';
 
     if (!isTavilyConfigured()) {
@@ -27,9 +27,11 @@ export async function executeTavilyWebSearch(query, options = {}) {
             includeDomains: options.includeDomains || [],
             excludeDomains: options.excludeDomains || [],
             topic: options.topic || 'general',
+            ...(signal ? { signal } : {}),
         });
         return formatTavilyResults(searchResponse);
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[ToolService] Tavily search error:', error);
         return [
             `[Web Search Error] ${error.message}`,
@@ -42,7 +44,7 @@ export async function executeTavilyWebSearch(query, options = {}) {
     }
 }
 
-export async function executeTavilyNewsSearch(query, options = {}) {
+export async function executeTavilyNewsSearch(query, options = {}, signal) {
     if (!query) return '[News Search Error] 请提供搜索查询。';
 
     if (!isTavilyConfigured()) {
@@ -55,9 +57,11 @@ export async function executeTavilyNewsSearch(query, options = {}) {
             maxResults: options.maxResults || 5,
             days: options.days || 7,
             includeAnswer: true,
+            ...(signal ? { signal } : {}),
         });
         return formatTavilyResults(searchResponse);
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[ToolService] Tavily news search error:', error);
         return `[News Search Error] ${error.message}`;
     }
@@ -107,7 +111,7 @@ export function filterOpenRouterFreeComparisonResults(results = []) {
     );
 }
 
-export async function executeSonarSearch(query, domains = 'general', recency = null) {
+export async function executeSonarSearch(query, domains = 'general', recency = null, signal) {
     if (!query) {
         return '[Sonar Search Error] 请提供搜索查询。';
     }
@@ -123,6 +127,7 @@ export async function executeSonarSearch(query, domains = 'general', recency = n
             includeDomains: mapScholarDomains(domains, query),
             topic,
             days: topic === 'news' ? recencyToDays(recency) : undefined,
+            ...(signal ? { signal } : {}),
         });
         const isOpenRouterFreeComparison = /openrouter\/free/i.test(query) && /:free/i.test(query);
         const resultForSynthesis = isOpenRouterFreeComparison
@@ -140,6 +145,7 @@ export async function executeSonarSearch(query, domains = 'general', recency = n
             maxSnippetChars: isOpenRouterFreeComparison ? 160 : 180,
         });
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[ToolService] Scholar search error:', error);
         return `[Search Error] ${error.message}
 
@@ -150,7 +156,7 @@ export async function executeSonarSearch(query, domains = 'general', recency = n
     }
 }
 
-export async function executeDeepResearch(query, depth = 2) {
+export async function executeDeepResearch(query, depth = 2, signal) {
     if (!query) {
         return '[Deep Research Error] 请提供研究问题。';
     }
@@ -164,17 +170,19 @@ export async function executeDeepResearch(query, depth = 2) {
             includeRawContent: false,
             includeDomains: mapScholarDomains('academic'),
             topic: 'general',
+            ...(signal ? { signal } : {}),
         });
         return `📖 **深度检索素材** | Query: "${query}"
 
 ${formatTavilyResults(result, { includeSnippets: true, includeUrls: true, maxSnippetChars: 220 })}`;
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[ToolService] Deep research error:', error);
         return `[Deep Research Error] ${error.message}`;
     }
 }
 
-export async function executeFactCheck(claim) {
+export async function executeFactCheck(claim, signal) {
     if (!claim) {
         return '[Fact Check Error] 请提供需要验证的声明。';
     }
@@ -186,12 +194,14 @@ export async function executeFactCheck(claim) {
             maxResults: 4,
             includeAnswer: false,
             includeRawContent: false,
+            ...(signal ? { signal } : {}),
         });
         return `🔬 **事实核查证据** | Claim: "${claim}"
 请仅依据以下来源判定为“已验证 / 存在争议 / 无法验证”，并说明置信度：
 
 ${formatTavilyResults(result, { includeSnippets: true, includeUrls: true, maxSnippetChars: 180 })}`;
     } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         console.error('[ToolService] Fact check error:', error);
         return `[Fact Check Error] ${error.message}`;
     }

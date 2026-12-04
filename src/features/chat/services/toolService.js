@@ -1,6 +1,6 @@
 /**
  * Tool Service — Authorization-gated dispatcher routing AI tool calls to
- * focused domain tool modules.
+ * focused domain tool modules with AbortSignal propagation.
  */
 
 import { assertToolAuthorized } from './toolAuthorization';
@@ -51,19 +51,19 @@ const TOOL_HANDLERS = {
     analyze_code: (args) => mockAnalyzeCode(args.code),
 
     // Writing & Immersive Translation Tools
-    check_grammar: (args) => executeGrammarCheck(args.text),
-    translate: (args) => executeAITranslate(args.text, args.targetLanguage),
-    immersive_translate: (args) => executeImmersiveTranslate(args),
+    check_grammar: (args, extras) => executeGrammarCheck(args.text, extras.signal),
+    translate: (args, extras) => executeAITranslate(args.text, args.targetLanguage, extras.signal),
+    immersive_translate: (args, extras) => executeImmersiveTranslate(args, extras.signal),
     detect_content_domain: (args) => detectContentDomain(args.text),
 
     // Research & Tavily Tools
-    web_search: (args) => executeTavilyWebSearch(args.query, args.options),
-    tavily_search: (args) => executeTavilyWebSearch(args.query, args),
-    tavily_news: (args) => executeTavilyNewsSearch(args.query, args),
-    analyze_data: (args) => executeDataAnalysis(args),
-    sonar_search: (args) => executeSonarSearch(args.query, args.domains, args.recency),
-    deep_research: (args) => executeDeepResearch(args.query, args.depth),
-    fact_check: (args) => executeFactCheck(args.claim),
+    web_search: (args, extras) => executeTavilyWebSearch(args.query, args.options, extras.signal),
+    tavily_search: (args, extras) => executeTavilyWebSearch(args.query, args, extras.signal),
+    tavily_news: (args, extras) => executeTavilyNewsSearch(args.query, args, extras.signal),
+    analyze_data: (args, extras) => executeDataAnalysis(args, extras.signal),
+    sonar_search: (args, extras) => executeSonarSearch(args.query, args.domains, args.recency, extras.signal),
+    deep_research: (args, extras) => executeDeepResearch(args.query, args.depth, extras.signal),
+    fact_check: (args, extras) => executeFactCheck(args.claim, extras.signal),
     cite_sources: (args) => executeCiteSources(args.sources, args.format),
 
     // Emotional Tools
@@ -72,22 +72,16 @@ const TOOL_HANDLERS = {
     mood_tracking: (args) => 'Mood logged: ' + (args.mood || 'Neutral'),
 
     // Creative & Multi-Agent Tools
-    generate_image: (args) => executeGenerateImage(args),
+    generate_image: (args, extras) => executeGenerateImage(args, extras.signal),
     color_palette: (args) => executeColorPalette(args),
     MEMORY_REQUEST: (args, extras) =>
         executeMemoryRequest(args, extras.personas || [], extras.requesterId || '__unknown__'),
     delegate_task: (args, extras) =>
-        executeDelegateTask(args, extras.personas || [], extras.delegationDepth || 0),
+        executeDelegateTask(args, extras.personas || [], extras.delegationDepth || 0, extras.signal),
 };
 
-/**
- * Execute a named tool with provided arguments.
- * @param {string} toolName
- * @param {Object} args
- * @param {Object} [extras]
- * @returns {Promise<string>} Tool output
- */
 export async function executeTool(toolName, args = {}, extras = {}) {
+    extras.signal?.throwIfAborted?.();
     const requester = (extras.personas || []).find((persona) => persona.id === extras.requesterId);
     assertToolAuthorized(requester, toolName);
 
@@ -101,6 +95,9 @@ export async function executeTool(toolName, args = {}, extras = {}) {
     try {
         return await handler(args, extras);
     } catch (error) {
+        if (extras.signal?.aborted || error?.name === 'AbortError') {
+            throw error;
+        }
         console.error(`[ToolService] Error executing ${toolName}:`, error);
         return `Error: ${error.message}`;
     }

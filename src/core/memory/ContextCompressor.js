@@ -149,7 +149,7 @@ function parseAiMemoryFacts(raw) {
     let parsed;
     try {
         parsed = JSON.parse(candidate);
-    } catch (err) {
+    } catch {
         return null;
     }
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.facts)) {
@@ -157,7 +157,7 @@ function parseAiMemoryFacts(raw) {
     }
     const items = [];
     const seen = new Set();
-    for (const entry of parsed.facts) {
+    for (const entry of parsed.facts.slice(0, AI_MEMORY_MAX_FACTS)) {
         if (!entry || typeof entry !== 'object') continue;
         const fact = truncateText(String(entry.fact || ''), AI_MEMORY_FACT_CHARS);
         if (!fact) continue;
@@ -177,14 +177,14 @@ function parseAiMemoryFacts(raw) {
 
 /**
  * Optional AI extraction path: hand the latest user message plus the
- * memories already stored to the model gateway (the server's free
- * nemotron route via the same proxy the chat itself uses) and accept
- * well-formed new-fact JSON. Any failure — missing key, timeout, garbage
- * shape — resolves to null so the caller silently falls back to the
- * deterministic regex path.
+ * memories already stored to the model gateway and accept well-formed
+ * new-fact JSON. Respects optional AbortSignal so reset/deleted turns
+ * cancel pending extraction requests immediately.
  */
-async function extractMemoryItemsViaAi(latestText, characterId) {
+async function extractMemoryItemsViaAi(latestText, characterId, signal) {
+    if (signal?.aborted) return null;
     const existing = await memoryStore.getFactsByCharacter(characterId);
+    if (signal?.aborted) return null;
     const existingBlock = (existing || [])
         .slice(0, 20)
         .map((memory) => `- ${memory.fact}`)
@@ -205,9 +205,10 @@ async function extractMemoryItemsViaAi(latestText, characterId) {
             temperature: 0.1,
             disableReasoning: true,
             agentId: 'memory-extraction',
+            ...(signal ? { signal } : {}),
         },
     );
-    if (!raw) return null;
+    if (!raw || signal?.aborted) return null;
     return parseAiMemoryFacts(raw);
 }
 
@@ -216,7 +217,8 @@ async function extractMemoryItemsViaAi(latestText, characterId) {
  * enabled and the message could carry facts), deterministic regex
  * extraction as the silent fallback.
  */
-async function resolveMemoryItems(messages, characterId) {
+async function resolveMemoryItems(messages, characterId, signal) {
+    if (signal?.aborted) return [];
     const latestUserMessage = [...(Array.isArray(messages) ? messages : [])]
         .reverse()
         .find((message) => message?.senderId === 'user-me');
@@ -231,24 +233,26 @@ async function resolveMemoryItems(messages, characterId) {
 
     if (AI_MEMORY_EXTRACTION_ENABLED) {
         try {
-            const aiItems = await extractMemoryItemsViaAi(latestText, characterId);
-            // A well-formed AI answer is authoritative — even when it
-            // reports no durable facts. Only a failure (null) falls back.
+            const aiItems = await extractMemoryItemsViaAi(latestText, characterId, signal);
+            if (signal?.aborted) return [];
             if (aiItems !== null) return aiItems.slice(-MAX_LOCAL_MEMORY_ITEMS);
-        } catch (err) {
+        } catch {
+            if (signal?.aborted) return [];
             // Silent fallback: extraction must never break the chat turn.
         }
     }
 
+    if (signal?.aborted) return [];
     return extractLocalMemoryItems(messages, MAX_LOCAL_MEMORY_ITEMS);
 }
 
 /** Persist resolved items into one character's local memory store. */
-async function captureMemoryItems(items, characterId, characterName = characterId) {
-    if (!Array.isArray(items) || items.length === 0) return 0;
+async function captureMemoryItems(items, characterId, characterName = characterId, signal) {
+    if (!Array.isArray(items) || items.length === 0 || signal?.aborted) return 0;
 
     let saved = 0;
     for (const item of items) {
+        if (signal?.aborted) break;
         const id = await memoryStore.saveFact(
             characterId,
             item.fact,
@@ -266,19 +270,18 @@ async function captureMemoryItems(items, characterId, characterName = characterI
 
 /**
  * Persist user memories in IndexedDB only. Kept under the historical
- * async API name so callers do not need a migration. The optional AI
- * extraction path (one bounded provider call) runs first; the original
- * deterministic regex extraction remains the silent fallback.
+ * async API name so callers do not need a migration.
  */
-export async function extractMemoriesAsync(messages, characterId, characterName = characterId) {
-    const items = await resolveMemoryItems(messages, characterId);
-    return captureMemoryItems(items, characterId, characterName);
+export async function extractMemoriesAsync(messages, characterId, characterName = characterId, options = {}) {
+    const signal = options?.signal;
+    if (signal?.aborted) return 0;
+    const items = await resolveMemoryItems(messages, characterId, signal);
+    return captureMemoryItems(items, characterId, characterName, signal);
 }
 
 /**
  * Keep a substantial recent rolling window plus a bounded extractive reminder
- * for older user turns. Unlike the previous whitespace topic collector, this
- * cannot copy an unlimited Chinese paragraph into a single "keyword".
+ * for older user turns.
  */
 export function compressContext(messages, _personas = []) {
     if (!Array.isArray(messages) || messages.length <= COMPRESSION_THRESHOLD) {
@@ -302,22 +305,21 @@ export function compressContext(messages, _personas = []) {
 
 /**
  * Group memory is also local: one IndexedDB write path per participant.
- * Extraction (AI or regex) runs at most once per turn and the resolved
- * items are shared by every participant, so a group turn never fans out
- * to one provider call per character.
  */
-export async function extractGroupMemoriesAsync(messages, _chatId, aiParticipants) {
+export async function extractGroupMemoriesAsync(messages, _chatId, aiParticipants, options = {}) {
+    const signal = options?.signal;
+    if (signal?.aborted) return 0;
     if (!Array.isArray(aiParticipants) || aiParticipants.length === 0) return 0;
     const recentUserMessages = (messages || [])
         .filter((message) => message?.senderId === 'user-me')
         .slice(-4);
     if (recentUserMessages.length === 0) return 0;
 
-    const items = await resolveMemoryItems(recentUserMessages, aiParticipants[0].id);
-    if (items.length === 0) return 0;
+    const items = await resolveMemoryItems(recentUserMessages, aiParticipants[0].id, signal);
+    if (items.length === 0 || signal?.aborted) return 0;
 
     const counts = await Promise.all(
-        aiParticipants.map((ai) => captureMemoryItems(items, ai.id, ai.name))
+        aiParticipants.map((ai) => captureMemoryItems(items, ai.id, ai.name, signal))
     );
     return counts.reduce((sum, count) => sum + Number(count || 0), 0);
 }

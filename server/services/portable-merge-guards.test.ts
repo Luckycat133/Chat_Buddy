@@ -238,3 +238,23 @@ describe('portable-backup-validator & portable-merge-guards', () => {
     ).toThrow(/Merge preview expired or changed/);
   });
 });
+
+describe('compareBigIntStrings numeric advisory lock ordering', () => {
+  it('orders multi-digit 63-bit advisory keys numerically rather than lexicographically', async () => {
+    const { compareBigIntStrings } = await import('./portable-merge-guards.js');
+    const rawKeys = [
+      '1000000000000000000',
+      '99999999999999999',
+      '200000000000000000',
+      '999999999999999999',
+    ];
+    // Lexicographical .sort() would put '1000000000000000000' BEFORE '99999999999999999'.
+    const sorted = [...rawKeys].sort(compareBigIntStrings);
+    expect(sorted).toEqual([
+      '99999999999999999',
+      '200000000000000000',
+      '999999999999999999',
+      '1000000000000000000',
+    ]);
+  });
+});
