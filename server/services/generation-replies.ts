@@ -14,6 +14,27 @@ interface EnvelopeMessageEntry {
 }
 
 /**
+ * Parse the (optionally fenced) JSON envelope object out of a completion.
+ * Returns null when the content is not a JSON object envelope. Shared by
+ * reply bubble parsing, tool-request extraction, and memory-patch extraction.
+ */
+export function parseEnvelopeObject(content: string): Record<string, unknown> | null {
+  const trimmed = content.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
+  const candidate = fenced ? fenced[1]! : trimmed;
+  if (!candidate.startsWith('{')) return null;
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Split one long plain-text reply into multiple chat bubbles, the way a
  * real person texts: blank-line separated thoughts become their own
  * bubbles; a single wall-of-text is split at sentence boundaries into at
@@ -52,46 +73,36 @@ export function splitPlainReplyIntoBubbles(text: string): string[] {
  * not matching falls back to plain text split into chat bubbles.
  */
 export function parseReplyContent(content: string): string[] {
-  const trimmed = content.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
-  const candidate = fenced ? fenced[1]! : trimmed;
-  if (candidate.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(candidate) as EnvelopeMessages;
-      if (Array.isArray(parsed.messages)) {
-        const texts = parsed.messages
-          .filter(
-            (m): m is string | EnvelopeMessageEntry =>
-              typeof m === 'string' ||
-              (typeof m === 'object' &&
-                m !== null &&
-                (typeof (m as EnvelopeMessageEntry).text === 'string' ||
-                  typeof (m as EnvelopeMessageEntry).content === 'string')),
-          )
-          .map((m) => {
-            if (typeof m === 'string') return m;
-            const t =
-              typeof m.text === 'string'
-                ? m.text
-                : typeof m.content === 'string'
-                  ? m.content
-                  : '';
-            return t.trim();
-          })
-          .filter((t) => t.length > 0);
-        if (texts.length > 0) return texts;
-      }
-      if (
-        typeof parsed.message === 'string' &&
-        parsed.message.trim().length > 0
-      ) {
-        return [parsed.message.trim()];
-      }
-    } catch {
-      // fall through to plain text
+  const parsed = parseEnvelopeObject(content) as EnvelopeMessages | null;
+  if (parsed) {
+    if (Array.isArray(parsed.messages)) {
+      const texts = parsed.messages
+        .filter(
+          (m): m is string | EnvelopeMessageEntry =>
+            typeof m === 'string' ||
+            (typeof m === 'object' &&
+              m !== null &&
+              (typeof (m as EnvelopeMessageEntry).text === 'string' ||
+                typeof (m as EnvelopeMessageEntry).content === 'string')),
+        )
+        .map((m) => {
+          if (typeof m === 'string') return m;
+          const t =
+            typeof m.text === 'string'
+              ? m.text
+              : typeof m.content === 'string'
+                ? m.content
+                : '';
+          return t.trim();
+        })
+        .filter((t) => t.length > 0);
+      if (texts.length > 0) return texts;
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim().length > 0) {
+      return [parsed.message.trim()];
     }
   }
-  return splitPlainReplyIntoBubbles(trimmed);
+  return splitPlainReplyIntoBubbles(content.trim());
 }
 
 /**
@@ -221,7 +232,10 @@ export function parseCompletionBubbles(completion: ChatCompletionResult): SendMe
 }
 
 /** Suppress burst echoes and repeated bubbles while keeping the first typing delay. */
-export function uniqueReplyBubbles(bubbles: SendMessageBubble[], burstContents: string[]): SendMessageBubble[] {
+export function uniqueReplyBubbles(
+  bubbles: SendMessageBubble[],
+  burstContents: string[],
+): SendMessageBubble[] {
   const seen = new Set(burstContents.map((text) => text.trim()));
   return bubbles.filter((bubble) => {
     const text = bubble.text.trim();

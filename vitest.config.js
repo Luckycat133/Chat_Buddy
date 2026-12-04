@@ -43,16 +43,21 @@ export default defineConfig({
       reporter: ['text', 'html', 'lcov', 'json'],
       reportsDirectory: 'test_reports/coverage',
       include: [
-        // Existing critical paths.
+        // Existing critical paths + extracted domain modules.
         'src/config/apiConfig.js',
         'src/core/chat/AIPipeline.js',
+        'src/core/chat/AIToolRouter.js',
+        'src/core/chat/ChatAIOperator.js',
         'src/core/chat/ChatEngine.js',
         'src/core/chat/ChatNormalizer.js',
+        'src/core/chat/ChatPersistenceStore.js',
         'src/core/chat/ChatPollManager.js',
         'src/features/chat/components/MermaidRenderer.jsx',
         'src/features/chat/components/window/MessageTimeline.jsx',
         'src/features/chat/services/chatService.js',
         'src/features/chat/services/toolAuthorization.js',
+        'src/features/chat/services/toolService.js',
+        'src/features/chat/services/tools/**/*.js',
         'src/utils/formatTime.js',
         'src/utils/logger.js',
         'src/utils/inputValidator.js',

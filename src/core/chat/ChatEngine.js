@@ -1,84 +1,66 @@
 import { storage } from '../../services/storage/StorageService';
 import { AIPipeline } from './AIPipeline';
-import { normalizeChat, getDirectPeerId, getChatActivityTimestamp, isTaskParticipant } from './ChatNormalizer';
+import { getDirectPeerId, getChatActivityTimestamp, isTaskParticipant } from './ChatNormalizer';
 import { dedupeDirectSocialChats } from './ChatDeduplicator';
-import { votePoll, POLL_NOT_FOUND, buildToolInputSummary } from './ChatPollManager';
+import { votePoll, POLL_NOT_FOUND } from './ChatPollManager';
 import chatStorage from '../../services/storage/ChatStorageService';
 import { cleanMessageContent } from '../../features/chat/services/chatService';
-import { extractGroupMemoriesAsync } from '../memory/ContextCompressor'; // T12 Opt-3
+import { extractGroupMemoriesAsync } from '../memory/ContextCompressor';
 import { getPresenceMap } from '../presence/PresenceService';
 import { checkReEngagement } from '../presence/GreetingService';
 import { getMoodMap } from '../presence/MoodService';
 import { addBookmark, removeBookmark, getBookmarks, isBookmarked } from '../../features/chat/services/BookmarkService';
+import {
+    DEFAULT_CHAT_MIGRATION_FLAG,
+    DEFAULT_CHAT_STORAGE_CANDIDATES,
+    DEFAULT_CHAT_STORAGE_KEY,
+    DEFAULT_MIGRATION_META_KEY,
+    flushPendingChatSave,
+    hydrateChatsFromIndexedDB,
+    loadChatsWithMigration,
+    scheduleDebouncedChatSave,
+} from './ChatPersistenceStore';
+import {
+    applyAIStreamUpdate,
+    buildAIErrorChatUpdate,
+    cleanPersonaMessageContent,
+    collectRecentGroupMessages,
+    completeToolEventChatUpdate,
+    createToolEventMessage,
+    deriveChatTitle,
+    finalizeAIStreamMessage,
+    prepareAIRetryChatUpdate,
+    recallLatestAIMessage,
+    selectTurnResponder,
+    updateIndicatorMap,
+} from './ChatAIOperator';
 
-function _escapeRegExp(value) {
-    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function _stripLeadingSpeakerLabels(content, persona) {
-    const labels = [persona?.name, persona?.name_zh].filter(Boolean);
-    if (!labels.length || typeof content !== 'string') return content;
-
-    const alternatives = labels.map(_escapeRegExp).join('|');
-    const labelPattern = new RegExp(`^\\s*(?:\\*\\*)?(?:${alternatives})\\s*[:：](?:\\*\\*)?\\s*`, 'i');
-    let result = content;
-    for (let count = 0; count < 5; count += 1) {
-        const stripped = result.replace(labelPattern, '');
-        if (stripped === result) break;
-        result = stripped;
-    }
-    return result.trim();
-}
-
-export function deriveChatTitle(content) {
-    const normalized = String(content || '')
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/\[[A-Z_]+(?::[^\]]*)?\]/g, ' ')
-        .replace(/^[#>*\-\s]+/, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (!normalized) return '';
-
-    const firstThought = normalized.split(/[\n。！？!?;；]/)[0].trim() || normalized;
-    if (/[\u4e00-\u9fff]/.test(firstThought)) {
-        const chars = Array.from(firstThought);
-        return chars.slice(0, 18).join('') + (chars.length > 18 ? '…' : '');
-    }
-
-    const words = firstThought.split(/\s+/).filter(Boolean);
-    const title = words.slice(0, 6).join(' ');
-    return title.length > 48 ? `${title.slice(0, 47)}…` : title;
-}
+export { deriveChatTitle } from './ChatAIOperator';
 
 /**
  * Domain Layer: Chat Engine
  * The central nervous system for Chat Buddy.
- * Manages:
- * - Persistence (via StorageService)
- * - State mutations (Business Logic)
- * - AI Orchestration (via AIPipeline)
+ * Coordinates state subscriptions, session persistence (ChatPersistenceStore),
+ * and AI turn state transitions (ChatAIOperator + AIPipeline).
  */
 export class ChatEngine {
     constructor() {
-        this.storageKey = 'chat-buddy-chats';
-        this.storageKeyCandidates = [
-            'chat-buddy-chats',
-            'chat-buddy:chat-buddy-chats'
-        ];
-        this.migrationMetaKey = 'migrations';
-        this.chatMigrationFlag = 'chatStorageV2';
+        this.storageKey = DEFAULT_CHAT_STORAGE_KEY;
+        this.storageKeyCandidates = [...DEFAULT_CHAT_STORAGE_CANDIDATES];
+        this.migrationMetaKey = DEFAULT_MIGRATION_META_KEY;
+        this.chatMigrationFlag = DEFAULT_CHAT_MIGRATION_FLAG;
         this.chats = [];
         this.currentUserId = 'user-me';
-        this.personas = []; // Need to be injected or loaded
+        this.personas = [];
         this.listeners = new Set();
 
         // Ephemeral state
-        this.typingIndicators = {}; // { chatId: [aiId, ...] }
-        this.editingIndicators = {}; // { chatId: [aiId, ...] }
-        this.presenceMap = {};      // { personaId: 'online'|'offline'|'busy' }
-        this.moodMap = {};          // { personaId: moodObject }
-        this._scheduledMessages = new Map(); // { `${chatId}:${aiId}`: timeoutId }
-        this._saveTimer = null; // Debounce timer for deferred localStorage write
+        this.typingIndicators = {};
+        this.editingIndicators = {};
+        this.presenceMap = {};
+        this.moodMap = {};
+        this._scheduledMessages = new Map();
+        this._saveTimer = null;
         this._mutationRevision = 0;
         this._hydrationGeneration = 0;
 
@@ -96,15 +78,11 @@ export class ChatEngine {
             onError: this._handleAIError.bind(this),
             onSchedule: this._handleAISchedule.bind(this),
             onLog: (msg, data) => console.log(`[ChatEngine] ${msg}`, data),
-            // T13: Tool event callbacks for real-time visualization
             onToolStart: this._handleToolStart.bind(this),
             onToolEnd: this._handleToolEnd.bind(this),
         });
     }
 
-    /**
-     * Initialize engine with data
-     */
     init(personas) {
         this.destroy();
         const hydrationGeneration = ++this._hydrationGeneration;
@@ -112,127 +90,81 @@ export class ChatEngine {
         this.personas = personas;
         this.chats = this._loadChatsWithMigration();
         void this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
-        const { chats: dedupedChats, changed } = dedupeDirectSocialChats(this.chats, this.personas, this.currentUserId);
+        const { chats: dedupedChats, changed } = dedupeDirectSocialChats(
+            this.chats,
+            this.personas,
+            this.currentUserId
+        );
         if (changed) {
             this.chats = dedupedChats;
             storage.set(this.storageKey, this.chats);
         }
         console.log('[ChatEngine] Initialized with', this.chats.length, 'chats');
 
-        // T05: Start presence tracking & greeting checker
         this._startPresenceUpdates(personas);
         this._startGreetingChecker();
 
         this._notify();
     }
 
-    async _hydrateFromIndexedDB(generation = this._hydrationGeneration, revisionAtStart = this._mutationRevision) {
-        await chatStorage.migrateFromLocalStorage(this.storageKeyCandidates);
-        if (generation !== this._hydrationGeneration) return;
-
-        const hydrated = await chatStorage.loadChats();
-        if (generation !== this._hydrationGeneration) return;
-        if (!Array.isArray(hydrated)) return;
-
-        const normalized = hydrated.map(normalizeChat).filter(Boolean);
-        if (JSON.stringify(normalized) === JSON.stringify(this.chats)) return;
-
-        // A user mutation that happens while IndexedDB is loading is newer than
-        // the snapshot. Never replace it with stale persisted state.
-        if (this._mutationRevision !== revisionAtStart) {
-            storage.set(this.storageKey, this.chats);
-            await chatStorage.saveChats(this.chats);
-            return;
+    async _hydrateFromIndexedDB(
+        generation = this._hydrationGeneration,
+        revisionAtStart = this._mutationRevision
+    ) {
+        const result = await hydrateChatsFromIndexedDB({
+            chatStorage,
+            storage,
+            storageKey: this.storageKey,
+            storageKeyCandidates: this.storageKeyCandidates,
+            isCurrentGeneration: () => generation === this._hydrationGeneration,
+            hasConcurrentMutation: () => this._mutationRevision !== revisionAtStart,
+            getCurrentChats: () => this.chats,
+            personas: this.personas,
+            currentUserId: this.currentUserId,
+        });
+        if (result.status === 'replaced' && result.chats) {
+            this.chats = result.chats;
+            this._notify();
         }
-
-        this.chats = dedupeDirectSocialChats(normalized, this.personas, this.currentUserId).chats;
-        storage.set(this.storageKey, this.chats);
-        this._notify();
     }
 
     _loadChatsWithMigration() {
-        let selectedKey = null;
-        let loadedChats = [];
-
-        for (const key of this.storageKeyCandidates) {
-            const value = storage.get(key, null);
-            if (Array.isArray(value)) {
-                selectedKey = key;
-                loadedChats = value;
-                break;
-            }
-        }
-
-        const normalized = loadedChats
-            .map(normalizeChat)
-            .filter(Boolean);
-
-        // Canonical write-back to keep storage source consistent.
-        storage.set(this.storageKey, normalized);
-
-        // Mark migration metadata when data came from non-canonical key.
-        if (selectedKey && selectedKey !== this.storageKey) {
-            const migrationMeta = storage.get(this.migrationMetaKey, {});
-            storage.set(this.migrationMetaKey, {
-                ...migrationMeta,
-                [this.chatMigrationFlag]: {
-                    from: selectedKey,
-                    to: this.storageKey,
-                    migratedAt: new Date().toISOString()
-                }
-            });
-        }
-
-        return normalized;
+        return loadChatsWithMigration({
+            storage,
+            storageKey: this.storageKey,
+            storageKeyCandidates: this.storageKeyCandidates,
+            migrationMetaKey: this.migrationMetaKey,
+            chatMigrationFlag: this.chatMigrationFlag,
+        });
     }
 
-    /**
-     * Subscribe to state changes
-     */
     subscribe(callback, { emitCurrent = false } = {}) {
         this.listeners.add(callback);
         if (emitCurrent) callback(this.getState());
         return () => this.listeners.delete(callback);
     }
 
-    /**
-     * T13: Register a custom (user-defined) agent persona at runtime.
-     * Safe to call multiple times — deduplicates by id.
-     */
     addPersona(persona) {
         if (!persona?.id) return;
-        const exists = this.personas.some(p => p.id === persona.id);
-        if (!exists) {
+        const idx = this.personas.findIndex((p) => p.id === persona.id);
+        if (idx === -1) {
             this.personas.push(persona);
         } else {
-            // Update in-place (e.g. after editing)
-            const idx = this.personas.findIndex(p => p.id === persona.id);
             this.personas[idx] = persona;
         }
     }
 
-    /**
-     * T13: Remove a custom agent persona (delete).
-     */
     removePersona(personaId) {
-        this.personas = this.personas.filter(p => p.id !== personaId);
+        this.personas = this.personas.filter((p) => p.id !== personaId);
     }
 
-    /**
-     * T06: Register a callback for when the user sends a message.
-     * Callback signature: (chatId, aiParticipantIds) => void
-     */
     registerOnUserMessage(callback) {
         this._onUserMessageCallbacks.push(callback);
         return () => {
-            this._onUserMessageCallbacks = this._onUserMessageCallbacks.filter(cb => cb !== callback);
+            this._onUserMessageCallbacks = this._onUserMessageCallbacks.filter((cb) => cb !== callback);
         };
     }
 
-    /**
-     * T06: Set a context provider function for affinity/mood-aware AI prompts.
-     * Provider signature: (personaId) => { intimacyLevel, intimacyScore, mood }
-     */
     setContextProvider(fn) {
         this._contextProvider = fn;
     }
@@ -243,12 +175,12 @@ export class ChatEngine {
             typingIndicators: { ...this.typingIndicators },
             editingIndicators: { ...this.editingIndicators },
             presenceMap: { ...this.presenceMap },
-            moodMap: { ...this.moodMap }
+            moodMap: { ...this.moodMap },
         };
     }
 
     _notify() {
-        this.listeners.forEach(cb => cb(this.getState()));
+        this.listeners.forEach((cb) => cb(this.getState()));
     }
 
     _replaceChatAt(index, chat) {
@@ -259,38 +191,32 @@ export class ChatEngine {
 
     save() {
         this._mutationRevision += 1;
-        // Notify listeners first so React can schedule a re-render without delay
         this._notify();
-        // Debounce the localStorage write to the next macrotask so the UI
-        // update (message appearing) is not blocked by the synchronous write
-        clearTimeout(this._saveTimer);
-        this._saveTimer = setTimeout(() => {
-            storage.set(this.storageKey, this.chats);
-            void chatStorage.saveChats(this.chats);
-        }, 0);
+        this._saveTimer = scheduleDebouncedChatSave({
+            previousTimer: this._saveTimer,
+            storage,
+            chatStorage,
+            storageKey: this.storageKey,
+            getChats: () => this.chats,
+        });
     }
 
     // =========================================================================
-    // Business Logic: Message Actions
+    // Business Logic: Message & Chat Mutations
     // =========================================================================
 
     sendMessage(chatId, content, senderId = 'user-me', quotedMessageId = null) {
-        // User-authored text is data, not an internal control protocol. Running it
-        // through the AI marker cleaner used to silently delete valid code such as
-        // `items[0]` before it reached the model.
-        const normalized = typeof content === 'string' ? content.trim() : '';
-        let cleaned = senderId === 'user-me'
-            ? normalized
-            : cleanMessageContent(normalized);
-        if (senderId !== 'user-me') {
-            cleaned = _stripLeadingSpeakerLabels(
-                cleaned,
-                this.personas.find(persona => persona.id === senderId)
+        // User-authored text is data, not an internal control protocol.
+        const cleaned = senderId === 'user-me'
+            ? (typeof content === 'string' ? content.trim() : '')
+            : cleanPersonaMessageContent(
+                content,
+                this.personas.find((persona) => persona.id === senderId),
+                cleanMessageContent
             );
-        }
         if (!cleaned) return;
 
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
         const targetChat = this.chats[chatIndex];
         const isDirectChat = targetChat.participants?.length === 2;
@@ -308,13 +234,12 @@ export class ChatEngine {
             timestamp: new Date().toISOString(),
             status: 'sent',
             quotedMessageId,
-            readBy: []
+            readBy: [],
         };
 
-        // Mutation
         const updatedChat = { ...this.chats[chatIndex] };
         const messagesBeforeAppend = senderId === 'user-me'
-            ? updatedChat.messages.filter(message => message.type !== 'ai_error')
+            ? updatedChat.messages.filter((message) => message.type !== 'ai_error')
             : updatedChat.messages;
         updatedChat.messages = [...messagesBeforeAppend, newMessage];
         updatedChat.lastMessage = newMessage;
@@ -323,36 +248,32 @@ export class ChatEngine {
         this._replaceChatAt(chatIndex, updatedChat);
         this.save();
 
-        // Trigger AI if user sent message
         if (senderId === 'user-me') {
-            // T06: Notify user-message callbacks (for chat-based affinity gain)
-            const aiIds = updatedChat.participants.filter(id => id !== 'user-me');
-            this._onUserMessageCallbacks.forEach(cb => cb(chatId, aiIds));
+            const aiIds = updatedChat.participants.filter((id) => id !== 'user-me');
+            this._onUserMessageCallbacks.forEach((cb) => cb(chatId, aiIds));
 
             this._checkAutoNaming(updatedChat);
             this._triggerAIResponse(updatedChat);
 
-            // Group memories are captured locally on every durable user turn;
-            // this never fans out to the configured language model.
-            const isGroupChat = updatedChat.participants.length > 2;
-            if (isGroupChat) {
-                const aiParticipants = updatedChat.participants
-                    .filter(id => id !== 'user-me')
-                    .map(id => this.personas.find(p => p.id === id))
+            if (updatedChat.participants.length > 2) {
+                const aiParticipants = aiIds
+                    .map((id) => this.personas.find((p) => p.id === id))
                     .filter(Boolean)
-                    .map(p => ({ id: p.id, name: p.name }));
-                Promise.resolve(extractGroupMemoriesAsync(updatedChat.messages, chatId, aiParticipants)).catch(() => { });
+                    .map((p) => ({ id: p.id, name: p.name }));
+                Promise.resolve(
+                    extractGroupMemoriesAsync(updatedChat.messages, chatId, aiParticipants)
+                ).catch(() => {});
             }
         }
         return { success: true, messageId: newMessage.id };
     }
 
     deleteMessage(chatId, messageId) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
         const chat = this.chats[chatIndex];
-        const updatedMessages = chat.messages.filter(m => m.id !== messageId);
+        const updatedMessages = chat.messages.filter((m) => m.id !== messageId);
         const lastMessage = updatedMessages[updatedMessages.length - 1] || null;
 
         this._replaceChatAt(chatIndex, {
@@ -360,19 +281,21 @@ export class ChatEngine {
             messages: updatedMessages,
             lastMessage,
             updatedAt: lastMessage?.timestamp || chat.createdAt || chat.updatedAt,
-            pinnedMessages: (chat.pinnedMessages || []).filter(id => id !== messageId)
+            pinnedMessages: (chat.pinnedMessages || []).filter((id) => id !== messageId),
         });
         this.save();
     }
 
     createChat(name, participantIds, avatar = null) {
-        const normalizedParticipantIds = [...new Set((participantIds || []).filter(id => id && id !== this.currentUserId))];
+        const normalizedParticipantIds = [
+            ...new Set((participantIds || []).filter((id) => id && id !== this.currentUserId)),
+        ];
         const isDirect = normalizedParticipantIds.length === 1;
         const directPeerId = isDirect ? normalizedParticipantIds[0] : null;
 
         if (isDirect && !isTaskParticipant(directPeerId, this.personas, this.currentUserId)) {
             const existingDirectChat = this.chats
-                .filter(chat => getDirectPeerId(chat, this.currentUserId) === directPeerId)
+                .filter((chat) => getDirectPeerId(chat, this.currentUserId) === directPeerId)
                 .sort((a, b) => new Date(getChatActivityTimestamp(b)) - new Date(getChatActivityTimestamp(a)))[0];
 
             if (existingDirectChat) {
@@ -384,13 +307,14 @@ export class ChatEngine {
                         avatar: existingDirectChat.avatar || avatar,
                         name: existingDirectChat.name && existingDirectChat.name !== 'New Chat'
                             ? existingDirectChat.name
-                            : (name || existingDirectChat.name)
+                            : (name || existingDirectChat.name),
                     });
                 }
                 return existingDirectChat.id;
             }
         }
 
+        const nowIso = new Date().toISOString();
         const newChat = {
             id: crypto.randomUUID(),
             name,
@@ -398,13 +322,11 @@ export class ChatEngine {
             participants: [this.currentUserId, ...normalizedParticipantIds],
             admins: ['user-me'],
             messages: [],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: nowIso,
+            updatedAt: nowIso,
             theme: 'default',
-            settings: {
-                muteValues: {}
-            },
-            polls: []
+            settings: { muteValues: {} },
+            polls: [],
         };
 
         this.chats = [newChat, ...this.chats];
@@ -412,12 +334,8 @@ export class ChatEngine {
         return newChat.id;
     }
 
-    // =========================================================================
-    // Extended Actions (Legacy Parity)
-    // =========================================================================
-
     updateChat(chatId, updates) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
         this._replaceChatAt(chatIndex, { ...this.chats[chatIndex], ...updates });
@@ -425,23 +343,15 @@ export class ChatEngine {
     }
 
     pinChat(chatId, isPinned = true) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
-        if (chatIndex === -1) return;
-
-        this._replaceChatAt(chatIndex, { ...this.chats[chatIndex], isPinned });
-        this.save();
+        this.updateChat(chatId, { isPinned });
     }
 
     markChatUnread(chatId, isUnread = true) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
-        if (chatIndex === -1) return;
-
-        this._replaceChatAt(chatIndex, { ...this.chats[chatIndex], isUnread });
-        this.save();
+        this.updateChat(chatId, { isUnread });
     }
 
     deleteChat(chatId) {
-        const nextChats = this.chats.filter(c => c.id !== chatId);
+        const nextChats = this.chats.filter((c) => c.id !== chatId);
         if (nextChats.length === this.chats.length) return;
 
         this.chats = nextChats;
@@ -452,44 +362,37 @@ export class ChatEngine {
     }
 
     clearChatMessages(chatId) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        const chat = this.chats[chatIndex];
         this._cancelSchedulesForChat(chatId);
         this._replaceChatAt(chatIndex, {
-            ...chat,
+            ...this.chats[chatIndex],
             messages: [],
             lastMessage: null,
-            pinnedMessages: []
+            pinnedMessages: [],
         });
         this.save();
     }
 
     pinMessage(chatId, messageId, isPinned) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
         const chat = this.chats[chatIndex];
         const pinnedMessages = chat.pinnedMessages || [];
+        if (isPinned && pinnedMessages.includes(messageId)) return;
 
-        let newPinned;
-        if (isPinned) {
-            if (!pinnedMessages.includes(messageId)) {
-                newPinned = [...pinnedMessages, messageId];
-            } else {
-                return;
-            }
-        } else {
-            newPinned = pinnedMessages.filter(id => id !== messageId);
-        }
+        const newPinned = isPinned
+            ? [...pinnedMessages, messageId]
+            : pinnedMessages.filter((id) => id !== messageId);
 
         this._replaceChatAt(chatIndex, { ...chat, pinnedMessages: newPinned });
         this.save();
     }
 
     votePoll(chatId, pollId, optionId, action = 'switch') {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
         const result = votePoll(this.chats[chatIndex], pollId, optionId, action);
         if (!result.success) {
@@ -503,20 +406,18 @@ export class ChatEngine {
     }
 
     // =========================================================================
-    // T07: Message Bookmarks
+    // Bookmarks & Read Receipts
     // =========================================================================
 
     bookmarkMessage(chatId, messageId) {
-        const chat = this.chats.find(c => c.id === chatId);
+        const chat = this.chats.find((c) => c.id === chatId);
         if (!chat) return { success: false, error: 'Chat not found' };
 
-        const message = chat.messages.find(m => m.id === messageId);
+        const message = chat.messages.find((m) => m.id === messageId);
         if (!message) return { success: false, error: 'Message not found' };
 
-        const sender = this.personas.find(p => p.id === message.senderId);
-        const senderName = message.senderId === 'user-me'
-            ? 'You'
-            : (sender?.name || 'Unknown');
+        const sender = this.personas.find((p) => p.id === message.senderId);
+        const senderName = message.senderId === 'user-me' ? 'You' : (sender?.name || 'Unknown');
 
         const result = addBookmark({
             messageId,
@@ -524,7 +425,7 @@ export class ChatEngine {
             content: message.content,
             senderId: message.senderId,
             senderName,
-            chatName: chat.name
+            chatName: chat.name,
         });
 
         return { success: result, isBookmarked: true };
@@ -543,24 +444,13 @@ export class ChatEngine {
         return isBookmarked(messageId);
     }
 
-    // =========================================================================
-    // T07: Read Receipts
-    // =========================================================================
-
-    /**
-     * Mark messages in a chat as read by a specific reader
-     * @param {string} chatId - Chat ID
-     * @param {string} readerId - ID of the reader (usually 'user-me')
-     */
     markMessagesAsRead(chatId, readerId = 'user-me') {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
         const chat = this.chats[chatIndex];
         let hasChanges = false;
-
-        // Mark all messages not from the reader as read by the reader
-        const updatedMessages = chat.messages.map(msg => {
+        const updatedMessages = chat.messages.map((msg) => {
             if (msg.senderId !== readerId) {
                 const readBy = msg.readBy || [];
                 if (!readBy.includes(readerId)) {
@@ -577,294 +467,134 @@ export class ChatEngine {
         }
     }
 
-    /**
-     * Get read status for a message
-     * @param {string} messageId - Message ID
-     * @param {string} chatId - Chat ID
-     * @returns {Object} Read status info
-     */
     getMessageReadStatus(messageId, chatId) {
-        const chat = this.chats.find(c => c.id === chatId);
+        const chat = this.chats.find((c) => c.id === chatId);
         if (!chat) return { readBy: [], isRead: false };
 
-        const message = chat.messages.find(m => m.id === messageId);
+        const message = chat.messages.find((m) => m.id === messageId);
         if (!message) return { readBy: [], isRead: false };
 
         const readBy = message.readBy || [];
         return {
             readBy,
             isRead: readBy.length > 0,
-            readCount: readBy.length
+            readCount: readBy.length,
         };
     }
 
     // =========================================================================
-    // AI Orchestration
+    // AI Orchestration & Turn State Transitions
     // =========================================================================
 
     _handleAITyping(chatId, aiId, isTyping) {
-        const current = this.typingIndicators[chatId] || [];
-
-        if (isTyping) {
-            if (!current.includes(aiId)) {
-                this.typingIndicators[chatId] = [...current, aiId];
-            }
-        } else {
-            this.typingIndicators[chatId] = current.filter(id => id !== aiId);
-            if (this.typingIndicators[chatId].length === 0) {
-                delete this.typingIndicators[chatId];
-            }
-        }
-        this._notify(); // Ephemeral update, no save
+        this.typingIndicators = updateIndicatorMap(this.typingIndicators, chatId, aiId, isTyping);
+        this._notify();
     }
 
     _handleAIEditing(chatId, aiId, isEditing) {
-        const current = this.editingIndicators[chatId] || [];
-        if (isEditing) {
-            if (!current.includes(aiId)) this.editingIndicators[chatId] = [...current, aiId];
-        } else {
-            this.editingIndicators[chatId] = current.filter(id => id !== aiId);
-            if (this.editingIndicators[chatId].length === 0) delete this.editingIndicators[chatId];
-        }
+        this.editingIndicators = updateIndicatorMap(this.editingIndicators, chatId, aiId, isEditing);
         this._notify();
     }
 
     _handleAIRecall(chatId, aiId) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
-        const chat = this.chats[chatIndex];
-        const messageIndex = [...chat.messages]
-            .map((message, index) => ({ message, index }))
-            .reverse()
-            .find(({ message }) => message.senderId === aiId && !message.recalled)?.index;
-        if (messageIndex === undefined) return;
+        const updatedChat = recallLatestAIMessage(this.chats[chatIndex], aiId);
+        if (!updatedChat) return;
 
-        const messages = [...chat.messages];
-        messages[messageIndex] = { ...messages[messageIndex], recalled: true };
-        this._replaceChatAt(chatIndex, { ...chat, messages });
+        this._replaceChatAt(chatIndex, updatedChat);
         this.save();
     }
 
     _handleAIStream(chatId, aiId, content) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        let cleaned = cleanMessageContent(String(content || '').trim());
-        cleaned = _stripLeadingSpeakerLabels(
-            cleaned,
-            this.personas.find(persona => persona.id === aiId)
+        const cleaned = cleanPersonaMessageContent(
+            content,
+            this.personas.find((persona) => persona.id === aiId),
+            cleanMessageContent
         );
-        if (!cleaned) return;
+        const updatedChat = applyAIStreamUpdate(this.chats[chatIndex], aiId, cleaned);
+        if (!updatedChat) return;
 
-        const chat = this.chats[chatIndex];
-        const streamIndex = chat.messages.findIndex(
-            message => message.type === 'ai_stream' && message.senderId === aiId
-        );
-        const timestamp = new Date().toISOString();
-        const messages = [...chat.messages];
-        let streamMessage;
-        if (streamIndex >= 0) {
-            streamMessage = {
-                ...messages[streamIndex],
-                content: cleaned,
-                status: 'streaming',
-            };
-            messages[streamIndex] = streamMessage;
-        } else {
-            streamMessage = {
-                id: crypto.randomUUID(),
-                senderId: aiId,
-                type: 'ai_stream',
-                content: cleaned,
-                timestamp,
-                status: 'streaming',
-                readBy: [],
-            };
-            messages.push(streamMessage);
-        }
-
-        this._replaceChatAt(chatIndex, {
-            ...chat,
-            messages,
-            lastMessage: streamMessage,
-            updatedAt: timestamp,
-        });
+        this._replaceChatAt(chatIndex, updatedChat);
         this._notify();
     }
 
     _handleAIMessage(chatId, content, aiId) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         const chat = chatIndex >= 0 ? this.chats[chatIndex] : null;
-        const streamIndex = chat?.messages.findIndex(
-            message => message.type === 'ai_stream' && message.senderId === aiId
-        ) ?? -1;
-        if (!chat || streamIndex < 0) {
+        const cleaned = cleanPersonaMessageContent(
+            content,
+            this.personas.find((persona) => persona.id === aiId),
+            cleanMessageContent
+        );
+        const outcome = finalizeAIStreamMessage(chat, aiId, cleaned);
+        if (outcome.mode === 'fallback_send') {
             this.sendMessage(chatId, content, aiId);
             return;
         }
-
-        let cleaned = cleanMessageContent(String(content || '').trim());
-        cleaned = _stripLeadingSpeakerLabels(
-            cleaned,
-            this.personas.find(persona => persona.id === aiId)
-        );
-        if (!cleaned) return;
-
-        const timestamp = new Date().toISOString();
-        const finalizedMessage = {
-            ...chat.messages[streamIndex],
-            content: cleaned,
-            status: 'sent',
-        };
-        delete finalizedMessage.type;
-        const messages = [...chat.messages];
-        messages[streamIndex] = finalizedMessage;
-        this._replaceChatAt(chatIndex, {
-            ...chat,
-            messages,
-            lastMessage: finalizedMessage,
-            updatedAt: timestamp,
-        });
-        this.save();
+        if (outcome.mode === 'finalized' && outcome.chat) {
+            this._replaceChatAt(chatIndex, outcome.chat);
+            this.save();
+        }
     }
 
     _handleAIError(chatId, aiId, details = {}) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        const statusSuffix = Number.isFinite(details.status) ? `（${details.status}）` : '';
-        const isEnglish = details.language === 'en';
-        const failureMessages = {
-            response_truncated: isEnglish
-                ? 'The model reached its response limit. The incomplete answer was hidden; you can retry this message.'
-                : '模型回复达到长度上限；为避免展示不完整答案，已将其隐藏。可以重试这条消息。',
-            reasoning_only_response: isEnglish
-                ? 'The service returned internal reasoning without a final answer. It was hidden; you can retry this message.'
-                : '服务只返回了内部推理，没有最终答案；相关内容已隐藏。可以重试这条消息。',
-        };
-        const content = failureMessages[details.code] || (isEnglish
-            ? `I couldn't get a reply from the service${statusSuffix ? ` (${details.status})` : ''}. You can retry this message.`
-            : `暂时没能从服务获得回复${statusSuffix}，可以重试这条消息。`);
-        const messagesWithoutStream = this.chats[chatIndex].messages.filter(
-            message => !(message.type === 'ai_stream' && message.senderId === aiId)
-        );
-        const existingError = messagesWithoutStream.find(
-            message => message.type === 'ai_error' &&
-                message.senderId === aiId &&
-                message.retryUserMessageId === details.userMessageId
-        );
-        if (existingError) return;
+        const updatedChat = buildAIErrorChatUpdate(this.chats[chatIndex], aiId, details);
+        if (!updatedChat) return;
 
-        const errorMessage = {
-            id: crypto.randomUUID(),
-            senderId: aiId,
-            type: 'ai_error',
-            status: 'error',
-            errorCode: details.code || 'reply_failed',
-            errorStatus: details.status || null,
-            retryUserMessageId: details.userMessageId || null,
-            content,
-            timestamp: new Date().toISOString(),
-            readBy: [],
-        };
-        const chat = this.chats[chatIndex];
-        this._replaceChatAt(chatIndex, {
-            ...chat,
-            messages: [...messagesWithoutStream, errorMessage],
-            lastMessage: errorMessage,
-            updatedAt: errorMessage.timestamp,
-        });
+        this._replaceChatAt(chatIndex, updatedChat);
         this.save();
     }
 
     retryAIResponse(chatId, errorMessageId) {
-        const chatIndex = this.chats.findIndex(chat => chat.id === chatId);
+        const chatIndex = this.chats.findIndex((chat) => chat.id === chatId);
         if (chatIndex === -1) return { success: false, error: 'chat_not_found' };
         if (this.typingIndicators[chatId]?.length || this.editingIndicators[chatId]?.length) {
             return { success: false, error: 'ai_busy' };
         }
 
-        const chat = this.chats[chatIndex];
-        const errorMessage = chat.messages.find(message => message.id === errorMessageId && message.type === 'ai_error');
-        if (!errorMessage) return { success: false, error: 'error_message_not_found' };
+        const prepared = prepareAIRetryChatUpdate(
+            this.chats[chatIndex],
+            errorMessageId,
+            this.currentUserId
+        );
+        if (!prepared.ok) return { success: false, error: prepared.error };
 
-        const userMessage = chat.messages.find(message => message.id === errorMessage.retryUserMessageId && message.senderId === 'user-me');
-        const latestUserMessage = [...chat.messages].reverse().find(message => message.senderId === 'user-me');
-        if (!userMessage || latestUserMessage?.id !== userMessage.id) {
-            return { success: false, error: 'turn_is_stale' };
-        }
-
-        const messages = chat.messages.filter(message => message.id !== errorMessageId);
-        const updatedChat = {
-            ...chat,
-            messages,
-            lastMessage: userMessage,
-            updatedAt: userMessage.timestamp,
-        };
-        this._replaceChatAt(chatIndex, updatedChat);
+        this._replaceChatAt(chatIndex, prepared.chat);
         this.save();
-        this._triggerAIResponse(updatedChat);
+        this._triggerAIResponse(prepared.chat);
         return { success: true };
     }
 
-    // T13: Tool event – insert ephemeral loading card into message list
     _handleToolStart(chatId, aiId, toolName, args) {
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return null;
 
-        const msgId = 'tool-evt-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
-        const inputSummary = buildToolInputSummary(toolName, args);
-
-        const toolMsg = {
-            id: msgId,
-            senderId: aiId,
-            type: 'tool_event',
-            toolName,
-            status: 'loading',
-            inputSummary,
-            outputDetail: null,
-            startedAt: new Date().toISOString(),
-            timestamp: new Date().toISOString(),
-            content: '',
-            readBy: [],
+        const toolMsg = createToolEventMessage(aiId, toolName, args);
+        const updatedChat = {
+            ...this.chats[chatIndex],
+            messages: [...this.chats[chatIndex].messages, toolMsg],
         };
-
-        const updatedChat = { ...this.chats[chatIndex] };
-        updatedChat.messages = [...updatedChat.messages, toolMsg];
         this._replaceChatAt(chatIndex, updatedChat);
-        this._notify(); // Ephemeral — no save yet
-        return msgId;
+        this._notify();
+        return toolMsg.id;
     }
 
-    // T13: Tool event – update card with result and persist
     _handleToolEnd(chatId, msgId, result, error) {
         if (!msgId) return;
-        const chatIndex = this.chats.findIndex(c => c.id === chatId);
+        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        const chat = this.chats[chatIndex];
-        const msgIndex = chat.messages.findIndex(m => m.id === msgId);
-        if (msgIndex === -1) return;
+        const updatedChat = completeToolEventChatUpdate(this.chats[chatIndex], msgId, result, error);
+        if (!updatedChat) return;
 
-        const raw = String(error ? error : (result || ''));
-        const outputDetail = raw.length > 500 ? raw.slice(0, 497) + '…' : raw;
-        const completedAt = new Date().toISOString();
-        const startedAt = new Date(chat.messages[msgIndex].startedAt || chat.messages[msgIndex].timestamp).getTime();
-        const durationMs = Number.isFinite(startedAt)
-            ? Math.max(0, new Date(completedAt).getTime() - startedAt)
-            : null;
-
-        const updatedMsg = {
-            ...chat.messages[msgIndex],
-            status: error ? 'error' : 'success',
-            outputDetail,
-            completedAt,
-            durationMs,
-        };
-
-        const updatedMessages = [...chat.messages];
-        updatedMessages[msgIndex] = updatedMsg;
-        this._replaceChatAt(chatIndex, { ...chat, messages: updatedMessages });
+        this._replaceChatAt(chatIndex, updatedChat);
         this.save();
     }
 
@@ -881,23 +611,19 @@ export class ChatEngine {
         const parsedMinutes = Math.max(1, Math.min(Number(minutes) || 1, 24 * 60));
         const scheduleKey = `${chatId}:${ai.id}`;
         const existing = this._scheduledMessages.get(scheduleKey);
-        if (existing) {
-            clearTimeout(existing);
-        }
+        if (existing) clearTimeout(existing);
 
         console.log(`[ChatEngine] Scheduling proactive msg for ${ai.name} in ${parsedMinutes}m`);
 
         const timeoutId = setTimeout(() => {
             this._scheduledMessages.delete(scheduleKey);
-            const chat = this.chats.find(c => c.id === chatId);
-            if (chat) {
-                // Determine if we should still send (check last msg time)
-                const lastMsg = chat.messages[chat.messages.length - 1];
-                if (!lastMsg) return;
-                const timeDiff = Date.now() - new Date(lastMsg.timestamp).getTime();
-                if (timeDiff > parsedMinutes * 60 * 1000 * 0.8) {
-                    this.sendMessage(chatId, '回来时跟我说一声，我还在这里。', ai.id);
-                }
+            const chat = this.chats.find((c) => c.id === chatId);
+            if (!chat) return;
+            const lastMsg = chat.messages[chat.messages.length - 1];
+            if (!lastMsg) return;
+            const timeDiff = Date.now() - new Date(lastMsg.timestamp).getTime();
+            if (timeDiff > parsedMinutes * 60 * 1000 * 0.8) {
+                this.sendMessage(chatId, '回来时跟我说一声，我还在这里。', ai.id);
             }
         }, parsedMinutes * 60 * 1000);
 
@@ -905,43 +631,17 @@ export class ChatEngine {
     }
 
     _triggerAIResponse(chat) {
-        const candidates = chat.participants
-            .filter(id => id !== 'user-me')
-            .map(id => this.personas.find(p => p.id === id))
-            .filter(Boolean);
+        const selection = selectTurnResponder(chat, this.personas, this.currentUserId);
+        if (!selection) return;
+        const { responder: ai, isDirect } = selection;
 
-        if (candidates.length === 0) return;
-        if (String(chat.lastMessage?.content || '').startsWith('[System]')) return;
-
-        const isDirect = chat.participants.length === 2;
-        const messageText = String(chat.lastMessage?.content || '');
-        const mentioned = candidates.filter((ai) =>
-            [ai.name, ai.name_zh]
-                .filter(Boolean)
-                .some((name) => messageText.includes(`@${name}`))
-        );
-
-        // A direct chat has one responder. A group also spends at most one LLM
-        // request per user turn: explicit mention wins, otherwise rotate locally.
-        const ai = isDirect
-            ? candidates[0]
-            : mentioned[0] || candidates[Math.floor(Math.random() * candidates.length)];
-        if (!ai) return;
-
-        const recentGroupMessages = this.chats
-            .filter(c => c.id !== chat.id && c.participants.length > 2)
-            .flatMap(c => c.messages.slice(-5).map(m => ({
-                ...m,
-                participants: c.participants
-            })))
-            .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
-            .slice(-4);
-
+        const recentGroupMessages = collectRecentGroupMessages(this.chats, chat.id);
         const baseContext = this._contextProvider?.(ai.id) || {};
         const context = { ...baseContext, recentGroupMessages, isGroupChat: !isDirect };
+
         this._handleAITyping(chat.id, ai.id, true);
         Promise.resolve(this.aiPipeline.processTurn(chat, this.personas, ai, context))
-            .catch(error => {
+            .catch((error) => {
                 console.error('[ChatEngine] AI turn failed:', error);
                 this._handleAIError(chat.id, ai.id, {
                     code: 'pipeline_error',
@@ -952,32 +652,28 @@ export class ChatEngine {
     }
 
     _checkAutoNaming(chat) {
-        // Only run for 1-on-1 chats with Task Agents, when it's the first message
-        if (chat.messages.length !== 1) return;
-        if (chat.participants.length !== 2) return;
-
-        const aiId = chat.participants.find(p => p !== 'user-me');
-        const ai = this.personas.find(p => p.id === aiId);
-
-        // Only for Task Agents
+        if (chat.messages.length !== 1 || chat.participants.length !== 2) return;
+        const aiId = chat.participants.find((p) => p !== 'user-me');
+        const ai = this.personas.find((p) => p.id === aiId);
         if (!ai || ai.agentType !== 'task-specialist') return;
 
         const firstMessage = chat.messages[0]?.content;
         if (!firstMessage) return;
         const title = deriveChatTitle(firstMessage);
-        if (title && this.chats.find(c => c.id === chat.id)) {
+        if (title && this.chats.find((c) => c.id === chat.id)) {
             this.updateChat(chat.id, { name: title });
         }
     }
+
     // =========================================================================
-    // T05: Presence & Greeting
+    // Presence & Greeting
     // =========================================================================
 
     _startPresenceUpdates(personas) {
         this._updatePresence(personas);
         this._presenceInterval = setInterval(() => {
             this._updatePresence(personas);
-        }, 60_000); // Refresh every 60s
+        }, 60_000);
     }
 
     _updatePresence(personas) {
@@ -987,7 +683,6 @@ export class ChatEngine {
     }
 
     _startGreetingChecker() {
-        // Check for re-engagement every 30 minutes
         this._greetingInterval = setInterval(() => {
             this._checkReEngagement();
         }, 30 * 60 * 1000);
@@ -1001,25 +696,23 @@ export class ChatEngine {
         }
     }
 
-    /**
-     * Trigger a window-open greeting (called from UI layer)
-     */
     triggerGreeting(chatId, message, personaId) {
         this.sendMessage(chatId, message, personaId);
     }
 
-    /**
-     * Cleanup intervals (for unmount)
-     */
     destroy() {
         this._hydrationGeneration += 1;
         if (this._presenceInterval) clearInterval(this._presenceInterval);
         if (this._greetingInterval) clearInterval(this._greetingInterval);
-        // Flush any pending deferred save before destroying
-        if (this._saveTimer) {
-            clearTimeout(this._saveTimer);
+        if (
+            flushPendingChatSave({
+                pendingTimer: this._saveTimer,
+                storage,
+                storageKey: this.storageKey,
+                chats: this.chats,
+            })
+        ) {
             this._saveTimer = null;
-            storage.set(this.storageKey, this.chats);
         }
         for (const timeoutId of this._scheduledMessages.values()) {
             clearTimeout(timeoutId);
@@ -1028,5 +721,4 @@ export class ChatEngine {
     }
 }
 
-// Singleton instance
 export const chatEngine = new ChatEngine();
