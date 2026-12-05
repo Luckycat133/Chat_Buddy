@@ -297,6 +297,53 @@ export function registerMomentRoutes(app: FastifyInstance): void {
       return { interaction, duplicate: false };
     },
   );
+
+  app.delete(
+    '/v1/moments/:id',
+    { preHandler: requireAuth },
+    async (request) => {
+      const params = z.object({ id: z.guid() }).parse(request.params);
+      const db = request.server.db as Database;
+      const actorId = requireActorId(request);
+      const graphId = requireGraphId(request);
+
+      const [moment] = await db
+        .select()
+        .from(moments)
+        .where(eq(moments.id, params.id))
+        .limit(1);
+      if (!moment || moment.socialGraphId !== graphId || moment.deletedAt) {
+        throw new ApiError(ApiErrorCodes.NotFound, 'Moment not found');
+      }
+      if (moment.actorId !== actorId) {
+        throw new ApiError(
+          ApiErrorCodes.Forbidden,
+          'Only the author may delete a moment',
+        );
+      }
+
+      const deletedAt = new Date();
+      await db.transaction(async (tx) => {
+        await tx
+          .update(moments)
+          .set({ deletedAt })
+          .where(eq(moments.id, moment.id));
+        await tx.insert(worldEvents).values({
+          id: newId<string>(),
+          socialGraphId: graphId,
+          type: 'moment_deleted',
+          actorId,
+          subjectActorIds: [actorId],
+          momentId: moment.id,
+          payload: { deletedAt: deletedAt.toISOString() },
+          visibilityPolicy: moment.audiencePolicy,
+          occurredAt: deletedAt,
+          idempotencyKey: `moment_deleted:${moment.id}`,
+        });
+      });
+      return { ok: true, id: moment.id };
+    },
+  );
 }
 
 /* ----------------------------- authorization ------------------------------ */

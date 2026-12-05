@@ -7,6 +7,7 @@ import {
   actorReports,
   actors,
   contactInvites,
+  relationshipPreferences,
   relationships,
   worldEvents,
 } from '../../db/schema.js';
@@ -183,6 +184,177 @@ export async function ensureSameTemplateIdentityLink(
 }
 
 export function registerSocialRoutes(app: FastifyInstance): void {
+  /* ----------------------------- relationships ---------------------------- */
+
+  app.get('/v1/relationships', { preHandler: requireAuth }, async (request) => {
+    const db = request.server.db as Database;
+    const actorId = request.requestContext.actorId;
+    const graphId = request.requestContext.socialGraphId;
+    if (!actorId || !graphId) {
+      throw new ApiError(ApiErrorCodes.Forbidden, 'No social graph bound to actor');
+    }
+    const items = await db
+      .select()
+      .from(relationships)
+      .where(
+        and(
+          eq(relationships.socialGraphId, graphId),
+          or(
+            eq(relationships.actorAId, actorId),
+            eq(relationships.actorBId, actorId),
+          ),
+        ),
+      )
+      .orderBy(desc(relationships.updatedAt))
+      .limit(200);
+    return { items };
+  });
+
+  app.post(
+    '/v1/relationships/:id/decision',
+    { preHandler: requireAuth },
+    async (request) => {
+      const db = request.server.db as Database;
+      const ctx = await requireHumanActor(db, request.requestContext.actorId);
+      const params = z.object({ id: z.guid() }).parse(request.params);
+      const body = z
+        .object({ action: z.enum(['delete', 'block', 'unblock']) })
+        .parse(request.body);
+
+      const [existing] = await db
+        .select()
+        .from(relationships)
+        .where(eq(relationships.id, params.id))
+        .limit(1);
+      if (
+        !existing ||
+        existing.socialGraphId !== ctx.socialGraphId ||
+        (existing.actorAId !== ctx.actorId && existing.actorBId !== ctx.actorId)
+      ) {
+        throw new ApiError(ApiErrorCodes.NotFound, 'Relationship not found');
+      }
+      const peerId =
+        existing.actorAId === ctx.actorId ? existing.actorBId : existing.actorAId;
+      const now = new Date();
+
+      if (body.action === 'block') {
+        if (existing.state === 'blocked') {
+          return { id: existing.id, state: 'blocked', idempotent: true };
+        }
+        await db.transaction(async (tx) => {
+          await tx
+            .update(relationships)
+            .set({ state: 'blocked', updatedAt: now })
+            .where(eq(relationships.id, existing.id));
+          await tx.insert(worldEvents).values({
+            id: newId<string>(),
+            socialGraphId: ctx.socialGraphId || DEFAULT_GRAPH_ID,
+            type: 'actor_blocked',
+            actorId: ctx.actorId,
+            subjectActorIds: [ctx.actorId, peerId],
+            payload: { blockedActorId: peerId },
+            visibilityPolicy: { participants: [ctx.actorId] },
+            idempotencyKey: `actor_blocked:${ctx.actorId}:${peerId}:${now.getTime()}`,
+          });
+        });
+        return { id: existing.id, state: 'blocked', idempotent: false };
+      }
+
+      if (body.action === 'unblock') {
+        if (existing.state !== 'blocked') {
+          return { id: existing.id, state: existing.state, idempotent: true };
+        }
+        await db.transaction(async (tx) => {
+          await tx
+            .update(relationships)
+            .set({ state: 'deleted', updatedAt: now })
+            .where(eq(relationships.id, existing.id));
+          await tx.insert(worldEvents).values({
+            id: newId<string>(),
+            socialGraphId: ctx.socialGraphId || DEFAULT_GRAPH_ID,
+            type: 'relationship_changed',
+            actorId: ctx.actorId,
+            subjectActorIds: [ctx.actorId, peerId],
+            payload: { from: 'blocked', to: 'deleted' },
+            visibilityPolicy: { participants: [ctx.actorId] },
+            idempotencyKey: `actor_unblocked:${ctx.actorId}:${peerId}:${now.getTime()}`,
+          });
+        });
+        return { id: existing.id, state: 'deleted', idempotent: false };
+      }
+
+      // action === 'delete'
+      if (existing.state === 'deleted') {
+        return { id: existing.id, state: 'deleted', idempotent: true };
+      }
+      if (existing.state === 'blocked') {
+        throw new ApiError(
+          ApiErrorCodes.ValidationFailed,
+          'Unblock before unfriending; blocking is a separate action',
+        );
+      }
+      await db.transaction(async (tx) => {
+        await tx
+          .update(relationships)
+          .set({ state: 'deleted', updatedAt: now })
+          .where(eq(relationships.id, existing.id));
+        await tx.insert(worldEvents).values({
+          id: newId<string>(),
+          socialGraphId: ctx.socialGraphId || DEFAULT_GRAPH_ID,
+          type: 'friendship_deleted',
+          actorId: ctx.actorId,
+          subjectActorIds: [ctx.actorId, peerId],
+          payload: { formerState: existing.state },
+          visibilityPolicy: { participants: [ctx.actorId, peerId] },
+          idempotencyKey: `friendship_deleted:${ctx.actorId}:${peerId}:${now.getTime()}`,
+        });
+      });
+      return { id: existing.id, state: 'deleted', idempotent: false };
+    },
+  );
+
+  app.patch(
+    '/v1/relationships/:id/preference',
+    { preHandler: requireAuth },
+    async (request) => {
+      const db = request.server.db as Database;
+      const ctx = await requireHumanActor(db, request.requestContext.actorId);
+      const params = z.object({ id: z.guid() }).parse(request.params);
+      const body = z
+        .object({ privateRemark: z.string().max(80) })
+        .parse(request.body);
+
+      const [existing] = await db
+        .select()
+        .from(relationships)
+        .where(eq(relationships.id, params.id))
+        .limit(1);
+      if (
+        !existing ||
+        existing.socialGraphId !== ctx.socialGraphId ||
+        (existing.actorAId !== ctx.actorId && existing.actorBId !== ctx.actorId)
+      ) {
+        throw new ApiError(ApiErrorCodes.NotFound, 'Relationship not found');
+      }
+
+      await db
+        .insert(relationshipPreferences)
+        .values({
+          relationshipId: existing.id,
+          ownerActorId: ctx.actorId,
+          privateRemark: body.privateRemark,
+        })
+        .onConflictDoUpdate({
+          target: relationshipPreferences.relationshipId,
+          set: {
+            ownerActorId: ctx.actorId,
+            privateRemark: body.privateRemark,
+          },
+        });
+      return { id: existing.id, privateRemark: body.privateRemark };
+    },
+  );
+
   /* ------------------------------ invite links ----------------------------- */
 
   app.post(

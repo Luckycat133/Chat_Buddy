@@ -114,6 +114,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       const events = await db
         .select({
           id: worldEvents.id,
+          socialGraphId: worldEvents.socialGraphId,
           type: worldEvents.type,
           actorId: worldEvents.actorId,
           subjectActorIds: worldEvents.subjectActorIds,

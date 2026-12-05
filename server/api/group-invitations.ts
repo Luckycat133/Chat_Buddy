@@ -11,7 +11,7 @@ import {
 } from '../../db/schema.js';
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
-import { ensureSameTemplateIdentityLink } from './social.js';
+import { ensureSameTemplateIdentityLink, findRelationship } from './social.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { InvitationStatus } from '../../shared/contracts/enums.js';
 
@@ -29,6 +29,164 @@ import { InvitationStatus } from '../../shared/contracts/enums.js';
  * copied or merged by the link.
  */
 export function registerGroupInvitationRoutes(app: FastifyInstance): void {
+  app.post(
+    '/v1/conversations/:conversationId/invitations',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const params = z
+        .object({ conversationId: z.guid() })
+        .parse(request.params);
+      const body = z
+        .object({ inviteeActorId: z.guid() })
+        .parse(request.body);
+
+      const db = request.server.db as Database;
+      const actorId = requireActorId(request);
+      if (body.inviteeActorId === actorId) {
+        throw new ApiError(
+          ApiErrorCodes.ValidationFailed,
+          'Cannot invite yourself',
+        );
+      }
+
+      const [conv] = await db
+        .select()
+        .from(conversations)
+        .where(eq(conversations.id, params.conversationId))
+        .limit(1);
+      if (!conv || conv.status !== 'active' || conv.type !== 'group') {
+        throw new ApiError(ApiErrorCodes.NotFound, 'Group conversation not found');
+      }
+
+      const [callerMember] = await db
+        .select()
+        .from(conversationMembers)
+        .where(
+          and(
+            eq(conversationMembers.conversationId, conv.id),
+            eq(conversationMembers.actorId, actorId),
+            eq(conversationMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (!callerMember) {
+        throw new ApiError(
+          ApiErrorCodes.Forbidden,
+          'Only active group members may invite',
+        );
+      }
+
+      const [invitee] = await db
+        .select({ id: actors.id })
+        .from(actors)
+        .where(eq(actors.id, body.inviteeActorId))
+        .limit(1);
+      if (!invitee) {
+        throw new ApiError(ApiErrorCodes.NotFound, 'Invitee actor not found');
+      }
+
+      const rel = await findRelationship(db, actorId, body.inviteeActorId);
+      if (rel?.state === 'blocked') {
+        throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
+      }
+
+      const [existingPending] = await db
+        .select({ id: groupInvitations.id })
+        .from(groupInvitations)
+        .where(
+          and(
+            eq(groupInvitations.conversationId, conv.id),
+            eq(groupInvitations.inviteeActorId, body.inviteeActorId),
+            eq(groupInvitations.status, InvitationStatus.Pending),
+          ),
+        )
+        .limit(1);
+      if (existingPending) {
+        return { id: existingPending.id, idempotent: true };
+      }
+
+      const [existingMember] = await db
+        .select()
+        .from(conversationMembers)
+        .where(
+          and(
+            eq(conversationMembers.conversationId, conv.id),
+            eq(conversationMembers.actorId, body.inviteeActorId),
+          ),
+        )
+        .limit(1);
+      if (existingMember?.status === 'active') {
+        throw new ApiError(
+          ApiErrorCodes.Conflict,
+          'Actor is already an active member',
+        );
+      }
+
+      const activeMembers = await db
+        .select({ actorId: conversationMembers.actorId })
+        .from(conversationMembers)
+        .where(
+          and(
+            eq(conversationMembers.conversationId, conv.id),
+            eq(conversationMembers.status, 'active'),
+          ),
+        );
+      const snapshot = Array.from(
+        new Set([...activeMembers.map((m) => m.actorId), body.inviteeActorId]),
+      );
+
+      const invitationId = newId<string>();
+      await db.transaction(async (tx) => {
+        await tx
+          .insert(conversationMembers)
+          .values({
+            conversationId: conv.id,
+            actorId: body.inviteeActorId,
+            status: 'invited',
+            role: 'member',
+            invitedByActorId: actorId,
+          })
+          .onConflictDoUpdate({
+            target: [
+              conversationMembers.conversationId,
+              conversationMembers.actorId,
+            ],
+            set: {
+              status: 'invited',
+              invitedByActorId: actorId,
+              leftAt: null,
+            },
+          });
+        await tx.insert(groupInvitations).values({
+          id: invitationId,
+          conversationId: conv.id,
+          inviterActorId: actorId,
+          inviteeActorId: body.inviteeActorId,
+          visibleMemberSnapshot: snapshot,
+          purpose: conv.publicName ?? 'group chat',
+          status: InvitationStatus.Pending,
+        });
+        await tx.insert(worldEvents).values({
+          id: newId<string>(),
+          socialGraphId: conv.socialGraphId,
+          type: 'group_invitation_sent',
+          actorId,
+          subjectActorIds: [actorId, body.inviteeActorId],
+          conversationId: conv.id,
+          payload: {
+            invitationId,
+            inviteeActorId: body.inviteeActorId,
+          },
+          visibilityPolicy: { conversation: conv.id },
+          idempotencyKey: `invite_sent:${invitationId}`,
+        });
+      });
+
+      reply.code(201);
+      return { id: invitationId, idempotent: false };
+    },
+  );
+
   app.post(
     '/v1/invitations/:id/decision',
     { preHandler: requireAuth },
