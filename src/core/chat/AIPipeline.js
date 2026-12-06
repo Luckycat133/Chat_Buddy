@@ -35,6 +35,9 @@ import {
     wantsLongForm,
 } from './AIPromptContextBuilder';
 
+import { executeAuthorizedToolCall, runPreflightToolCall } from './AIPipelineToolExecution';
+import { deliverFinalResponse, simulateTypingAndSend } from './AIPipelineResponseSender';
+
 export { buildScholarSearchQuery, extractArithmeticExpression } from './AIToolRouter';
 
 const log = createLogger('AIPipeline');
@@ -93,69 +96,15 @@ export class AIPipeline {
         return planExplicitTool(ai, latestUserText);
     }
 
-    async _executeAuthorizedTool(chatId, ai, toolName, args, {
-        personas = [],
-        delegationDepth,
-        turnContext = {},
-        checkModelBudget = false,
-        emitToolEvents = true,
-    } = {}) {
-        const signal = turnContext.signal;
-        signal?.throwIfAborted?.();
-        let toolMsgId = null;
-        try {
-            if (checkModelBudget) {
-                this._assertPostModelToolBudget(toolName, turnContext);
-            }
-            assertToolAuthorized(ai, toolName);
-            if (emitToolEvents) {
-                toolMsgId = this.callbacks.onToolStart?.(chatId, ai.id, toolName, args) ?? null;
-            }
-            const extras = {
-                personas,
-                requesterId: ai.id,
-                ...(delegationDepth !== undefined ? { delegationDepth } : {}),
-                ...(signal ? { signal } : {}),
-            };
-            const output = await executeTool(toolName, args, extras);
-            if (signal?.aborted) {
-                throw signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' });
-            }
-            if (emitToolEvents) {
-                this.callbacks.onToolEnd?.(chatId, toolMsgId, output, null);
-            }
-            return { ok: true, output };
-        } catch (error) {
-            if (isTurnAborted(signal, error)) throw error;
-            const errorMessage = error?.message || String(error);
-            if (emitToolEvents) {
-                this.callbacks.onToolEnd?.(chatId, toolMsgId, null, errorMessage);
-            }
-            return { ok: false, error, errorMessage };
-        }
+    async _executeAuthorizedTool(chatId, ai, toolName, args, opts = {}) {
+        return executeAuthorizedToolCall(this, chatId, ai, toolName, args, {
+            ...opts,
+            isTurnAborted,
+        });
     }
 
     async _runPreflightTool(chatId, ai, plan, personas, turnContext) {
-        const execution = await this._executeAuthorizedTool(chatId, ai, plan.name, plan.args, {
-            personas,
-            delegationDepth: 0,
-            turnContext,
-            checkModelBudget: false,
-            emitToolEvents: true,
-        });
-        turnContext.preplannedTool = plan.name;
-        if (execution.ok) {
-            turnContext.lastToolOutput = String(execution.output || '');
-            turnContext.lastToolName = plan.name;
-            return {
-                role: 'user',
-                content: `[PRECOMPUTED TOOL RESULT: ${plan.name}]\n${turnContext.lastToolOutput.slice(0, MAX_TOOL_RESULT_CHARS)}\n\nUse this result directly. Do not call another tool.`,
-            };
-        }
-        return {
-            role: 'user',
-            content: `[PRECOMPUTED TOOL ERROR: ${plan.name}] ${execution.errorMessage}. Explain the limitation without retrying.`,
-        };
+        return runPreflightToolCall(this, chatId, ai, plan, personas, turnContext, MAX_TOOL_RESULT_CHARS);
     }
 
     _assertPostModelToolBudget(toolName, turnContext = {}) {
@@ -430,69 +379,19 @@ export class AIPipeline {
     }
 
     async _handleFinalResponse(chatId, ai, response, _history = [], _turnContext = {}) {
-        const signal = _turnContext.signal;
-        if (signal?.aborted) return;
-
-        if (!response) {
-            this.callbacks.onTyping?.(chatId, ai.id, false);
-            return;
-        }
-
-        const displayResponse = formatFinalDisplayResponse(
+        return deliverFinalResponse(
+            this,
+            chatId,
+            ai,
             response,
+            _history,
             _turnContext,
-            TRUNCATED_RESPONSE_MARKER
+            MAX_POST_RESPONSE_TYPING_MS
         );
-
-        if (displayResponse.includes('[SILENCE]')) {
-            this.callbacks.onTyping?.(chatId, ai.id, false);
-            return;
-        }
-
-        const scheduleMatch = displayResponse.match(/\[SCHEDULE:(\d+)\]/);
-        let cleanResponse = displayResponse;
-        if (scheduleMatch) {
-            const minutes = parseInt(scheduleMatch[1], 10);
-            cleanResponse = cleanResponse.replace(scheduleMatch[0], '').trim();
-            this.callbacks.onSchedule?.(chatId, ai, minutes);
-        }
-
-        const bubblePlan = splitReplyIntoBubbles(cleanResponse);
-        if (bubblePlan.mode === 'multi_tag' || bubblePlan.mode === 'multi_plain') {
-            for (let i = 0; i < bubblePlan.parts.length; i++) {
-                if (i > 0) {
-                    this.callbacks.onTyping?.(chatId, ai.id, true);
-                    await this._sleep(800 + this._random() * 1000, signal);
-                }
-                await this._simulateTypingAndSend(chatId, ai, bubblePlan.parts[i], signal);
-            }
-            if (bubblePlan.mode === 'multi_tag' && bubblePlan.remainder) {
-                this.callbacks.onTyping?.(chatId, ai.id, true);
-                await this._sleep(1000, signal);
-                await this._simulateTypingAndSend(chatId, ai, bubblePlan.remainder, signal);
-            }
-        } else if (_turnContext.streamed) {
-            if (!signal?.aborted) {
-                this.callbacks.onMessage?.(chatId, cleanResponse, ai.id);
-            }
-        } else {
-            await this._simulateTypingAndSend(chatId, ai, cleanResponse, signal);
-        }
-
-        if (!signal?.aborted) {
-            this.callbacks.onTyping?.(chatId, ai.id, false);
-        }
     }
 
     async _simulateTypingAndSend(chatId, ai, content, signal) {
-        const delay = Math.min(
-            calculateTypingDelay(content.length, ai.typingSpeed || 'normal'),
-            MAX_POST_RESPONSE_TYPING_MS
-        );
-        await this._sleep(delay, signal);
-        if (!signal?.aborted) {
-            this.callbacks.onMessage?.(chatId, content, ai.id);
-        }
+        return simulateTypingAndSend(this, chatId, ai, content, signal, MAX_POST_RESPONSE_TYPING_MS);
     }
 
     _sleep(ms, signal) {
