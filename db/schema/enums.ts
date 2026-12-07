@@ -5,22 +5,7 @@
  * owns its opaque ID, foreign keys, and uniqueness constraints.
  * Authorization is computed in repositories, not in the database.
  */
-import { sql } from 'drizzle-orm';
-import {
-  boolean,
-  check,
-  doublePrecision,
-  index,
-  integer,
-  jsonb,
-  pgEnum,
-  pgTable,
-  primaryKey,
-  text,
-  timestamp,
-  uniqueIndex,
-  uuid,
-} from 'drizzle-orm/pg-core';
+import { pgEnum } from 'drizzle-orm/pg-core';
 
 export const accountStatusEnum = pgEnum('account_status', [
   'active',

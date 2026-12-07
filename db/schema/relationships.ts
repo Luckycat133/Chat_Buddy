@@ -1,7 +1,5 @@
-import { sql } from 'drizzle-orm';
 import {
   boolean,
-  check,
   index,
   jsonb,
   primaryKey,
@@ -13,7 +11,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { actors, socialGraphs } from './actors.js';
-import { invitationStatusEnum, relationshipStateEnum } from './enums.js';
+import { relationshipStateEnum } from './enums.js';
 
 /* -------------------------------------------------------------------------- */
 /*                              social relationships                          */
