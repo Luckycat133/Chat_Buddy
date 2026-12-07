@@ -1,4 +1,3 @@
-import { sql } from 'drizzle-orm';
 import {
   index,
   integer,
@@ -11,7 +10,6 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { actors, socialGraphs } from './actors.js';
-import { conversations, messages } from './messaging.js';
 import { relationships } from './relationships.js';
 import {
   memoryConfidenceEnum,
