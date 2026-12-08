@@ -2,7 +2,6 @@ import {
   boolean,
   doublePrecision,
   index,
-  integer,
   jsonb,
   pgTable,
   text,
@@ -10,7 +9,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { accounts, devices } from './accounts.js';
+import { accounts } from './accounts.js';
 import { actors, socialGraphs } from './actors.js';
 import { conversations } from './messaging.js';
 import { relationships } from './relationships.js';
