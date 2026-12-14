@@ -155,9 +155,11 @@ export async function exportLivePortableBackup(
       );
       let threadCursor: string | undefined;
       let totalBytes = Buffer.byteLength(JSON.stringify(result));
-      const countBytes = (row: unknown) => {
-        totalBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-        if (totalBytes > MAX_PORTABLE_BACKUP_BYTES + 128) invalidPortableBackup();
+      // Empty arrays already include both brackets. Only subsequent items
+      // add a comma, even when their array spans multiple database pages.
+      const countBytes = (row: unknown, previousItems: number) => {
+        totalBytes += Buffer.byteLength(JSON.stringify(row)) + (previousItems ? 1 : 0);
+        if (totalBytes > MAX_PORTABLE_BACKUP_BYTES) invalidPortableBackup();
       };
 
       for (;;) {
@@ -176,7 +178,7 @@ export async function exportLivePortableBackup(
           .limit(256);
         for (const thread of threads) {
           const row = { ...thread, createdAt: thread.createdAt.toISOString(), messages: [] };
-          countBytes(row);
+          countBytes(row, list.length);
           list.push(row);
         }
         if (threads.length < 256) break;
@@ -241,15 +243,18 @@ export async function exportLivePortableBackup(
             const known = attachments.get(item.id);
             if (known && JSON.stringify(known) !== JSON.stringify(item)) invalidPortableBackup();
             if (!known) {
-              countBytes(item);
+              if (!attachments.size) totalBytes += Buffer.byteLength(',"attachments":[]');
+              countBytes(item, attachments.size);
               attachments.set(item.id, item);
             }
           }
           const portable = items.length
             ? { ...message, attachmentIds: items.map((item) => item.id) }
             : message;
-          countBytes(portable);
-          exportById.get(conversationId)?.messages.push(portable);
+          const target = exportById.get(conversationId);
+          if (!target) invalidPortableBackup();
+          countBytes(portable, target.messages.length);
+          target.messages.push(portable);
         }
         if (rows.length < 256) break;
         messageCursor = rows.at(-1)!;

@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { accountPortableBackups, accountPortableMergeQuotas, accounts, actors, conversations, conversationMembers, messages, worldEvents } from '../../db/schema.js';
-import { PortableBackupSchema, type PortableBackup } from '../../shared/contracts/portable-backup.js';
+import { MAX_PORTABLE_BACKUP_BYTES, PortableBackupSchema, type PortableBackup } from '../../shared/contracts/portable-backup.js';
 import { issueTokens } from '../auth/session.js';
 import { resetServerEnvForTests } from '../config.js';
 import { buildServer } from '../index.js';
@@ -196,6 +196,51 @@ it('follows active cross-graph group membership, omits pre-join history, and wal
   expect(live.body).not.toContain('never-export-prejoin');
   expect((await upload(access, live.body)).statusCode).toBe(200);
   expect((await download(access)).body).toBe(live.body);
+});
+
+it.each([false, true])('counts live backup bytes across pages at the 4 MiB limit (attachments: %s)', async (withAssets) => {
+  const owner = await seedSocialGraph(fixture.db);
+  const access = (await issueTokens(db, owner.accountId)).accessToken;
+  const ids = Array.from({ length: 257 }, () => randomUUID());
+  await db.insert(conversations).values(ids.map(id => ({
+    id, type: 'direct' as const, socialGraphId: owner.graphId, createdByActorId: owner.humanActorId,
+  })));
+  await db.insert(conversationMembers).values(ids.map(conversationId => ({
+    conversationId, actorId: owner.humanActorId, status: 'active' as const,
+  })));
+  // Include an empty chat, a two-message chat, Unicode and JSON escaping.
+  const seed = '中文🏮"\\\n';
+  const rows = [ids[1]!, ...ids.slice(1)].map((conversationId, i) => ({
+    id: randomUUID(), conversationId, sequence: i === 1 ? 2 : 1, senderActorId: owner.humanActorId,
+    clientIdempotencyKey: randomUUID(), kind: 'text' as const, content: seed,
+    structuredPayload: withAssets && i < 2 ? { attachments: fixtureData.attachments! } : null,
+  }));
+  await db.insert(messages).values(rows);
+  const sample = await download(access, '/live');
+  expect(sample.statusCode).toBe(200);
+
+  // All timestamps have fixed width. Adjust only ASCII bytes; don't reuse
+  // the exporter's accounting logic to compute the expected wire size.
+  const gap = MAX_PORTABLE_BACKUP_BYTES - Buffer.byteLength(sample.body);
+  const common = seed + 'x'.repeat(Math.floor(gap / rows.length));
+  await db.update(messages).set({ content: common }).where(inArray(messages.id, rows.map(row => row.id)));
+  const setRemainder = (extra: number) => db.update(messages)
+    .set({ content: common + 'x'.repeat(gap % rows.length + extra) })
+    .where(eq(messages.id, rows[0]!.id));
+
+  await setRemainder(0);
+  const exact = await download(access, '/live');
+  expect(exact.statusCode).toBe(200);
+  expect(Buffer.byteLength(exact.body)).toBe(MAX_PORTABLE_BACKUP_BYTES);
+  const archive = PortableBackupSchema.parse(exact.json());
+  expect(archive.cloudAccount!.conversations).toHaveLength(ids.length);
+  expect(archive.cloudAccount!.conversations.flatMap(thread => thread.messages)).toHaveLength(rows.length);
+  expect(archive.attachments).toEqual(withAssets ? fixtureData.attachments : undefined);
+  expect((await upload(access, exact.body)).statusCode).toBe(200);
+
+  await setRemainder(1);
+  expect((await download(access, '/live')).statusCode).toBe(422);
+  expect((await download(access)).body).toBe(exact.body);
 });
 
 it('merges only private self-authored rows and rolls back a failed multi-message transaction', async () => {
