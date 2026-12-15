@@ -65,6 +65,7 @@ export function useChatService() {
     }, [allPersonas]);
 
     const sendMessage = useCallback((chatId, content, quotedId) => chatEngine.sendMessage(chatId, content, 'user-me', quotedId), []);
+    const forwardMessage = useCallback((chatId, content) => chatEngine.forwardMessage(chatId, content), []);
     const deleteMessage = useCallback((chatId, msgId) => chatEngine.deleteMessage(chatId, msgId), []);
     const createChat = useCallback((name, pIds, avatar) => chatEngine.createChat(name, pIds, avatar), []);
     const addPersona = useCallback((persona) => chatEngine.addPersona(persona), []);
@@ -96,6 +97,7 @@ export function useChatService() {
         currentUser: { id: 'user-me', name: 'You', avatar: null },
 
         sendMessage,
+        forwardMessage,
         deleteMessage,
         createChat,
         addPersona,

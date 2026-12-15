@@ -549,6 +549,12 @@ export const LOCALES = {
         finish: 'Finish',
         // Forwarding
         message_forwarded: 'Forwarded',
+        forward_to: 'Forward to',
+        forwarding_message: 'Message to forward:',
+        forward_queued: 'Queued locally',
+        forward_busy: 'Busy. Try again later.',
+        forward_unknown: 'Unconfirmed',
+        forward_check: 'Check unconfirmed chats before sending again.',
         // T02 — API Configuration
         api_config: 'API Configuration',
         api_config_desc: 'Connect to any OpenAI-compatible provider',
@@ -1635,6 +1641,12 @@ export const LOCALES = {
         finish: '结束',
         // 转发
         message_forwarded: '已转发',
+        forward_to: '转发给',
+        forwarding_message: '转发内容：',
+        forward_queued: '已加入本地队列',
+        forward_busy: '对方忙碌，请稍后重试。',
+        forward_unknown: '状态未确认',
+        forward_check: '请先核对未确认的会话，避免重复转发。',
         // T02 — API 配置
         api_config: 'API 配置',
         api_config_desc: '连接任何 OpenAI 兼容的 API 提供商',

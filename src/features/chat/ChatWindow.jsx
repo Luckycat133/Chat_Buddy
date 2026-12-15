@@ -150,13 +150,6 @@ export default function ChatWindow({ chatId: propChatId }) {
         setShowPoll(false);
     }, [chat, updateChat, sendMessage]);
 
-    const confirmForward = useCallback((message, targetChatIds) => {
-        targetChatIds.forEach(targetId => sendMessage(targetId, message.content));
-        showToast(t('message_forwarded') || 'Forwarded');
-        setMessageToForward(null);
-        setShowForwardModal(false);
-    }, [sendMessage, showToast, t]);
-
     const handleBookmark = useCallback((messageId, shouldBookmark) => {
         if (!chat?.id) return;
         const result = shouldBookmark ? bookmarkMessage(chat.id, messageId) : unbookmarkMessage(messageId);
@@ -332,7 +325,7 @@ export default function ChatWindow({ chatId: propChatId }) {
                         onCopy={() => showToast(t('message_copied'))}
                         onQuote={setQuotedMessage}
                         onDelete={(id) => { deleteMessage(chat.id, id); showToast(t('message_deleted')); }}
-                        onForward={(msg) => { setMessageToForward(msg); setShowForwardModal(true); }}
+                        onForward={(msg) => { setToast(null); setMessageToForward(msg); setShowForwardModal(true); }}
                         onPin={(msgId, pin) => {
                             pinMessage(chat.id, msgId, pin);
                             showToast(pin ? t('message_pinned') : t('message_unpinned'));
@@ -346,8 +339,8 @@ export default function ChatWindow({ chatId: propChatId }) {
                 <Suspense fallback={<ModalLoadingFallback />}>
                     <ForwardModal
                         message={messageToForward}
-                        onClose={() => setShowForwardModal(false)}
-                        onForward={confirmForward}
+                        onClose={() => { setMessageToForward(null); setShowForwardModal(false); }}
+                        onQueued={() => showToast(t('forward_queued'))}
                     />
                 </Suspense>
             )}
