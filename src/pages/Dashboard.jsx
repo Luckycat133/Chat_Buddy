@@ -40,6 +40,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { BentoCard } from '../components/BentoGrid';
 
 import { useChat } from '../features/chat/context/ChatContext';
+import { getDirectPeerId } from '../core/chat/ChatNormalizer';
 import { useLanguage } from '../context/LanguageContext';
 import { cn } from '../utils/cn';
 
@@ -194,14 +195,20 @@ export default function Dashboard() {
         'recent-chats': (
             <BentoCard
                 size="lg"
-                title={t('recent_chats')}
+                title={<Link to="/chats">{t('recent_chats')}</Link>}
                 subtitle={t('conversations_count', { count: recentChats.length })}
                 icon={MessageSquare}
-                onClick={() => navigate('/')}
+                className="cursor-pointer"
+                onClickCapture={(event) => {
+                    // Keep rows and title as independent links, not children of a button.
+                    if (!event.target.closest('a')) navigate('/chats');
+                }}
             >
                 <div className="space-y-2 mt-2">
                     {recentChats.slice(0, 4).map((chat) => {
-                        const persona = getPersona(chat.participants?.find(p => p !== 'user-me'));
+                        const peerId = getDirectPeerId(chat);
+                        const persona = peerId ? getPersona(peerId) : null;
+                        const avatar = peerId ? persona?.avatar : chat.avatar;
                         const lastMsg = chat.messages?.[chat.messages.length - 1];
 
                         return (
@@ -211,8 +218,8 @@ export default function Dashboard() {
                                 className="flex items-center gap-3 p-2 rounded-[var(--radius-md)] hover:bg-[var(--color-bg-hover)] transition-colors group"
                             >
                                 <div className="w-8 h-8 rounded-full overflow-hidden flex-shrink-0">
-                                    {persona?.avatar ? (
-                                        <img src={persona.avatar} alt="" className="w-full h-full object-cover" />
+                                    {avatar ? (
+                                        <img src={avatar} alt="" className="w-full h-full object-cover" />
                                     ) : (
                                         <div className="w-full h-full bg-[var(--gradient-aurora)] flex items-center justify-center text-[var(--color-on-primary)] text-xs font-bold">
                                             {chat.name?.charAt(0)}
@@ -355,7 +362,7 @@ export default function Dashboard() {
             >
                 {personas[0] && (
                     <Link
-                        to={`/chat/${chats.find(c => c.participants?.includes(personas[0].id))?.id || ''}`}
+                        to={`/chat/${chats.find(c => getDirectPeerId(c) === personas[0].id)?.id || ''}`}
                         className="flex items-center gap-3 mt-2 p-2 rounded-[var(--radius-md)] bg-white/50 dark:bg-black/20 hover:bg-white/80 dark:hover:bg-black/30 transition-colors"
                     >
                         <div className="w-12 h-12 rounded-xl overflow-hidden shadow-md">
