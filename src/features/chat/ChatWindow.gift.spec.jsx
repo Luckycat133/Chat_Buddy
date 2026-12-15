@@ -142,6 +142,43 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
         expect(localStorage.getItem(foreignKey)).toBe('untouched');
     });
 
+    it.each([
+        ['queued', { success: true, messageId: 'local-1' }, 'gift_sent'],
+        ['busy', { success: false, error: 'ai_busy' }, 'gift_notice_busy'],
+        ['missing chat', undefined, 'gift_notice_unknown'],
+        ['unknown refusal', { success: false }, 'gift_notice_unknown'],
+        ['exception', new Error('Synthetic notification error'), 'gift_notice_unknown'],
+    ])('reports %s separately from the paid gift without retrying either operation', async (_, receipt, keyName) => {
+        localStorage.setItem(localeKey, JSON.stringify(lang));
+        localStorage.setItem(key, JSON.stringify(seed({
+            dailyTasks: { date: today, completed: ['task_gift'], progress: { task_gift: 1 } },
+        })));
+        const write = vi.spyOn(localStorage, 'setItem');
+        render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
+        fireEvent.click(await selectFlower(lang));
+        const saved = storageState();
+        expect(saved.points).toBe(70);
+        expect(saved.gifts).toHaveLength(1);
+        expect(saved.intimacy.person).toBe(22);
+        expect(fixture.sendMessage).not.toHaveBeenCalled();
+
+        // The chat may become busy during the delay, after the gift was charged.
+        fixture.sendMessage.mockImplementationOnce(() => {
+            if (receipt instanceof Error) throw receipt;
+            return receipt;
+        });
+        act(() => vi.advanceTimersByTime(800));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        const toast = document.querySelector('.toast');
+        expect(toast).toHaveTextContent(lang === 'zh' ? '礼物已记账' : 'Gift saved');
+        expect(toast).toHaveTextContent(LOCALES[lang][keyName]);
+        act(() => vi.advanceTimersByTime(10000));
+        expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
+        expect(fixture.sendMessage).toHaveBeenCalledWith(fixture.chat.id, '[GIFT:🌹:鲜花:Flower]');
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(storageState()).toEqual(saved);
+    });
+
     it('fails closed if a snapshot changes between rendering and submission', async () => {
         localStorage.setItem(localeKey, JSON.stringify(lang));
         const initial = seed();
@@ -157,6 +194,109 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
         expect(fixture.sendMessage).not.toHaveBeenCalled();
         expect(localStorage.getItem(key)).toBe(external);
         expect(write).not.toHaveBeenCalled();
+    });
+});
+
+describe('one gift confirmation per mounted form', () => {
+    const paidToday = () => seed({
+        dailyTasks: { date: today, completed: ['task_gift'], progress: { task_gift: 1 } },
+    });
+
+    async function openCake() {
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Fixture: open gift' })));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.click(dialog.getByRole('button', { name: /Cake/ }));
+        return dialog.getByRole('button', { name: 'Send 🎂 (20 pts)' });
+    }
+
+    function clickTwice(submit) {
+        act(() => {
+            submit.click();
+            submit.click();
+        });
+    }
+
+    it.each(['same React batch', 'nested native click'])('does not charge or notify twice from a %s', async kind => {
+        localStorage.setItem(localeKey, JSON.stringify('en'));
+        localStorage.setItem(key, JSON.stringify(paidToday()));
+        const writes = vi.spyOn(localStorage, 'setItem');
+        render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
+        const submit = await openCake();
+        if (kind === 'same React batch') {
+            clickTwice(submit);
+        } else {
+            const reenter = vi.fn(() => submit.click());
+            submit.addEventListener('click', reenter, { once: true });
+            fireEvent.click(submit);
+            expect(reenter).toHaveBeenCalledTimes(1);
+        }
+        const accepted = storageState();
+        expect(accepted.points).toBe(60);
+        expect(accepted.intimacy.person).toBe(27);
+        expect(accepted.gifts).toEqual([{ id: 'cake', recipientId: 'person', sentAt: initialClock.toISOString() }]);
+        expect(accepted.dailyTasks).toEqual(paidToday().dailyTasks);
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(fixture.sendMessage).not.toHaveBeenCalled();
+
+        fixture.sendMessage.mockReturnValueOnce({ success: false, error: 'ai_busy' });
+        act(() => vi.advanceTimersByTime(800));
+        expect(screen.getByText(LOCALES.en.gift_notice_busy)).toBeInTheDocument();
+        act(() => vi.advanceTimersByTime(60000));
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(fixture.sendMessage).toHaveBeenCalledExactlyOnceWith(fixture.chat.id, '[GIFT:🎂:蛋糕:Cake]');
+        expect(storageState()).toEqual(accepted);
+    });
+
+    it('unlocks a failed save only after reporting the failure and charges a deliberate retry once', async () => {
+        localStorage.setItem(localeKey, JSON.stringify('en'));
+        const raw = JSON.stringify(paidToday());
+        localStorage.setItem(key, raw);
+        const writes = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => {
+            throw new DOMException('Synthetic first write refused', 'QuotaExceededError');
+        });
+        render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
+        const submit = await openCake();
+        clickTwice(submit);
+        expect(localStorage.getItem(key)).toBe(raw);
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(submit).toBeDisabled();
+        act(() => vi.advanceTimersByTime(799));
+        expect(submit).toBeDisabled();
+        expect(fixture.sendMessage).not.toHaveBeenCalled();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        act(() => vi.advanceTimersByTime(1));
+        expect(screen.getByRole('alert')).toHaveTextContent(LOCALES.en.gift_save_failed);
+        expect(submit).toBeEnabled();
+
+        clickTwice(submit);
+        expect(writes).toHaveBeenCalledTimes(2);
+        const saved = storageState();
+        expect(saved.points).toBe(60);
+        expect(saved.intimacy.person).toBe(27);
+        expect(saved.gifts).toHaveLength(1);
+        expect(saved.dailyTasks).toEqual(paidToday().dailyTasks);
+        act(() => vi.advanceTimersByTime(60000));
+        expect(fixture.sendMessage).toHaveBeenCalledExactlyOnceWith(fixture.chat.id, '[GIFT:🎂:蛋糕:Cake]');
+        expect(writes).toHaveBeenCalledTimes(2);
+        expect(storageState()).toEqual(saved);
+    });
+
+    it('preserves a second explicitly confirmed gift after closing and reopening the form', async () => {
+        localStorage.setItem(localeKey, JSON.stringify('en'));
+        localStorage.setItem(key, JSON.stringify(paidToday()));
+        const writes = vi.spyOn(localStorage, 'setItem');
+        render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
+        fireEvent.click(await openCake());
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        fireEvent.click(await openCake());
+
+        expect(storageState().points).toBe(40);
+        expect(storageState().gifts).toHaveLength(2);
+        expect(writes).toHaveBeenCalledTimes(2);
+        act(() => vi.advanceTimersByTime(800));
+        expect(fixture.sendMessage).toHaveBeenCalledTimes(2);
+        expect(writes).toHaveBeenCalledTimes(2);
     });
 });
 

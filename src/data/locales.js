@@ -403,7 +403,9 @@ export const LOCALES = {
         red_packet: 'Red Packet',
         game: 'Game',
         // ChatWindow
-        gift_sent: 'Gift sent',
+        gift_sent: 'Gift saved. Chat notice queued locally.',
+        gift_notice_busy: 'Gift saved. Chat busy, no notice sent. Don’t resend the gift.',
+        gift_notice_unknown: 'Gift saved. Chat notice unconfirmed. Don’t resend the gift.',
         red_packet_sent: 'Red packet sent',
         result_win: 'You win!',
         result_lose: '{name} wins!',
@@ -420,7 +422,7 @@ export const LOCALES = {
         // GiftPanel
         send_gift_to: 'Send gift to {name}',
         points: 'Points',
-        gift_sent_success: 'Gift sent successfully!',
+        gift_sent_success: 'Gift saved locally.',
         insufficient_points: 'Insufficient points',
         gift_save_failed: 'Could not save your gift. Please try again.',
         gift_storage_unavailable: 'Gift data changed or is unavailable. Reload and try again.',
@@ -1499,7 +1501,9 @@ export const LOCALES = {
         red_packet: '\u7EA2\u5305',
         game: '\u6E38\u620F',
         // \u804A\u5929\u7A97\u53E3
-        gift_sent: '\u793C\u7269\u5DF2\u8D60\u9001',
+        gift_sent: '礼物已记账，聊天通知已在本机排队。',
+        gift_notice_busy: '礼物已记账。对方正忙，通知未发出，请勿重复送礼。',
+        gift_notice_unknown: '礼物已记账，聊天通知状态未确认，请勿重复送礼。',
         red_packet_sent: '\u7EA2\u5305\u5DF2\u53D1\u9001',
         result_win: '\u4F60\u8D62\u4E86!',
         result_lose: '{name} \u8D62\u4E86!',
@@ -1516,7 +1520,7 @@ export const LOCALES = {
         // \u793C\u7269\u9762\u677F
         send_gift_to: '\u9001\u793C\u7269\u7ED9 {name}',
         points: '\u79EF\u5206',
-        gift_sent_success: '\u793C\u7269\u53D1\u9001\u6210\u529F!',
+        gift_sent_success: '礼物已记账。',
         insufficient_points: '\u79EF\u5206\u4E0D\u8DB3',
         gift_save_failed: '礼物未能保存，请重试。',
         gift_storage_unavailable: '礼物记录已变化或无法读取，请刷新后重试。',

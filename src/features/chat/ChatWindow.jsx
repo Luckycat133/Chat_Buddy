@@ -81,7 +81,7 @@ export default function ChatWindow({ chatId: propChatId }) {
 
     // --- Handlers (defined before early return to maintain hook order) ---
 
-    const showToast = useCallback((msg) => {
+    const showToast = useCallback((msg, duration = 2000) => {
         if (toastTimerRef.current) {
             clearTimeout(toastTimerRef.current);
         }
@@ -89,7 +89,7 @@ export default function ChatWindow({ chatId: propChatId }) {
         toastTimerRef.current = setTimeout(() => {
             setToast(null);
             toastTimerRef.current = null;
-        }, 2000);
+        }, duration);
     }, []);
 
     const handleMessageContextMenu = useCallback((e, msg) => {
@@ -113,10 +113,16 @@ export default function ChatWindow({ chatId: propChatId }) {
     }, [chat, sendMessage, showToast, t, addDocument]);
 
     const handleGiftSent = useCallback((gift) => {
-        if (!chat?.id) return;
-        sendMessage(chat.id, `[GIFT:${gift.emoji}:${gift.name}:${gift.name_en}]`);
+        let notice = 'gift_notice_unknown';
+        try {
+            const result = chat?.id && sendMessage(chat.id, `[GIFT:${gift.emoji}:${gift.name}:${gift.name_en}]`);
+            if (result?.success === true) notice = 'gift_sent';
+            else if (result?.success === false && result.error === 'ai_busy') notice = 'gift_notice_busy';
+        } catch {
+            // The gift is already charged. A callback can throw even after the chat save was queued.
+        }
         setShowGiftPanel(false);
-        showToast(t('gift_sent'));
+        showToast(t(notice), 4500);
     }, [chat, sendMessage, showToast, t]);
 
     const handleRedPacketSent = useCallback(({ amount, message }) => {
