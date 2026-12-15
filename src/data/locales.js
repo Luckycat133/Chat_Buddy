@@ -518,6 +518,7 @@ export const LOCALES = {
         today_achievements: "Today's Achievements",
         already_checked_in: 'Already checked in',
         check_in_now: 'Check in now',
+        checkin_unavailable: 'Check-in unavailable',
         // ChatComposer
         poll: 'Poll',
         release_to_send_voice: 'Release to Send',
@@ -1610,6 +1611,7 @@ export const LOCALES = {
         today_achievements: '今日成就',
         already_checked_in: '今日已签到',
         check_in_now: '立即签到',
+        checkin_unavailable: '签到暂不可用',
         // 聊天编辑器
         poll: '投票',
         release_to_send_voice: '松开发送',

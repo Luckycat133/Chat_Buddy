@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { X, Gift, Calendar, Flame, Trophy } from 'lucide-react';
 import { useSocial } from '../context/SocialContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -6,27 +6,34 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { cn } from '../utils/cn';
 
 export default function CheckInPanel({ onClose }) {
-    const { checkIn, hasCheckedInToday, streakDays, points, getAchievements, updateTaskProgress } = useSocial();
+    const { checkIn, getCheckInStatus, streakDays, points, getAchievements, updateTaskProgress } = useSocial();
     const { t, language } = useLanguage();
     const [checkInResult, setCheckInResult] = useState(null);
     const [showAnimation, setShowAnimation] = useState(false);
 
+    const closeButton = useRef(null);
     const trapRef = useFocusTrap(true, onClose);
-    const hasChecked = hasCheckedInToday();
+    const status = getCheckInStatus();
+    const hasChecked = status === 'complete';
+    const canCheckIn = status === 'pending';
+    const unavailable = status === 'unavailable';
 
     // Compute recently unlocked achievements directly (avoids setState in useEffect)
     const recentAchievements = useMemo(() => {
+        if (unavailable) return [];
         const achievements = getAchievements().filter(a => a.unlocked);
         const today = new Date().toISOString().split('T')[0];
         return achievements.filter(a =>
             a.unlockedAt && a.unlockedAt.startsWith(today)
         );
-    }, [getAchievements]);
+    }, [getAchievements, unavailable]);
 
     const handleCheckIn = () => {
         const result = checkIn();
         setCheckInResult(result);
         if (result.success) {
+            // The submit button becomes disabled; keep keyboard focus in the dialog.
+            closeButton.current?.focus({ preventScroll: true });
             setShowAnimation(true);
             setTimeout(() => setShowAnimation(false), 2000);
             updateTaskProgress('task_checkin', 1);
@@ -57,7 +64,7 @@ export default function CheckInPanel({ onClose }) {
         return days;
     };
 
-    const weekDays = getWeekDays();
+    const weekDays = unavailable ? [] : getWeekDays();
 
     return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="presentation" onClick={onClose}>
@@ -82,7 +89,7 @@ export default function CheckInPanel({ onClose }) {
                             <h3 id="checkin-panel-title" className="font-bold text-lg">
                                 {t('daily_checkin')}
                             </h3>
-                            <button onClick={onClose} className="text-white/80 hover:text-white" aria-label="Close">
+                            <button ref={closeButton} onClick={onClose} className="text-white/80 hover:text-white" aria-label="Close">
                                 <X size={24} />
                             </button>
                         </div>
@@ -90,7 +97,7 @@ export default function CheckInPanel({ onClose }) {
                         {/* Streak */}
                         <div className="flex items-center gap-2 mt-4">
                             <Flame className="text-yellow-300" size={24} />
-                            <span className="text-xl font-bold">{streakDays}</span>
+                            <span className="text-xl font-bold">{unavailable ? '—' : streakDays}</span>
                             <span>{t('streak_checkin_label')}</span>
                         </div>
 
@@ -98,7 +105,7 @@ export default function CheckInPanel({ onClose }) {
                         <div className="flex items-center gap-2 mt-2">
                             <Trophy className="text-yellow-300" size={20} />
                             <span>{t('total_points')}:</span>
-                            <span className="font-bold">{points}</span>
+                            <span className="font-bold">{Number.isFinite(points) ? points : '—'}</span>
                         </div>
                     </div>
                 </div>
@@ -162,16 +169,16 @@ export default function CheckInPanel({ onClose }) {
                 <div className="p-4">
                     <button
                         onClick={handleCheckIn}
-                        disabled={hasChecked}
+                        disabled={!canCheckIn}
                         className={cn(
                             "w-full py-3 rounded-lg font-medium transition-all flex items-center justify-center gap-2",
-                            hasChecked
+                            !canCheckIn
                                 ? "bg-[var(--color-bg-active)] text-[var(--color-text-light)] cursor-not-allowed"
                                 : "bg-[var(--color-primary)] text-[var(--color-on-primary)] hover:bg-[var(--color-primary-hover)]"
                         )}
                     >
                         <Calendar size={20} />
-                        {hasChecked ? t('already_checked_in') : t('check_in_now')}
+                        {t(unavailable ? 'checkin_unavailable' : hasChecked ? 'already_checked_in' : 'check_in_now')}
                     </button>
                 </div>
             </div>

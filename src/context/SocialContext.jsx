@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useCallback, useRef, useMemo } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import { getCheckInStatus as resolveCheckInStatus } from '../utils/checkInStatus';
 
 const SocialContext = createContext();
+const SOCIAL_KEY = 'chat-buddy-social';
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const useSocial = () => {
@@ -60,7 +62,7 @@ const GIFTS = [
 const CHAT_INTIMACY_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 export const SocialProvider = ({ children }) => {
-    const [socialData, setSocialData] = useLocalStorage('chat-buddy-social', DEFAULT_SOCIAL_DATA);
+    const [socialData, setSocialData] = useLocalStorage(SOCIAL_KEY, DEFAULT_SOCIAL_DATA);
 
     // T06: Cooldown map for chat-based intimacy gain
     const chatIntimacyCooldowns = useRef(new Map());
@@ -134,12 +136,26 @@ export const SocialProvider = ({ children }) => {
 
     // ========== Daily Check-in ==========
 
+    // The load hook may have fallen back to defaults on corrupt or unreadable
+    // bytes. A plain in-memory check is not enough to permit overwriting them.
+    const getCheckInStatus = useCallback((today) => {
+        const status = resolveCheckInStatus(socialData, today);
+        if (status === 'unavailable') return status;
+        try {
+            const raw = window.localStorage.getItem(SOCIAL_KEY);
+            if (raw === null) return socialData === DEFAULT_SOCIAL_DATA ? status : 'unavailable';
+            return JSON.stringify(JSON.parse(raw)) === JSON.stringify(socialData) ? status : 'unavailable';
+        } catch {
+            return 'unavailable';
+        }
+    }, [socialData]);
+
     const checkIn = useCallback(() => {
         const today = new Date().toISOString().split('T')[0];
 
-        // Already checked in today
-        if (socialData.lastCheckIn === today) {
-            return { success: false, reason: 'already_checked_in' };
+        const status = getCheckInStatus(today);
+        if (status !== 'pending') {
+            return { success: false, reason: status === 'complete' ? 'already_checked_in' : 'checkin_unavailable' };
         }
 
         // Calculate streak
@@ -173,7 +189,7 @@ export const SocialProvider = ({ children }) => {
         if (hour < 6) unlockAchievement('early_bird');
 
         return { success: true, points: totalPoints, streak: newStreak };
-    }, [socialData, setSocialData, unlockAchievement]);
+    }, [socialData, setSocialData, unlockAchievement, getCheckInStatus]);
 
     const hasCheckedInToday = useCallback(() => {
         const today = new Date().toISOString().split('T')[0];
@@ -300,6 +316,7 @@ export const SocialProvider = ({ children }) => {
         getAchievements,
 
         // Check-in
+        getCheckInStatus,
         checkIn,
         hasCheckedInToday,
 
@@ -325,6 +342,7 @@ export const SocialProvider = ({ children }) => {
         unlockAchievement,
         hasAchievement,
         getAchievements,
+        getCheckInStatus,
         checkIn,
         hasCheckedInToday,
         sendGift,
