@@ -422,6 +422,8 @@ export const LOCALES = {
         points: 'Points',
         gift_sent_success: 'Gift sent successfully!',
         insufficient_points: 'Insufficient points',
+        gift_save_failed: 'Could not save your gift. Please try again.',
+        gift_storage_unavailable: 'Gift data changed or is unavailable. Reload and try again.',
         // RedPacketPanel
         send_red_packet: 'Send Red Packet',
         send_to: 'To {name}',
@@ -519,6 +521,7 @@ export const LOCALES = {
         already_checked_in: 'Already checked in',
         check_in_now: 'Check in now',
         checkin_unavailable: 'Check-in unavailable',
+        checkin_save_failed: 'Could not save your check-in. Please try again.',
         // ChatComposer
         poll: 'Poll',
         release_to_send_voice: 'Release to Send',
@@ -1515,6 +1518,8 @@ export const LOCALES = {
         points: '\u79EF\u5206',
         gift_sent_success: '\u793C\u7269\u53D1\u9001\u6210\u529F!',
         insufficient_points: '\u79EF\u5206\u4E0D\u8DB3',
+        gift_save_failed: '礼物未能保存，请重试。',
+        gift_storage_unavailable: '礼物记录已变化或无法读取，请刷新后重试。',
         // \u7EA2\u5305\u9762\u677F
         send_red_packet: '\u53D1\u7EA2\u5305',
         send_to: '\u53D1\u7ED9 {name}',
@@ -1612,6 +1617,7 @@ export const LOCALES = {
         already_checked_in: '今日已签到',
         check_in_now: '立即签到',
         checkin_unavailable: '签到暂不可用',
+        checkin_save_failed: '签到未能保存，请重试。',
         // 聊天编辑器
         poll: '投票',
         release_to_send_voice: '松开发送',

@@ -129,14 +129,14 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
 
                 {/* Result Message */}
                 {result && (
-                    <div className={cn(
+                    <div role={result.success ? 'status' : 'alert'} className={cn(
                         "px-4 py-2 text-center text-sm font-medium",
                         result.success ? "text-green-600 bg-green-50" : "text-red-600 bg-red-50"
                     )}>
-                        {result.success
-                            ? `🎉 ${t('gift_sent_success')}`
-                            : `❌ ${t('insufficient_points')}`
-                        }
+                        {result.success ? `🎉 ${t('gift_sent_success')}` : t(
+                            result.reason === 'gift_save_failed' || result.reason === 'gift_storage_unavailable'
+                                ? result.reason : 'insufficient_points'
+                        )}
                     </div>
                 )}
 

@@ -1,5 +1,4 @@
-import React, { createContext, useContext, useCallback, useRef, useMemo } from 'react';
-import { useLocalStorage } from '../hooks/useLocalStorage';
+import React, { createContext, useContext, useCallback, useRef, useMemo, useState } from 'react';
 import { getCheckInStatus as resolveCheckInStatus } from '../utils/checkInStatus';
 
 const SocialContext = createContext();
@@ -25,12 +24,14 @@ const DEFAULT_SOCIAL_DATA = {
 };
 
 // Daily task definitions
+const CHECK_IN_TASK = { id: 'task_checkin', icon: '📅', points: 0, target: 1, unit: 'checkin' };
+const GIFT_TASK = { id: 'task_gift', icon: '🎁', points: 10, target: 1, unit: 'gift' };
 const DAILY_TASKS = [
-    { id: 'task_checkin', icon: '📅', points: 0, target: 1, unit: 'checkin' },
+    CHECK_IN_TASK,
     { id: 'task_messages', icon: '💬', points: 20, target: 5, unit: 'messages' },
     { id: 'task_game', icon: '🎮', points: 30, target: 1, unit: 'game' },
     { id: 'task_sticker', icon: '😄', points: 15, target: 1, unit: 'sticker' },
-    { id: 'task_gift', icon: '🎁', points: 10, target: 1, unit: 'gift' },
+    GIFT_TASK,
     { id: 'task_chat3', icon: '👥', points: 50, target: 3, unit: 'characters' },
 ];
 
@@ -59,10 +60,107 @@ const GIFTS = [
     { id: 'crown', name: '皇冠', name_en: 'Crown', emoji: '👑', intimacyBoost: 100, cost: 200 },
 ];
 
+function readSocialSnapshot() {
+    try {
+        const raw = window.localStorage.getItem(SOCIAL_KEY);
+        const data = raw === null ? DEFAULT_SOCIAL_DATA : JSON.parse(raw);
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+            return { raw, data };
+        }
+    } catch {
+        // An unreadable snapshot is not equivalent to an empty account.
+    }
+    return { raw: undefined, data: DEFAULT_SOCIAL_DATA };
+}
+
+function isCurrentSnapshot(snapshot) {
+    if (snapshot.raw === undefined) return false;
+    try {
+        return window.localStorage.getItem(SOCIAL_KEY) === snapshot.raw;
+    } catch {
+        return false;
+    }
+}
+
+function dailyTasksFor(tasks, today) {
+    return tasks?.date === today ? tasks : {
+        date: today, completed: [], progress: {},
+    };
+}
+
+function withTaskProgress(data, task, increment, today) {
+    const dt = dailyTasksFor(data.dailyTasks, today);
+    if (dt.completed.includes(task.id)) return data;
+    const progress = Math.min((dt.progress[task.id] || 0) + increment, task.target);
+    const completed = progress >= task.target;
+    return {
+        ...data,
+        dailyTasks: {
+            ...dt,
+            progress: { ...dt.progress, [task.id]: progress },
+            completed: completed ? [...dt.completed, task.id] : dt.completed,
+        },
+        points: completed && task.points > 0 ? data.points + task.points : data.points,
+    };
+}
+
+function withIntimacy(data, personaId, amount) {
+    return {
+        ...data,
+        intimacy: {
+            ...data.intimacy,
+            [personaId]: Math.min(100, (data.intimacy[personaId] || 0) + amount),
+        },
+    };
+}
+
+function withAchievement(data, achievement, personaId, unlockedAt) {
+    if (data.achievements.some(a => a.id === achievement.id)) return data;
+    return {
+        ...data,
+        achievements: [...data.achievements, { id: achievement.id, personaId, unlockedAt }],
+        points: data.points + achievement.points,
+    };
+}
+
 const CHAT_INTIMACY_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 export const SocialProvider = ({ children }) => {
-    const [socialData, setSocialData] = useLocalStorage(SOCIAL_KEY, DEFAULT_SOCIAL_DATA);
+    const [snapshot, setSnapshot] = useState(readSocialSnapshot);
+    const { data: socialData } = snapshot;
+    const committed = useRef(snapshot);
+
+    // All writers of this key share the latest committed snapshot, even before
+    // React rerenders. Never write from a React updater (it may execute twice).
+    const commitSocial = useCallback((update) => {
+        const previous = committed.current;
+        const unavailable = { ok: false, reason: 'snapshot_unavailable' };
+        if (previous.raw === undefined) return unavailable;
+        let next;
+        let result;
+        try {
+            const change = update(previous.data);
+            result = change.result;
+            if (change.data === previous.data) {
+                return isCurrentSnapshot(previous) ? { ok: true, result } : unavailable;
+            }
+            next = { raw: JSON.stringify(change.data), data: change.data };
+            // Reject known drift before replacing the full value. This is not
+            // a compare-and-swap with another tab.
+            if (!isCurrentSnapshot(previous)) return unavailable;
+            window.localStorage.setItem(SOCIAL_KEY, next.raw);
+        } catch {
+            return { ok: false, reason: 'save_failed' };
+        }
+
+        committed.current = next;
+        setSnapshot(next);
+        return { ok: true, result };
+    }, []);
+
+    const setSocialData = useCallback(update => (
+        commitSocial(data => ({ data: update(data) }))
+    ), [commitSocial]);
 
     // T06: Cooldown map for chat-based intimacy gain
     const chatIntimacyCooldowns = useRef(new Map());
@@ -73,23 +171,18 @@ export const SocialProvider = ({ children }) => {
         return socialData.intimacy[personaId] || 0;
     }, [socialData.intimacy]);
 
-    const addIntimacy = useCallback((personaId, amount = 1) => {
-        setSocialData(prev => ({
-            ...prev,
-            intimacy: {
-                ...prev.intimacy,
-                [personaId]: Math.min(100, (prev.intimacy[personaId] || 0) + amount)
-            }
-        }));
-    }, [setSocialData]);
+    const addIntimacy = useCallback((personaId, amount = 1) => (
+        setSocialData(prev => withIntimacy(prev, personaId, amount)).ok
+    ), [setSocialData]);
 
     // T06: Chat-based intimacy gain with cooldown
     const addChatIntimacy = useCallback((personaId) => {
         const now = Date.now();
         const lastGain = chatIntimacyCooldowns.current.get(personaId) || 0;
         if (now - lastGain < CHAT_INTIMACY_COOLDOWN_MS) return;
-        chatIntimacyCooldowns.current.set(personaId, now);
-        addIntimacy(personaId, 1);
+        if (addIntimacy(personaId, 1)) {
+            chatIntimacyCooldowns.current.set(personaId, now);
+        }
     }, [addIntimacy]);
 
     const getIntimacyLevel = useCallback((personaId) => {
@@ -104,23 +197,16 @@ export const SocialProvider = ({ children }) => {
     // ========== Achievement System ==========
 
     const unlockAchievement = useCallback((achievementId, personaId = null) => {
-        if (socialData.achievements.some(a => a.id === achievementId)) return false;
-
         const achievement = ACHIEVEMENTS.find(a => a.id === achievementId);
         if (!achievement) return false;
 
-        setSocialData(prev => ({
-            ...prev,
-            achievements: [...prev.achievements, {
-                id: achievementId,
-                personaId,
-                unlockedAt: new Date().toISOString()
-            }],
-            points: prev.points + achievement.points
-        }));
-
-        return achievement;
-    }, [socialData.achievements, setSocialData]);
+        const unlockedAt = new Date().toISOString();
+        const commit = commitSocial(data => {
+            const next = withAchievement(data, achievement, personaId, unlockedAt);
+            return { data: next, result: next === data ? false : achievement };
+        });
+        return commit.ok && commit.result;
+    }, [commitSocial]);
 
     const hasAchievement = useCallback((achievementId) => {
         return socialData.achievements.some(a => a.id === achievementId);
@@ -136,60 +222,58 @@ export const SocialProvider = ({ children }) => {
 
     // ========== Daily Check-in ==========
 
-    // The load hook may have fallen back to defaults on corrupt or unreadable
-    // bytes. A plain in-memory check is not enough to permit overwriting them.
-    const getCheckInStatus = useCallback((today) => {
-        const status = resolveCheckInStatus(socialData, today);
-        if (status === 'unavailable') return status;
-        try {
-            const raw = window.localStorage.getItem(SOCIAL_KEY);
-            if (raw === null) return socialData === DEFAULT_SOCIAL_DATA ? status : 'unavailable';
-            return JSON.stringify(JSON.parse(raw)) === JSON.stringify(socialData) ? status : 'unavailable';
-        } catch {
-            return 'unavailable';
-        }
-    }, [socialData]);
+    const getCheckInStatus = useCallback((today) => (
+        isCurrentSnapshot(snapshot) ? resolveCheckInStatus(snapshot.data, today) : 'unavailable'
+    ), [snapshot]);
 
     const checkIn = useCallback(() => {
-        const today = new Date().toISOString().split('T')[0];
+        const now = new Date();
+        const today = now.toISOString().split('T')[0];
+        const commit = commitSocial(data => {
+            const status = resolveCheckInStatus(data, today);
+            if (status !== 'pending') {
+                return {
+                    data,
+                    result: {
+                        success: false,
+                        reason: status === 'complete' ? 'already_checked_in' : 'checkin_unavailable',
+                    },
+                };
+            }
 
-        const status = getCheckInStatus(today);
-        if (status !== 'pending') {
-            return { success: false, reason: status === 'complete' ? 'already_checked_in' : 'checkin_unavailable' };
-        }
+            const yesterday = new Date(now);
+            yesterday.setDate(yesterday.getDate() - 1);
+            const yesterdayStr = yesterday.toISOString().split('T')[0];
+            const streak = data.lastCheckIn === yesterdayStr ? data.streakDays + 1 : 1;
+            const points = 10 + Math.min(streak * 2, 20);
+            let next = {
+                ...data,
+                checkIns: [...data.checkIns, { date: today, points }],
+                points: data.points + points,
+                streakDays: streak,
+                lastCheckIn: today,
+            };
 
-        // Calculate streak
-        const yesterday = new Date();
-        yesterday.setDate(yesterday.getDate() - 1);
-        const yesterdayStr = yesterday.toISOString().split('T')[0];
+            const rewards = [];
+            if (streak >= 7) rewards.push('streak_7');
+            if (streak >= 30) rewards.push('streak_30');
+            if (now.getHours() < 6) rewards.push('early_bird');
+            for (const id of rewards) {
+                const reward = ACHIEVEMENTS.find(achievement => achievement.id === id);
+                next = withAchievement(next, reward, null, now.toISOString());
+            }
 
-        let newStreak = socialData.lastCheckIn === yesterdayStr
-            ? socialData.streakDays + 1
-            : 1;
-
-        // Base points + streak bonus
-        const basePoints = 10;
-        const streakBonus = Math.min(newStreak * 2, 20);
-        const totalPoints = basePoints + streakBonus;
-
-        setSocialData(prev => ({
-            ...prev,
-            checkIns: [...prev.checkIns, { date: today, points: totalPoints }],
-            points: prev.points + totalPoints,
-            streakDays: newStreak,
-            lastCheckIn: today
-        }));
-
-        // Check streak achievements
-        if (newStreak >= 7) unlockAchievement('streak_7');
-        if (newStreak >= 30) unlockAchievement('streak_30');
-
-        // Check early bird achievement
-        const hour = new Date().getHours();
-        if (hour < 6) unlockAchievement('early_bird');
-
-        return { success: true, points: totalPoints, streak: newStreak };
-    }, [socialData, setSocialData, unlockAchievement, getCheckInStatus]);
+            return {
+                data: withTaskProgress(next, CHECK_IN_TASK, 1, today),
+                result: { success: true, points, streak },
+            };
+        });
+        if (commit.ok) return commit.result;
+        return {
+            success: false,
+            reason: commit.reason === 'snapshot_unavailable' ? 'checkin_unavailable' : 'checkin_save_failed',
+        };
+    }, [commitSocial]);
 
     const hasCheckedInToday = useCallback(() => {
         const today = new Date().toISOString().split('T')[0];
@@ -201,27 +285,42 @@ export const SocialProvider = ({ children }) => {
     const sendGift = useCallback((recipientId, giftId) => {
         const gift = GIFTS.find(g => g.id === giftId);
         if (!gift) return { success: false, reason: 'invalid_gift' };
-        if (socialData.points < gift.cost) return { success: false, reason: 'insufficient_points' };
+        const sentAt = new Date().toISOString();
+        const today = sentAt.slice(0, 10);
 
-        setSocialData(prev => ({
-            ...prev,
-            points: prev.points - gift.cost,
-            gifts: [...prev.gifts, {
-                id: giftId,
-                recipientId,
-                sentAt: new Date().toISOString()
-            }]
-        }));
+        const commit = commitSocial(data => {
+            const dt = dailyTasksFor(data.dailyTasks, today);
+            if (!Number.isFinite(data.points) || !Array.isArray(data.gifts)
+                || !Array.isArray(data.achievements) || !data.intimacy
+                || typeof data.intimacy !== 'object' || Array.isArray(data.intimacy)
+                || !Array.isArray(dt.completed) || !dt.progress
+                || typeof dt.progress !== 'object' || Array.isArray(dt.progress)) {
+                return { data, result: { success: false, reason: 'gift_storage_unavailable' } };
+            }
+            if (data.points < gift.cost) {
+                return { data, result: { success: false, reason: 'insufficient_points' } };
+            }
 
-        // Increase intimacy
-        addIntimacy(recipientId, gift.intimacyBoost);
-
-        // Check gift achievement
-        const totalGifts = socialData.gifts.length + 1;
-        if (totalGifts >= 10) unlockAchievement('gift_giver');
-
-        return { success: true, gift, newIntimacy: getIntimacy(recipientId) + gift.intimacyBoost };
-    }, [socialData, setSocialData, addIntimacy, getIntimacy, unlockAchievement]);
+            let next = withIntimacy({
+                ...data,
+                points: data.points - gift.cost,
+                gifts: [...data.gifts, { id: giftId, recipientId, sentAt }],
+            }, recipientId, gift.intimacyBoost);
+            if (next.gifts.length >= 10) {
+                const reward = ACHIEVEMENTS.find(achievement => achievement.id === 'gift_giver');
+                next = withAchievement(next, reward, null, sentAt);
+            }
+            return {
+                data: withTaskProgress(next, GIFT_TASK, 1, today),
+                result: { success: true, gift, newIntimacy: next.intimacy[recipientId] },
+            };
+        });
+        if (commit.ok) return commit.result;
+        return {
+            success: false,
+            reason: commit.reason === 'snapshot_unavailable' ? 'gift_storage_unavailable' : 'gift_save_failed',
+        };
+    }, [commitSocial]);
 
     const getGiftHistory = useCallback((recipientId = null) => {
         if (recipientId) {
@@ -241,18 +340,9 @@ export const SocialProvider = ({ children }) => {
 
     // ========== Daily Task System ==========
 
-    const _getOrResetDailyTasks = useCallback((prev) => {
-        const today = new Date().toISOString().split('T')[0];
-        if (prev.dailyTasks?.date === today) return prev.dailyTasks;
-        return { date: today, completed: [], progress: {} };
-    }, []);
-
     const getDailyTasks = useCallback(() => {
         const today = new Date().toISOString().split('T')[0];
-        const dt = (socialData.dailyTasks?.date === today)
-            ? socialData.dailyTasks
-            : { date: today, completed: [], progress: {} };
-
+        const dt = dailyTasksFor(socialData.dailyTasks, today);
         return DAILY_TASKS.map(task => ({
             ...task,
             progress: dt.progress[task.id] || 0,
@@ -265,30 +355,9 @@ export const SocialProvider = ({ children }) => {
     const updateTaskProgress = useCallback((taskId, increment = 1) => {
         const task = DAILY_TASKS.find(t => t.id === taskId);
         if (!task) return;
-
-        setSocialData(prev => {
-            const dt = _getOrResetDailyTasks(prev);
-
-            // Already completed
-            if (dt.completed.includes(taskId)) return prev;
-
-            const current = dt.progress[taskId] || 0;
-            const next = Math.min(current + increment, task.target);
-            const justCompleted = next >= task.target;
-
-            const newDt = {
-                ...dt,
-                progress: { ...dt.progress, [taskId]: next },
-                completed: justCompleted ? [...dt.completed, taskId] : dt.completed,
-            };
-
-            return {
-                ...prev,
-                dailyTasks: newDt,
-                points: justCompleted && task.points > 0 ? prev.points + task.points : prev.points,
-            };
-        });
-    }, [setSocialData, _getOrResetDailyTasks]);
+        const today = new Date().toISOString().split('T')[0];
+        setSocialData(prev => withTaskProgress(prev, task, increment, today));
+    }, [setSocialData]);
 
     const getDailyTaskProgress = useCallback(() => {
         const tasks = getDailyTasks();

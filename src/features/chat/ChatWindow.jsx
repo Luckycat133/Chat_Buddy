@@ -115,10 +115,9 @@ export default function ChatWindow({ chatId: propChatId }) {
     const handleGiftSent = useCallback((gift) => {
         if (!chat?.id) return;
         sendMessage(chat.id, `[GIFT:${gift.emoji}:${gift.name}:${gift.name_en}]`);
-        updateTaskProgress('task_gift', 1);
         setShowGiftPanel(false);
         showToast(t('gift_sent'));
-    }, [chat, sendMessage, showToast, t, updateTaskProgress]);
+    }, [chat, sendMessage, showToast, t]);
 
     const handleRedPacketSent = useCallback(({ amount, message }) => {
         if (!chat?.id) return;

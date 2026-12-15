@@ -6,7 +6,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { cn } from '../utils/cn';
 
 export default function CheckInPanel({ onClose }) {
-    const { checkIn, getCheckInStatus, streakDays, points, getAchievements, updateTaskProgress } = useSocial();
+    const { checkIn, getCheckInStatus, streakDays, points, getAchievements } = useSocial();
     const { t, language } = useLanguage();
     const [checkInResult, setCheckInResult] = useState(null);
     const [showAnimation, setShowAnimation] = useState(false);
@@ -36,7 +36,6 @@ export default function CheckInPanel({ onClose }) {
             closeButton.current?.focus({ preventScroll: true });
             setShowAnimation(true);
             setTimeout(() => setShowAnimation(false), 2000);
-            updateTaskProgress('task_checkin', 1);
         }
     };
 
@@ -149,6 +148,12 @@ export default function CheckInPanel({ onClose }) {
                             )}
                         </p>
                     </div>
+                )}
+
+                {checkInResult?.reason === 'checkin_save_failed' && (
+                    <p role="alert" className="px-4 py-3 text-sm text-[var(--color-text-main)]">
+                        {t('checkin_save_failed')}
+                    </p>
                 )}
 
                 {/* Recent Achievements */}
