@@ -119,7 +119,7 @@ export class ChatEngine {
         this._mutationRevision = 0;
         this.personas = personas;
         this.chats = this._loadChatsWithMigration();
-        void this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
+        const hydration = this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
         const { chats: dedupedChats, changed } = dedupeDirectSocialChats(
             this.chats,
             this.personas,
@@ -134,6 +134,7 @@ export class ChatEngine {
         this._startPresenceUpdates(personas);
         this._startGreetingChecker();
         this._notify();
+        return hydration.then(() => hydrationGeneration === this._hydrationGeneration);
     }
 
     async _hydrateFromIndexedDB(
@@ -370,11 +371,15 @@ export class ChatEngine {
     bookmarkMessage(chatId, messageId) {
         const resolved = resolveBookmarkRecord(this.chats, this.personas, chatId, messageId);
         if (!resolved.ok) return { success: false, error: resolved.error };
-        return { success: addBookmark(resolved.payload), isBookmarked: true };
+        const success = addBookmark(resolved.payload);
+        if (success === null) return { success: false, error: 'bookmark_storage_error' };
+        return { success, isBookmarked: true };
     }
 
     unbookmarkMessage(messageId) {
-        return { success: removeBookmark(messageId), isBookmarked: false };
+        const success = removeBookmark(messageId);
+        if (success === null) return { success: false, error: 'bookmark_storage_error' };
+        return { success, isBookmarked: false };
     }
 
     getBookmarkedMessages() {

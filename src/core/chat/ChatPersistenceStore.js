@@ -68,7 +68,7 @@ export async function hydrateChatsFromIndexedDB({
     await chatStorage.migrateFromLocalStorage(storageKeyCandidates);
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
 
-    const hydrated = await chatStorage.loadChats();
+    const hydrated = await chatStorage.loadChats({ strict: true });
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
     if (!Array.isArray(hydrated)) return { status: 'empty', chats: null };
 

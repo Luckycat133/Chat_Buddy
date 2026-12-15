@@ -44,7 +44,7 @@ export default function ChatWindow({ chatId: propChatId }) {
     const location = useLocation();
     const navigate = useNavigate();
     const id = propChatId || paramChatId;
-    const { chats, personas, currentUser, sendMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead } = useChat();
+    const { chats, personas, currentUser, sendMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
     const { t, language } = useLanguage();
     const { addDocument } = useDocuments();
     const { updateTaskProgress } = useSocial();
@@ -100,8 +100,12 @@ export default function ChatWindow({ chatId: propChatId }) {
         setCanRecallMessage(elapsed < 2 * 60 * 1000);
     }, []);
 
-    const handleFileSelect = useCallback((fileData) => {
-        addDocument(fileData);
+    const handleFileSelect = useCallback(async (fileData) => {
+        try {
+            await addDocument(fileData);
+        } catch (cause) {
+            throw new Error('kb_save_failed', { cause });
+        }
         if (chat?.id) {
             sendMessage(chat.id, `[FILE] ${fileData.name} (${formatFileSize(fileData.size)})`);
             showToast(t('file_uploaded'));
@@ -155,18 +159,13 @@ export default function ChatWindow({ chatId: propChatId }) {
 
     const handleBookmark = useCallback((messageId, shouldBookmark) => {
         if (!chat?.id) return;
-        if (shouldBookmark) {
-            const result = bookmarkMessage(chat.id, messageId);
-            if (result.success) {
-                showToast(t('message_bookmarked') || 'Message bookmarked');
-            } else {
-                showToast(t('already_bookmarked') || 'Already bookmarked');
-            }
-        } else {
-            const result = unbookmarkMessage(messageId);
-            if (result.success) {
-                showToast(t('bookmark_removed') || 'Bookmark removed');
-            }
+        const result = shouldBookmark ? bookmarkMessage(chat.id, messageId) : unbookmarkMessage(messageId);
+        if (result.error) {
+            showToast(t('bookmark_update_failed'));
+        } else if (shouldBookmark) {
+            showToast(result.success ? t('message_bookmarked') : t('already_bookmarked'));
+        } else if (result.success) {
+            showToast(t('bookmark_removed'));
         }
     }, [chat, bookmarkMessage, unbookmarkMessage, showToast, t]);
 
@@ -221,12 +220,12 @@ export default function ChatWindow({ chatId: propChatId }) {
         }
     }, []);
 
-    // T07: Mark messages as read when chat is opened
+    // Opening a stale local preview must not write it over the primary history.
     useEffect(() => {
-        if (chat?.id) {
+        if (chatsHydrated && chat?.id) {
             markMessagesAsRead(chat.id, 'user-me');
         }
-    }, [chat?.id, chat?.messages?.length, markMessagesAsRead]);
+    }, [chatsHydrated, chat?.id, chat?.messages?.length, markMessagesAsRead]);
 
     // Keep bookmarked IDs in sync with bookmark storage for current chat.
     // Derived state: recompute when chat changes (avoids setState-in-effect pattern).

@@ -159,9 +159,9 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
         return p ? (p.name || 'AI') : 'Unknown';
     };
 
-    const onFileSelect = (file) => {
-        onSendFile(file);
-        // Logic handled by parent or hook
+    const onFileSelect = async (file) => {
+        await onSendFile(file);
+        closeAll();
     };
 
     // T07: Image upload handler
@@ -412,7 +412,7 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
             {showFileUploader && (
                 <div className="absolute bottom-20 left-4 mb-2 z-40 animate-scale-spring">
                     <FileUploader
-                        onFileSelect={(file) => { onFileSelect(file); setShowFileUploader(false); closeAll(); }}
+                        onFileSelect={onFileSelect}
                         onClose={() => setShowFileUploader(false)}
                     />
                 </div>

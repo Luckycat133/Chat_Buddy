@@ -39,13 +39,23 @@ export function buildPortablePreferences() {
         animationIntensity: oneOf(appearance.animationIntensity, ['none', 'subtle', 'intense'], 'standard'),
     };
 }
+// The portable format does not replace local-only settings such as the chat background.
+function themeForImport(raw) {
+    if (raw === null) return {};
+    let value;
+    try { value = JSON.parse(raw); } catch { throw new Error('invalid_local_theme'); }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_local_theme');
+    return value;
+}
+
 export function importPortablePreferences(value) {
     validatePortablePreferences(value);
-    const previous = [themeKey, uiKey, aiKey].map(key => [key, localStorage.getItem(key)]);
+    const previous = new Map([themeKey, uiKey, aiKey].map(key => [key, localStorage.getItem(key)]));
+    const appearance = themeForImport(previous.get(themeKey));
     try {
         localStorage.setItem(uiKey, JSON.stringify(value.uiLanguage === 'system' ? '__not_set__' : value.uiLanguage));
         localStorage.setItem(aiKey, JSON.stringify(value.aiLanguage));
-        localStorage.setItem(themeKey, JSON.stringify({ ...theme(), mode: value.themeMode,
+        localStorage.setItem(themeKey, JSON.stringify({ ...appearance, mode: value.themeMode,
             oledEnabled: value.oledEnabled, animationIntensity: value.animationIntensity }));
     } catch (error) {
         for (const [key, oldValue] of previous) {

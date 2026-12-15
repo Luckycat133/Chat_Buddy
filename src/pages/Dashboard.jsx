@@ -224,7 +224,9 @@ export default function Dashboard() {
                                         {language === 'zh' ? (persona?.name_zh || chat.name) : chat.name}
                                     </p>
                                     <p className="text-xs text-[var(--color-text-muted)] truncate">
-                                        {lastMsg?.content?.slice(0, 30)}...
+                                        {lastMsg?.recalled
+                                            ? t('message_recalled')
+                                            : <>{lastMsg?.content?.slice(0, 30)}...</>}
                                     </p>
                                 </div>
                                 <ChevronRight size={16} className="text-[var(--color-text-muted)] opacity-0 group-hover:opacity-100 transition-opacity" />

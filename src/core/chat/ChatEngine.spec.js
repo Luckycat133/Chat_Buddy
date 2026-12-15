@@ -1077,6 +1077,19 @@ describe('ChatEngine', () => {
     expect(toolMessage.outputDetail.endsWith('…')).toBe(true);
   });
 
+  it('distinguishes unavailable bookmark storage from duplicate / missing results', () => {
+    const engine = createEngineWithChats([{
+      id: 'chat-1', name: 'Offline', participants: ['user-me', 'peer-1'],
+      messages: [{ id: 'm1', senderId: 'user-me', content: 'hello', timestamp: '2026-02-23T00:00:00.000Z' }],
+    }]);
+    mocks.addBookmark.mockReturnValueOnce(null).mockReturnValueOnce(false);
+    mocks.removeBookmark.mockReturnValueOnce(null).mockReturnValueOnce(false);
+    expect(engine.bookmarkMessage('chat-1', 'm1')).toEqual({ success: false, error: 'bookmark_storage_error' });
+    expect(engine.unbookmarkMessage('m1')).toEqual({ success: false, error: 'bookmark_storage_error' });
+    expect(engine.bookmarkMessage('chat-1', 'm1')).toEqual({ success: false, isBookmarked: true });
+    expect(engine.unbookmarkMessage('m1')).toEqual({ success: false, isBookmarked: false });
+  });
+
   it('test_when_ephemeral_ai_state_changes_should_serialize_and_recall_latest_message', () => {
     // Given
     const engine = createEngineWithChats([

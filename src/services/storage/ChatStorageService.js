@@ -8,7 +8,9 @@ import { MainKeyValueStore } from './indexedDB.js';
 const CHATS_KEY = 'chat-buddy-chats';
 
 class ChatStorageService extends MainKeyValueStore {
-    loadChats() {
+    loadChats(options) {
+        // Do not mask failed hydration reads as an absent history.
+        if (options?.strict === true) return this.get(CHATS_KEY);
         return this.loadArray(CHATS_KEY, null);
     }
 
