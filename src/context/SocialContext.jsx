@@ -242,7 +242,7 @@ export const SocialProvider = ({ children }) => {
             }
 
             const yesterday = new Date(now);
-            yesterday.setDate(yesterday.getDate() - 1);
+            yesterday.setUTCDate(yesterday.getUTCDate() - 1);
             const yesterdayStr = yesterday.toISOString().split('T')[0];
             const streak = data.lastCheckIn === yesterdayStr ? data.streakDays + 1 : 1;
             const points = 10 + Math.min(streak * 2, 20);

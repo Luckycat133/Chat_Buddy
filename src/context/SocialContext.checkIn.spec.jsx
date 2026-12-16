@@ -16,15 +16,15 @@ const offsetDay = (today, offset) => {
 };
 const badge = (id, now) => ({ id, personaId: null, unlockedAt: now.toISOString() });
 
-function seed(streak, now = noon, badges = []) {
+function seed(streak, now = noon, badges = [], previous = offsetDay(now, -1)) {
     return {
         intimacy: { before: 5 },
         achievements: badges.map(id => badge(id, now)),
-        checkIns: streak ? [{ date: offsetDay(now, -1), points: 22 }] : [],
+        checkIns: streak ? [{ date: previous, points: 22 }] : [],
         points: 80,
         gifts: [],
         streakDays: streak,
-        lastCheckIn: streak ? offsetDay(now, -1) : null,
+        lastCheckIn: streak ? previous : null,
         dailyTasks: { date: dateKey(now), completed: ['task_game'], progress: { task_game: 1, task_messages: 3 } },
         forwardCompatibleField: { retain: true },
     };
@@ -250,5 +250,134 @@ describe('check-in snapshot and rewards', () => {
         expect(write).toHaveBeenCalledTimes(1);
         expect(read().points).toBe(12);
         expect(read().dailyTasks.completed).toEqual(['task_checkin']);
+    });
+});
+
+describe('UTC check-in calendar', () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    function atTime(zone, iso, offset) {
+        vi.stubEnv('TZ', zone);
+        const now = new Date(iso);
+        expect(now.getTimezoneOffset()).toBe(offset);
+        vi.setSystemTime(now);
+        return now;
+    }
+
+    it.each([
+        ['New York spring-forward', 'America/New_York', '2026-03-08T23:30:00Z', 240, '2026-03-07', '2026-03-08'],
+        ['New York fall-back', 'America/New_York', '2026-11-02T00:30:00Z', 300, '2026-11-01', '2026-11-02'],
+        ['UTC year change', 'UTC', '2026-01-01T12:00:00Z', 0, '2025-12-31', '2026-01-01'],
+        ['UTC leap day', 'UTC', '2028-03-01T12:00:00Z', 0, '2028-02-29', '2028-03-01'],
+    ])('%s extends the UTC streak and awards exactly one weekly badge', (_description, zone, iso, offset, previous, today) => {
+        const now = atTime(zone, iso, offset);
+        const initial = seed(6, now, [], previous);
+        localStorage.setItem(key, JSON.stringify(initial));
+        const write = vi.spyOn(localStorage, 'setItem');
+        const mounted = mountStore();
+        let accepted;
+        act(() => { accepted = mounted.result.current.checkIn(); });
+        expect(accepted).toEqual({ success: true, points: 24, streak: 7 });
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(read()).toEqual({
+            ...initial,
+            points: 204,
+            streakDays: 7,
+            lastCheckIn: today,
+            checkIns: [...initial.checkIns, { date: today, points: 24 }],
+            achievements: [badge('streak_7', now)],
+            dailyTasks: {
+                date: today,
+                completed: ['task_game', 'task_checkin'],
+                progress: { task_game: 1, task_messages: 3, task_checkin: 1 },
+            },
+        });
+    });
+
+    it('awards the monthly badge once across a DST change without changing local early-bird hours', () => {
+        const now = atTime('America/New_York', '2026-11-02T00:30:00Z', 300);
+        const initial = seed(29, now, ['streak_7'], '2026-11-01');
+        localStorage.setItem(key, JSON.stringify(initial));
+        const write = vi.spyOn(localStorage, 'setItem');
+        const mounted = mountStore();
+        let accepted;
+        act(() => { accepted = mounted.result.current.checkIn(); });
+        expect(accepted).toEqual({ success: true, points: 30, streak: 30 });
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(read()).toMatchObject({
+            points: 610,
+            achievements: [...initial.achievements, badge('streak_30', now)],
+            checkIns: [...initial.checkIns, { date: '2026-11-02', points: 30 }],
+        });
+    });
+
+    it('restarts the streak on a genuine gap in UTC dates without rewriting old rewards', () => {
+        const now = atTime('America/New_York', '2026-03-08T23:30:00Z', 240);
+        const initial = seed(6, now, [], '2026-03-06');
+        localStorage.setItem(key, JSON.stringify(initial));
+        const mounted = mountStore();
+        let accepted;
+        act(() => { accepted = mounted.result.current.checkIn(); });
+        expect(accepted).toEqual({ success: true, points: 12, streak: 1 });
+        expect(read()).toMatchObject({
+            points: 92, achievements: [],
+            checkIns: [...initial.checkIns, { date: '2026-03-08', points: 12 }],
+        });
+    });
+
+    it('keeps an existing UTC+8 history key, and allows only one write when the UTC day changes', () => {
+        const now = atTime('Asia/Shanghai', '2026-07-05T23:59:59.999Z', -480);
+        const initial = seed(1, now, [], '2026-07-05');
+        initial.dailyTasks = { date: '2026-07-05', completed: ['task_checkin'], progress: { task_checkin: 1 } };
+        const before = JSON.stringify(initial);
+        localStorage.setItem(key, before);
+        const write = vi.spyOn(localStorage, 'setItem');
+        const mounted = mountStore();
+        let result;
+        act(() => { result = mounted.result.current.checkIn(); });
+        expect(result).toEqual({ success: false, reason: 'already_checked_in' });
+        expect(localStorage.getItem(key)).toBe(before);
+        expect(write).not.toHaveBeenCalled();
+
+        vi.setSystemTime(new Date('2026-07-06T00:00:00Z'));
+        act(() => { result = mounted.result.current.checkIn(); });
+        expect(result).toEqual({ success: true, points: 14, streak: 2 });
+        expect(read()).toMatchObject({
+            checkIns: [...initial.checkIns, { date: '2026-07-06', points: 14 }],
+            dailyTasks: { date: '2026-07-06', completed: ['task_checkin'], progress: { task_checkin: 1 } },
+        });
+        mounted.unmount();
+        const reloaded = mountStore();
+        act(() => { result = reloaded.result.current.checkIn(); });
+        expect(result).toEqual({ success: false, reason: 'already_checked_in' });
+        expect(write).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves old bytes on a DST-day quota rejection, then awards once on retry', () => {
+        const now = atTime('America/New_York', '2026-03-08T23:30:00Z', 240);
+        const initial = seed(6, now, [], '2026-03-07');
+        const before = JSON.stringify(initial, null, 2);
+        localStorage.setItem(key, before);
+        const write = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => {
+            throw new DOMException('Synthetic quota rejection', 'QuotaExceededError');
+        });
+        const mounted = mountStore();
+        let result;
+        act(() => { result = mounted.result.current.checkIn(); });
+        expect(result).toEqual({ success: false, reason: 'checkin_save_failed' });
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(localStorage.getItem(key)).toBe(before);
+        expect(mounted.result.current.socialData).toEqual(initial);
+
+        act(() => { result = mounted.result.current.checkIn(); });
+        expect(result).toEqual({ success: true, points: 24, streak: 7 });
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(read()).toMatchObject({
+            points: 204,
+            achievements: [badge('streak_7', now)],
+            checkIns: [...initial.checkIns, { date: '2026-03-08', points: 24 }],
+        });
     });
 });
