@@ -26,11 +26,13 @@ const IMPORTANCE_LABELS = {
 export default function CharacterMemoryPanel({ character, onClose }) {
     const [memories, setMemories] = useState([]);
     const [loadedForCharacterId, setLoadedForCharacterId] = useState(null);
-    const [clearing, setClearing] = useState(false);
+    const [forgetting, setForgetting] = useState(null);
+    const [forgetError, setForgetError] = useState('');
     const [refreshing, setRefreshing] = useState(false);
 
     const characterId = character?.id;
     const loading = Boolean(characterId) && loadedForCharacterId !== characterId;
+    const busy = loading || refreshing || forgetting !== null;
 
     const fetchMemories = async (targetCharacterId) => {
         if (!targetCharacterId) return [];
@@ -59,7 +61,8 @@ export default function CharacterMemoryPanel({ character, onClose }) {
     }, [characterId]);
 
     const handleRefresh = async () => {
-        if (!characterId || refreshing) return;
+        if (!characterId || busy) return;
+        setForgetError('');
         setRefreshing(true);
         setLoadedForCharacterId(null);
         const facts = await fetchMemories(characterId);
@@ -68,17 +71,29 @@ export default function CharacterMemoryPanel({ character, onClose }) {
         setRefreshing(false);
     };
 
-    const handleForget = async (factId) => {
-        await memoryStore.forgetFact(factId);
-        setMemories((prev) => prev.filter((m) => m.id !== factId));
+    const forget = async (kind, save, update) => {
+        if (!characterId || busy) return;
+        setForgetting(kind);
+        setForgetError('');
+        try {
+            await save();
+            setMemories(update);
+        } catch {
+            setForgetError('Could not update memories. Please try again.');
+        } finally {
+            setForgetting(null);
+        }
     };
 
-    const handleForgetAll = async () => {
+    const handleForget = (factId) => forget(
+        'one',
+        () => memoryStore.forgetFact(factId),
+        (prev) => prev.filter((m) => m.id !== factId),
+    );
+
+    const handleForgetAll = () => {
         if (!window.confirm(`Clear all memories for ${character?.name}? This cannot be undone.`)) return;
-        setClearing(true);
-        await memoryStore.forgetAllFacts(character.id);
-        setMemories([]);
-        setClearing(false);
+        return forget('all', () => memoryStore.forgetAllFacts(characterId), []);
     };
 
     const formatDate = (ts) => {
@@ -119,7 +134,7 @@ export default function CharacterMemoryPanel({ character, onClose }) {
                     <div className="flex items-center gap-2">
                         <button
                             onClick={handleRefresh}
-                            disabled={refreshing}
+                            disabled={busy}
                             className="btn btn-ghost btn-icon disabled:opacity-60"
                             title="Refresh"
                         >
@@ -130,6 +145,10 @@ export default function CharacterMemoryPanel({ character, onClose }) {
                         </button>
                     </div>
                 </div>
+
+                {forgetError && (
+                    <p role="alert" className="px-5 pt-3 text-sm text-[var(--color-danger)]">{forgetError}</p>
+                )}
 
                 {/* Content */}
                 <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-2">
@@ -182,6 +201,7 @@ export default function CharacterMemoryPanel({ character, onClose }) {
                                     {/* Forget button */}
                                     <button
                                         onClick={() => handleForget(memory.id)}
+                                        disabled={busy}
                                         className="btn btn-ghost btn-icon opacity-0 group-hover:opacity-100 transition-opacity text-[var(--color-danger)] shrink-0"
                                         title="Forget this memory"
                                     >
@@ -198,11 +218,11 @@ export default function CharacterMemoryPanel({ character, onClose }) {
                     <div className="p-4 border-t border-white/10">
                         <button
                             onClick={handleForgetAll}
-                            disabled={clearing}
+                            disabled={busy}
                             className="btn btn-danger w-full flex items-center justify-center gap-2"
                         >
                             <Trash2 size={16} />
-                            {clearing ? 'Clearing…' : `Clear All Memories`}
+                            {forgetting === 'all' ? 'Clearing…' : `Clear All Memories`}
                         </button>
                     </div>
                 )}
