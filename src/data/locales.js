@@ -1049,6 +1049,7 @@ export const LOCALES = {
         privacy_export_data: 'Export Data',
         privacy_clear_confirm: 'This will permanently delete all your chats, settings, and data. This action cannot be undone.',
         data_cleared: 'All data has been cleared',
+        data_clear_failed: 'Some local data could not be cleared. Please try again.',
 
         // Phase 1: Add Member
         add_member_title: 'Add Members',
@@ -2147,6 +2148,7 @@ export const LOCALES = {
         privacy_export_data: '导出数据',
         privacy_clear_confirm: '此操作将永久删除所有聊天记录、设置和数据。此操作无法撤销。',
         data_cleared: '所有数据已清除',
+        data_clear_failed: '部分本地数据未能清除，请重试。',
 
         // Phase 1: 添加成员
         add_member_title: '添加成员',

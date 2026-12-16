@@ -246,31 +246,33 @@ export class MemoryStore {
             const db = await this.init();
             const now = Date.now();
 
-            const allRecords = await new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readonly');
+            const forgottenCount = await new Promise((resolve, reject) => {
+                // Decide and persist against one snapshot. A restore or user clear
+                // must not be followed by writes from an earlier read transaction.
+                const tx = db.transaction(STORE_NAME, 'readwrite');
                 const store = tx.objectStore(STORE_NAME);
+                let count = 0;
+                let failure;
+                tx.oncomplete = () => resolve(count);
+                tx.onabort = () => reject(failure || tx.error || new Error('Memory decay aborted'));
                 const req = store.getAll();
-                req.onsuccess = () => resolve(req.result || []);
-                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                    try {
+                        for (const record of req.result || []) {
+                            if (record.isForgotten) continue;
+                            const daysSinceRecalled = (now - record.lastRecalledAt) / (1000 * 60 * 60 * 24);
+                            if (daysSinceRecalled > record.importance * DAYS_PER_IMPORTANCE) {
+                                store.put({ ...record, isForgotten: true });
+                                count++;
+                            }
+                        }
+                    } catch (error) {
+                        failure = error;
+                        tx.abort();
+                    }
+                };
             });
-
-            const toForget = allRecords.filter((m) => {
-                if (m.isForgotten) return false;
-                const daysSinceRecalled = (now - m.lastRecalledAt) / (1000 * 60 * 60 * 24);
-                const survivalDays = m.importance * DAYS_PER_IMPORTANCE;
-                return daysSinceRecalled > survivalDays;
-            });
-
-            if (toForget.length === 0) return;
-
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            for (const m of toForget) {
-                m.isForgotten = true;
-                store.put(m);
-            }
-
-            console.log(`[MemoryStore] Decay applied: ${toForget.length} memories forgotten.`);
+            if (forgottenCount) console.log(`[MemoryStore] Decay applied: ${forgottenCount} memories forgotten.`);
         } catch (err) {
             console.error('[MemoryStore] applyDecay failed:', err);
         }

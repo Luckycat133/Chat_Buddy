@@ -351,15 +351,18 @@ async function getAllStoreRecords(schema) {
 
 async function clearStoreRecords(schema) {
     const db = await openDatabase(schema);
-    if (!db || !db.objectStoreNames.contains(schema.storeName)) return;
-
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(schema.storeName, 'readwrite');
-        const store = tx.objectStore(schema.storeName);
-        const request = store.clear();
-        request.onsuccess = () => resolve();
-        request.onerror = () => reject(request.error);
-    });
+    if (!db) throw new Error('clear_database_unavailable');
+    try {
+        if (!db.objectStoreNames.contains(schema.storeName)) throw new Error('clear_store_unavailable');
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(schema.storeName, 'readwrite');
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error || new Error('clear_transaction_aborted'));
+            tx.objectStore(schema.storeName).clear();
+        });
+    } finally {
+        db.close();
+    }
 }
 
 async function replaceStoreRecords(schema, records = [], db) {
@@ -509,6 +512,7 @@ function getLocalStorageBackupData() {
 }
 
 export async function clearAllAppData() {
+    if (!isBrowserIndexedDBAvailable()) throw new Error('clear_app_data_incomplete');
     setSessionApiKey('', { blockEnv: true });
 
     Object.keys(localStorage).forEach((key) => {
@@ -519,17 +523,10 @@ export async function clearAllAppData() {
     // Explicit legacy fallback key.
     localStorage.removeItem('chat-buddy-chats');
 
-    if (!isBrowserIndexedDBAvailable()) return;
-
-    await Promise.all(
-        INDEXED_DB_SCHEMAS.map(async (schema) => {
-            try {
-                await clearStoreRecords(schema);
-            } catch (e) {
-                console.warn('[apiConfig] IndexedDB clear failed (best-effort):', schema.dbName, e?.message);
-            }
-        })
-    );
+    const results = await Promise.allSettled(INDEXED_DB_SCHEMAS.map(clearStoreRecords));
+    if (results.some(({ status }) => status === 'rejected')) {
+        throw new Error('clear_app_data_incomplete');
+    }
 }
 
 /**
