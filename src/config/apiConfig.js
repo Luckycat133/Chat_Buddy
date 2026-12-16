@@ -371,7 +371,6 @@ async function replaceStoreRecords(schema, records = [], db) {
         const store = tx.objectStore(schema.storeName);
         tx.oncomplete = () => resolve(records.length);
         tx.onabort = () => reject(tx.error || new Error('backup_transaction_aborted'));
-        tx.onerror = () => reject(tx.error);
         try {
             store.clear();
             for (const record of records) store.put(record);
@@ -602,9 +601,14 @@ export function importData(file) {
                 }
                 const { localStorageData, indexedDBData } = validateBackupPayload(data);
 
+                const indexedDBAvailable = isBrowserIndexedDBAvailable();
+                if (!indexedDBAvailable && Object.keys(indexedDBData).length > 0) {
+                    throw new Error('indexeddb_unavailable');
+                }
+
                 let count = 0;
 
-                if (isBrowserIndexedDBAvailable()) {
+                if (indexedDBAvailable) {
                     // Resolve all stores before the first destructive action.
                     const destinations = [];
                     try {
