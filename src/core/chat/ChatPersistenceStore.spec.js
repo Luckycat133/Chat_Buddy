@@ -120,3 +120,27 @@ describe('ChatPersistenceStore', () => {
         expect(chatStorage.saveChats).not.toHaveBeenCalled();
     });
 });
+
+it('recovers preview and activity from valid history when a saved preview is incomplete', async () => {
+    const message = { id: 'm1', senderId: 'ai-1', content: 'retained answer', timestamp: '2026-12-17T09:00:00Z' };
+    const storage = createMemoryStorage();
+    const result = await hydrateChatsFromIndexedDB({
+        chatStorage: {
+            migrateFromLocalStorage: async () => {},
+            loadChats: async () => [{
+                id: 'c1', participants: ['user-me', 'ai-1'], createdAt: '2026-12-16T09:00:00Z',
+                lastMessage: { id: 'm1', timestamp: message.timestamp },
+                messages: [message, { id: 'incomplete' }],
+            }],
+        },
+        storage,
+        isCurrentGeneration: () => true,
+        hasConcurrentMutation: () => false,
+        getCurrentChats: () => [],
+        personas: [],
+    });
+    expect(result.status).toBe('replaced');
+    expect(result.chats[0].lastMessage).toMatchObject(message);
+    expect(result.chats[0].updatedAt).toBe(message.timestamp);
+    expect(storage.map.get('chat-buddy-chats')[0].lastMessage).toMatchObject(message);
+});
