@@ -49,9 +49,11 @@ class ImageStorageService {
             return new Promise((resolve, reject) => {
                 const tx = db.transaction(STORE_NAME, 'readwrite');
                 const store = tx.objectStore(STORE_NAME);
-                const request = store.put({ id, data: base64, savedAt: Date.now() });
-                request.onsuccess = () => resolve(id);
-                request.onerror = () => reject(request.error);
+                // The request may succeed before the transaction commits. Only publish a
+                // reference to the image once its bytes are durable.
+                tx.oncomplete = () => resolve(id);
+                tx.onabort = () => reject(tx.error || new Error('Image save transaction aborted'));
+                store.put({ id, data: base64, savedAt: Date.now() });
             });
         } catch (err) {
             console.error('[ImageStorageService] saveImage failed:', err);
