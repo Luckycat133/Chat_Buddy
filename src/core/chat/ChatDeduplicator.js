@@ -39,10 +39,10 @@ function _mergeDirectChatCluster(cluster, currentUserId = 'user-me') {
     new Set(sorted.flatMap(chat => Array.isArray(chat.pinnedMessages) ? chat.pinnedMessages : []))
   );
 
-  const mergedMuteValues = {};
-  sorted.forEach((chat) => {
-    Object.assign(mergedMuteValues, chat?.settings?.muteValues || {});
-  });
+  // Take explicit values from the canonical chat before falling back to older records.
+  const mergedMuteValues = sorted.reduceRight((values, chat) => {
+    return Object.assign(values, chat?.settings?.muteValues || {});
+  }, {});
 
   const createdAt = sorted.reduce((earliest, chat) => {
     const value = chat?.createdAt || chat?.updatedAt;

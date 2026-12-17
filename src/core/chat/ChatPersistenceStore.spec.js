@@ -208,3 +208,32 @@ it.each([
         init.mockRestore();
     }
 });
+
+it.each([false, true])('preserves canonical mute preferences when deduping in either order (%s)', async (reverse) => {
+    const makeChat = (id, timestamp, muteValues) => ({
+        id, participants: ['user-me', 'ai-1'],
+        messages: [{ id: `${id}-message`, senderId: 'ai-1', timestamp, content: id }],
+        settings: { muteValues },
+    });
+    const older = makeChat('older', '2026-12-16T00:00:00Z', { 'user-me': true, 'ai-1': true });
+    const newer = makeChat('newer', '2026-12-17T00:00:00Z', { 'user-me': false });
+    const storage = createMemoryStorage();
+    const result = await hydrateChatsFromIndexedDB({
+        chatStorage: {
+            migrateFromLocalStorage: async () => {},
+            loadChats: async () => reverse ? [newer, older] : [older, newer],
+        },
+        storage,
+        isCurrentGeneration: () => true,
+        hasConcurrentMutation: () => false,
+        getCurrentChats: () => [],
+        personas: [],
+    });
+    expect(result.status).toBe('replaced');
+    expect(result.chats).toHaveLength(1);
+    const [chat] = result.chats;
+    expect(chat.id).toBe('newer');
+    expect(chat.messages.map(message => message.id)).toEqual(['older-message', 'newer-message']);
+    expect(chat.settings.muteValues).toEqual({ 'user-me': false, 'ai-1': true });
+    expect(storage.map.get('chat-buddy-chats')).toEqual(result.chats);
+});
