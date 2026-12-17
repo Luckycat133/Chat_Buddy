@@ -20,7 +20,8 @@ class ChatStorageService extends MainKeyValueStore {
 
     async migrateFromLocalStorage(candidateKeys = [CHATS_KEY, `chat-buddy:${CHATS_KEY}`]) {
         try {
-            const current = await this.loadChats();
+            // A failed read is not evidence that the migration target is empty.
+            const current = await this.loadChats({ strict: true });
             if (Array.isArray(current)) return;
 
             for (const key of candidateKeys) {
