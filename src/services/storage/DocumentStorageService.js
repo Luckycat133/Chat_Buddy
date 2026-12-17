@@ -66,35 +66,38 @@ class DocumentStorageService extends MainKeyValueStore {
 
     async migrateFromLocalStorage() {
         try {
-            const docs = await this.loadDocuments();
-            if (docs.length === 0) {
-                const rawDocs = localStorage.getItem(DOCS_KEY);
-                if (rawDocs) {
-                    try {
-                        const parsed = JSON.parse(rawDocs);
-                        if (Array.isArray(parsed)) {
-                            await this.saveDocuments(parsed);
-                        }
-                    } catch {
-                        // ignore
-                    }
+            const legacy = [DOCS_KEY, INDEX_KEY].flatMap(key => {
+                try {
+                    const raw = localStorage.getItem(key);
+                    if (!raw) return [];
+                    const parsed = JSON.parse(raw);
+                    return Array.isArray(parsed) ? [[key, parsed]] : [];
+                } catch {
+                    return [];
                 }
-            }
+            });
+            if (!legacy.length) return;
+            const db = await this.init();
+            if (!db) return;
 
-            const index = await this.loadIndex();
-            if (index.length === 0) {
-                const rawIndex = localStorage.getItem(INDEX_KEY);
-                if (rawIndex) {
-                    try {
-                        const parsed = JSON.parse(rawIndex);
-                        if (Array.isArray(parsed)) {
-                            await this.saveIndex(parsed);
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(mainStoreSchema.storeName, 'readwrite');
+                const store = tx.objectStore(mainStoreSchema.storeName);
+                tx.oncomplete = resolve;
+                tx.onabort = () => reject(tx.error || new Error('Document migration aborted'));
+                const updatedAt = Date.now();
+                for (const [key, value] of legacy) {
+                    const request = store.get(key);
+                    request.onsuccess = () => {
+                        // An existing empty array represents an intentional deletion.
+                        try {
+                            if (request.result === undefined) store.put({ key, value, updatedAt });
+                        } catch {
+                            tx.abort();
                         }
-                    } catch {
-                        // ignore
-                    }
+                    };
                 }
-            }
+            });
         } catch {
             // non-fatal
         }

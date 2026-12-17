@@ -88,3 +88,36 @@ describe('Document and search index transaction', () => {
         await expect(storage.updateDocuments(append)).rejects.toThrow('unavailable');
     });
 });
+
+describe('Legacy document migration', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it.each([{}, { [DOCS]: { value: [] }, [INDEX]: { value: [] } }])(
+        'imports only missing rows from legacy storage (%j)',
+        async rows => {
+            const { store, tx, db } = database(rows);
+            const legacy = {
+                [DOCS]: JSON.stringify([{ id: 'legacy' }]),
+                [INDEX]: JSON.stringify([{ documentId: 'legacy' }])
+            };
+            vi.stubGlobal('localStorage', { getItem: key => legacy[key] ?? null });
+            const completed = vi.fn();
+            const pending = storage.migrateFromLocalStorage().then(completed);
+            await vi.waitFor(() => expect(store.get).toHaveBeenCalledTimes(2));
+            expect(db.transaction).toHaveBeenCalledTimes(1);
+            expect(db.transaction).toHaveBeenCalledWith('kv', 'readwrite');
+            expect(completed).not.toHaveBeenCalled();
+            expect(store.put.mock.calls.map(([row]) => [row.key, row.value]))
+                .toEqual(Object.keys(rows).length ? [] : [
+                    [DOCS, [{ id: 'legacy' }]],
+                    [INDEX, [{ documentId: 'legacy' }]]
+                ]);
+            tx.oncomplete();
+            await pending;
+            expect(completed).toHaveBeenCalledOnce();
+        }
+    );
+});
