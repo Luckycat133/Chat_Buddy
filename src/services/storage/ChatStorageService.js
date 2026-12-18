@@ -3,7 +3,7 @@
  * Primary chat persistence in IndexedDB with localStorage compatibility fallback.
  */
 
-import { MainKeyValueStore } from './indexedDB.js';
+import { mainStoreSchema, MainKeyValueStore } from './indexedDB.js';
 
 const CHATS_KEY = 'chat-buddy-chats';
 
@@ -20,26 +20,47 @@ class ChatStorageService extends MainKeyValueStore {
 
     async migrateFromLocalStorage(candidateKeys = [CHATS_KEY, `chat-buddy:${CHATS_KEY}`]) {
         try {
-            // A failed read is not evidence that the migration target is empty.
-            const current = await this.loadChats({ strict: true });
-            if (Array.isArray(current)) return;
+            const legacy = this.readLegacyChats(candidateKeys);
+            if (legacy === null) return;
+            const db = await this.init();
+            if (!db) return;
 
-            for (const key of candidateKeys) {
-                const raw = localStorage.getItem(key);
-                if (!raw) continue;
-                try {
-                    const parsed = JSON.parse(raw);
-                    if (Array.isArray(parsed)) {
-                        await this.saveChats(parsed);
-                        return;
+            // Check and insert under the same readwrite transaction: a different
+            // tab may save or intentionally clear the history during startup.
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(mainStoreSchema.storeName, 'readwrite');
+                const store = tx.objectStore(mainStoreSchema.storeName);
+                tx.oncomplete = resolve;
+                tx.onabort = () => reject(tx.error || new Error('Chat migration aborted'));
+
+                const request = store.get(CHATS_KEY);
+                request.onsuccess = () => {
+                    // Only absence allows migration, never an existing record.
+                    if (request.result !== undefined) return;
+                    try {
+                        store.put({ key: CHATS_KEY, value: legacy, updatedAt: Date.now() });
+                    } catch {
+                        tx.abort();
                     }
-                } catch {
-                    // Ignore malformed legacy values.
-                }
-            }
+                };
+            });
         } catch {
-            // Non-fatal migration.
+            // Non-fatal migration. The original localStorage value is retained.
         }
+    }
+
+    readLegacyChats(candidateKeys) {
+        for (const key of candidateKeys) {
+            const raw = localStorage.getItem(key);
+            if (!raw) continue;
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) return parsed;
+            } catch {
+                // Ignore malformed legacy values and try the next key.
+            }
+        }
+        return null;
     }
 }
 

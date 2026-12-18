@@ -150,11 +150,14 @@ it('recovers preview and activity from valid history when a saved preview is inc
 
 it.each([
     { name: 'retry after one failed read', failures: 1, initial: 'newer', expected: 'newer', writes: 0 },
+    { name: 'concurrent newer primary', failures: 0, initial: null, concurrent: 'newer', expected: 'newer', writes: 0 },
+    { name: 'concurrent intentional deletion', failures: 0, initial: null, concurrent: 'empty', expected: null, writes: 0 },
     { name: 'populated database', failures: 0, initial: 'newer', expected: 'newer', writes: 0 },
     { name: 'genuinely absent record', failures: 0, initial: null, expected: 'legacy', writes: 1 },
+    { name: 'write transaction aborts', failures: 0, initial: null, abort: true, expected: null, writes: 0 },
     { name: 'explicitly empty history', failures: 0, initial: 'empty', expected: null, writes: 0 },
     { name: 'read still failing after migration', failures: 2, initial: 'newer', expected: 'newer', writes: 0 },
-])('keeps migration non-destructive: $name', async ({ failures, initial, expected, writes }) => {
+])('keeps migration non-destructive: $name', async ({ failures, initial, concurrent, abort, expected, writes }) => {
     const chats = (id) => [{ id, participants: ['user-me'], messages: [], createdAt: '2026-12-17T09:00:00Z' }];
     const legacy = chats('legacy');
     let row = initial === 'empty' ? [] : initial === null ? null : chats(initial);
@@ -162,28 +165,46 @@ it.each([
     const write = vi.fn((record) => { row = record.value; });
     const readError = new Error('IndexedDB read failed');
     const init = vi.spyOn(chatStorageService, 'init').mockResolvedValue({
-        transaction: () => ({ objectStore: () => ({
-            get(key) {
-                const request = {};
-                queueMicrotask(() => {
-                    if (++reads <= failures) {
-                        request.error = readError;
-                        request.onerror();
-                    } else {
+        transaction: (_name, mode) => {
+            const tx = {};
+            let pendingWrite;
+            tx.objectStore = () => ({
+                get(key) {
+                    const request = {};
+                    queueMicrotask(() => {
+                        if (++reads <= failures) {
+                            request.error = readError;
+                            tx.error = readError;
+                            request.onerror?.();
+                            tx.onabort?.();
+                            return;
+                        }
                         request.result = row === null ? undefined : { key, value: row };
                         request.onsuccess();
-                    }
-                });
-                return request;
-            },
-            put(record) {
-                const request = {};
-                queueMicrotask(() => { write(record); request.onsuccess(); });
-                return request;
-            },
-        }) }),
+                        queueMicrotask(() => {
+                            if (abort && mode === 'readwrite') {
+                                tx.onabort?.();
+                            } else {
+                                if (pendingWrite) write(pendingWrite);
+                                tx.oncomplete?.();
+                            }
+                        });
+                    });
+                    return request;
+                },
+                put(record) {
+                    pendingWrite = record;
+                    return {};
+                },
+            });
+            return tx;
+        },
     });
-    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(legacy) });
+    vi.stubGlobal('localStorage', { getItem: () => {
+        // Another tab persisted a newer snapshot while the app read its local fallback.
+        if (concurrent) row = concurrent === 'empty' ? [] : chats(concurrent);
+        return JSON.stringify(legacy);
+    } });
     try {
         const storage = createMemoryStorage();
         const hydration = hydrateChatsFromIndexedDB({
@@ -197,6 +218,9 @@ it.each([
         if (failures === 2) {
             await expect(hydration).rejects.toBe(readError);
             expect(storage.set).not.toHaveBeenCalled();
+        } else if (abort) {
+            await expect(hydration).resolves.toEqual({ status: 'empty', chats: null });
+            expect(storage.set).not.toHaveBeenCalled();
         } else {
             const result = await hydration;
             expect(result.status).toBe('replaced');
@@ -204,7 +228,7 @@ it.each([
         }
         expect(reads).toBe(2);
         expect(write).toHaveBeenCalledTimes(writes);
-        expect(row.map(chat => chat.id)).toEqual(expected ? [expected] : []);
+        expect(row?.map(chat => chat.id) ?? []).toEqual(expected ? [expected] : []);
     } finally {
         vi.unstubAllGlobals();
         init.mockRestore();
