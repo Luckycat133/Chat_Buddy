@@ -224,7 +224,10 @@ export class ChatEngine {
             storage,
             chatStorage,
             storageKey: this.storageKey,
-            getChats: () => this.chats,
+            getChats: () => {
+                this._saveTimer = null;
+                return this.chats;
+            },
         });
     }
 
@@ -466,6 +469,7 @@ export class ChatEngine {
             flushPendingChatSave({
                 pendingTimer: this._saveTimer,
                 storage,
+                chatStorage,
                 storageKey: this.storageKey,
                 chats: this.chats,
             })

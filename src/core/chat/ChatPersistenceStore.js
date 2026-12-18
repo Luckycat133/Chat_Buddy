@@ -121,11 +121,13 @@ export function scheduleDebouncedChatSave({
 export function flushPendingChatSave({
     pendingTimer,
     storage,
+    chatStorage,
     storageKey,
     chats,
 }) {
     if (!pendingTimer) return false;
     clearTimeout(pendingTimer);
     storage.set(storageKey, chats);
+    void chatStorage.saveChats(chats);
     return true;
 }

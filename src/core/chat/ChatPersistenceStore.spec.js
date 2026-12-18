@@ -111,6 +111,7 @@ describe('ChatPersistenceStore', () => {
         const flushed = flushPendingChatSave({
             pendingTimer: timer1,
             storage,
+            chatStorage,
             storageKey: 'chat-buddy-chats',
             chats,
         });
@@ -118,7 +119,8 @@ describe('ChatPersistenceStore', () => {
         expect(storage.set).toHaveBeenCalledWith('chat-buddy-chats', chats);
 
         vi.runAllTimers();
-        expect(chatStorage.saveChats).not.toHaveBeenCalled();
+        expect(chatStorage.saveChats).toHaveBeenCalledTimes(1);
+        expect(chatStorage.saveChats).toHaveBeenCalledWith(chats);
     });
 });
 
@@ -236,4 +238,34 @@ it.each([false, true])('preserves canonical mute preferences when deduping in ei
     expect(chat.messages.map(message => message.id)).toEqual(['older-message', 'newer-message']);
     expect(chat.settings.muteValues).toEqual({ 'user-me': false, 'ai-1': true });
     expect(storage.map.get('chat-buddy-chats')).toEqual(result.chats);
+});
+
+
+it('retains teardown edits after IndexedDB hydration', async () => {
+    vi.useFakeTimers();
+    try {
+        const key = 'chat-buddy-chats';
+        const old = [{ id: 'c1', name: 'Old', participants: ['user-me', 'ai-1'], messages: [] }];
+        const latest = [{ ...old[0], name: 'Renamed', messages: [
+            { id: 'm1', senderId: 'user-me', content: 'latest' },
+        ] }];
+        const storage = createMemoryStorage({ [key]: old });
+        let primary = old;
+        const chatStorage = {
+            saveChats: vi.fn(async (chats) => { primary = chats; }),
+            loadChats: async () => primary,
+            migrateFromLocalStorage: async () => {},
+        };
+        const pendingTimer = scheduleDebouncedChatSave({
+            storage, chatStorage, storageKey: key, getChats: () => latest,
+        });
+        flushPendingChatSave({ pendingTimer, storage, chatStorage, storageKey: key, chats: latest });
+        await hydrateChatsFromIndexedDB({
+            storage, chatStorage, storageKey: key, isCurrentGeneration: () => true,
+            hasConcurrentMutation: () => false, getCurrentChats: () => storage.get(key), personas: [],
+        });
+        expect(storage.get(key)[0]).toMatchObject({ name: 'Renamed', messages: [{ content: 'latest' }] });
+    } finally {
+        vi.useRealTimers();
+    }
 });
