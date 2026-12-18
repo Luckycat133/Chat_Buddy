@@ -15,17 +15,17 @@ export function useLocalStorage(key, initialValue) {
     // Return a wrapped version of useState's setter function that ...
     // ... persists the new value to localStorage.
     const setValue = useCallback((value) => {
-        try {
-            // Allow value to be a function so we have same API as useState
-            setStoredValue(current => {
+        setStoredValue(current => {
+            // React can run this updater after setValue has returned.
+            try {
                 const valueToStore = value instanceof Function ? value(current) : value;
-                // Save to local storage
                 window.localStorage.setItem(key, JSON.stringify(valueToStore));
                 return valueToStore;
-            });
-        } catch (error) {
-            console.error(error);
-        }
+            } catch (error) {
+                console.error(error);
+                return current;
+            }
+        });
     }, [key]);
 
     return [storedValue, setValue];
