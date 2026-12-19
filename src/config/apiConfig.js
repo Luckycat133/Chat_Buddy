@@ -567,7 +567,8 @@ export async function buildWebV2Backup({ requireComplete = false } = {}) {
 
 }
 export async function exportAllData() {
-    const data = await buildWebV2Backup();
+    // An empty store is destructive on restore. A failed read is not an empty store.
+    const data = await buildWebV2Backup({ requireComplete: true });
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

@@ -67,8 +67,8 @@ export default function Settings() {
     const handleExport = async () => {
         try {
             await exportAllData();
-        } catch (err) {
-            setImportMsg({ type: 'error', text: t('import_failed', { error: err.message }) });
+        } catch {
+            setImportMsg({ type: 'error', text: t('export_failed') });
         }
     };
 
