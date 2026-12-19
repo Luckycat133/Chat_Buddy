@@ -1,8 +1,12 @@
 name: CI
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
-    branches: [remake, main, 'chore/refactor-redundancy-*']
+    branches: [remake, main, 'chore/refactor-redundancy-*', 'refactor/*', 'dev/*']
   pull_request:
     branches: [remake, main]
 
@@ -52,8 +56,10 @@ jobs:
         run: npm run build
       - name: Verify no secrets leaked into bundle
         run: |
-          node --test scripts/check-bundle-secrets.test.mjs
+          node --test scripts/check-bundle-secrets.test.mjs scripts/llms-assets.test.mjs
           node scripts/check-bundle-secrets.mjs dist/ public/ assets/
+          python3 -m py_compile scripts/diff-skills-trees.py
+          bash -n scripts/sync-claude-mirror.sh scripts/sync-codex-mirror.sh
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

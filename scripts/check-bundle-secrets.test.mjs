@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -39,5 +39,31 @@ test('scans nested output, skips absent optional roots, and does not print keys'
     assert.equal((result.stdout + result.stderr).includes(fakeKey), false);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('skips symlinked files and directories without looping or false failures', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'chat-buddy-bundle-symlink-'));
+  const outside = await mkdtemp(join(tmpdir(), 'chat-buddy-bundle-outside-'));
+  try {
+    const outsideKeyFile = join(outside, 'secret.js');
+    await writeFile(outsideKeyFile, `const key="${'sk-cp-' + 'testonly'.repeat(4)}";`);
+
+    const bundleDir = join(root, 'bundle');
+    await mkdir(bundleDir);
+    const cleanFile = join(bundleDir, 'app.js');
+    await writeFile(cleanFile, 'console.log("ok");');
+
+    await symlink(outsideKeyFile, join(bundleDir, 'linked-secret.js'));
+    await symlink(outside, join(bundleDir, 'linked-dir'));
+    await symlink(bundleDir, join(bundleDir, 'loop-dir'));
+
+    const aliasBundleDir = join(root, 'bundle-alias');
+    await symlink(bundleDir, aliasBundleDir);
+
+    assert.deepEqual(await findProviderKeyFiles([bundleDir, aliasBundleDir]), []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
   }
 });
