@@ -160,6 +160,44 @@ describe('ChatEngine', () => {
     );
   });
 
+  it.each([
+    ['local', false], ['local', true], ['indexedDB', false], ['indexedDB', true],
+  ])('keeps recalls after consolidating and reopening %s snapshots (canonical recalled: %s)', async (source, canonicalRecalled) => {
+    const shared = { id: 'shared', senderId: 'ai-2', content: 'withdrawn', timestamp: '2024-01-02T00:00:00Z' };
+    const next = { ...shared, id: 'next', timestamp: '2024-01-03T00:00:00Z' };
+    // A more recently active chat can contain an older copy of an individual message.
+    const latestCopy = { ...shared, readBy: ['user-me'], ...(canonicalRecalled ? { recalled: true } : {}) };
+    const newer = { id: 'new', participants: ['user-me', 'ai-2'], messages: [latestCopy, next], lastMessage: next };
+    const older = { id: 'old', participants: newer.participants, messages: [
+      { ...shared, recalled: !canonicalRecalled },
+      // An invalid ID-less entry must not recall another message by text/sender.
+      { ...shared, id: undefined, recalled: true },
+      // Nor may a stale record for a different sender recall the retained sender's message.
+      { ...next, senderId: 'user-me', recalled: true },
+      { ...next, senderId: undefined, recalled: true },
+    ], lastMessage: shared };
+    const copies = canonicalRecalled ? [older, newer] : [newer, older];
+    if (source === 'local') seedCanonicalChats(copies);
+    else mocks.chatStorage.loadChats.mockResolvedValueOnce(copies);
+    const engine = new ChatEngine();
+    createdEngines.push(engine);
+    const check = () => {
+      for (const snapshot of [engine.getState().chats, mocks.store.get('chat-buddy-chats')]) {
+        expect(snapshot).toHaveLength(1);
+        expect(snapshot[0].id).toBe('new');
+        expect(snapshot[0].messages.map(m => m.id)).toEqual(['shared', 'next']);
+        expect(snapshot[0].messages[0]).toMatchObject({ id: 'shared', recalled: true, readBy: ['user-me'] });
+        expect(snapshot[0].messages.filter(m => !m.recalled).map(m => m.id)).toEqual(['next']);
+        expect(snapshot[0].lastMessage.id).toBe('next');
+      }
+    };
+    await engine.init(personas);
+    check();
+    await engine.init(personas);
+    check();
+    expect(latestCopy.recalled).toBe(canonicalRecalled || undefined);
+  });
+
   it('test_when_send_message_with_empty_cleaned_content_should_not_mutate_chat', () => {
     // Given
     const engine = createEngineWithChats([

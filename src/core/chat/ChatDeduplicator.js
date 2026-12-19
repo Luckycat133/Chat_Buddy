@@ -16,8 +16,12 @@ function _mergeDirectChatCluster(cluster, currentUserId = 'user-me') {
     (chat.messages || []).forEach((message) => {
       const normalized = normalizeMessage(message);
       if (!normalized) return;
-      if (!messageMap.has(normalized.id)) {
+      const current = messageMap.get(normalized.id);
+      if (!current) {
         messageMap.set(normalized.id, normalized);
+      } else if (normalized.recalled === true && !current.recalled && current.senderId === normalized.senderId) {
+        // A recall is final. A later conversation activity does not undo an earlier recall.
+        messageMap.set(normalized.id, { ...current, recalled: true });
       }
     });
   });
