@@ -6,6 +6,7 @@ import {
     scheduleDebouncedChatSave,
 } from './ChatPersistenceStore';
 import chatStorageService from '../../services/storage/ChatStorageService.js';
+import { storage as appStorage, StorageService } from '../../services/storage/StorageService.js';
 
 function createMemoryStorage(initial = {}) {
     const map = new Map(Object.entries(initial));
@@ -45,6 +46,48 @@ describe('ChatPersistenceStore', () => {
                 }),
             })
         );
+    });
+
+    it.each([false, true])('preserves history after a failed startup read (stale legacy: %s)', (hasLegacy) => {
+        const key = 'chat-buddy-chats';
+        const raw = JSON.stringify([{ id: 'saved', messages: [] }]);
+        const items = new Map([[key, raw]]);
+        if (hasLegacy) items.set('chat-buddy:chat-buddy-chats', JSON.stringify([{ id: 'older' }]));
+        let failOnce = true;
+        const storage = new StorageService({
+            getItem(k) {
+                if (k === key && failOnce) {
+                    failOnce = false;
+                    throw new Error('temporarily unavailable');
+                }
+                return items.get(k) ?? null;
+            },
+            setItem: (k, value) => items.set(k, value),
+        });
+        const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            expect(loadChatsWithMigration({ storage })).toEqual([]);
+            expect(items.get(key)).toBe(raw);
+            expect(loadChatsWithMigration({ storage }).map(chat => chat.id)).toEqual(['saved']);
+        } finally {
+            quiet.mockRestore();
+        }
+    });
+
+    it('does not seed an empty canonical snapshot when no source exists', () => {
+        const storage = createMemoryStorage();
+        expect(loadChatsWithMigration({ storage })).toEqual([]);
+        expect(storage.set).not.toHaveBeenCalled();
+    });
+
+    it('respects a stored empty history instead of reviving a stale legacy snapshot', () => {
+        const storage = createMemoryStorage({
+            'chat-buddy-chats': [],
+            'chat-buddy:chat-buddy-chats': [{ id: 'deleted', messages: [] }],
+        });
+        expect(loadChatsWithMigration({ storage })).toEqual([]);
+        expect(storage.map.get('chat-buddy-chats')).toEqual([]);
+        expect(storage.map.has('migrations')).toBe(false);
     });
 
     it('aborts IndexedDB hydration when generation changes mid-flight', async () => {
@@ -157,7 +200,11 @@ it.each([
     { name: 'write transaction aborts', failures: 0, initial: null, abort: true, expected: null, writes: 0 },
     { name: 'explicitly empty history', failures: 0, initial: 'empty', expected: null, writes: 0 },
     { name: 'read still failing after migration', failures: 2, initial: 'newer', expected: 'newer', writes: 0 },
-])('keeps migration non-destructive: $name', async ({ failures, initial, concurrent, abort, expected, writes }) => {
+    { name: 'damaged local JSON with a stale alias', damaged: '[{"id":"saved"', initial: null, expected: null, writes: 0 },
+    { name: 'good IndexedDB remains viewable without rewriting bad JSON', damaged: '[{"id":"saved"', initial: 'db', expected: 'db', writes: 0 },
+    { name: 'wrong-shaped local JSON is not an absent key', damaged: 'null', initial: null, expected: null, writes: 0 },
+    { name: 'empty bytes are not an absent key', damaged: '', initial: null, expected: null, writes: 0 },
+])('keeps migration non-destructive: $name', async ({ failures, initial, concurrent, abort, expected, writes, damaged }) => {
     const chats = (id) => [{ id, participants: ['user-me'], messages: [], createdAt: '2026-12-17T09:00:00Z' }];
     const legacy = chats('legacy');
     let row = initial === 'empty' ? [] : initial === null ? null : chats(initial);
@@ -200,6 +247,41 @@ it.each([
             return tx;
         },
     });
+    if (damaged !== undefined) {
+        // The real ChatEngine runs synchronous normalization, IDB migration and mirror write-back.
+        const { ChatEngine } = await import('./ChatEngine');
+        const engine = new ChatEngine();
+        const key = 'chat-buddy-chats';
+        const alias = 'chat-buddy:chat-buddy-chats';
+        const frame = document.createElement('iframe');
+        document.body.append(frame);
+        const previousStore = appStorage.storage;
+        appStorage.storage = frame.contentWindow.localStorage;
+        vi.stubGlobal('localStorage', appStorage.storage);
+        const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+        localStorage.setItem(key, damaged);
+        localStorage.setItem(alias, JSON.stringify(legacy));
+        vi.spyOn(engine, '_startPresenceUpdates').mockImplementation(() => {});
+        vi.spyOn(engine, '_startGreetingChecker').mockImplementation(() => {});
+        try {
+            await engine.init([]);
+            expect(localStorage.getItem(key)).toBe(damaged);
+            expect(engine.getState().chats.map(chat => chat.id)).toEqual(expected ? [expected] : []);
+            expect(row?.map(chat => chat.id) ?? []).toEqual(expected ? [expected] : []);
+            expect(write).not.toHaveBeenCalled();
+        } finally {
+            engine.destroy();
+            localStorage.removeItem(key);
+            localStorage.removeItem(alias);
+            localStorage.removeItem('chat-buddy:migrations');
+            appStorage.storage = previousStore;
+            vi.unstubAllGlobals();
+            frame.remove();
+            init.mockRestore();
+            quiet.mockRestore();
+        }
+        return;
+    }
     vi.stubGlobal('localStorage', { getItem: () => {
         // Another tab persisted a newer snapshot while the app read its local fallback.
         if (concurrent) row = concurrent === 'empty' ? [] : chats(concurrent);

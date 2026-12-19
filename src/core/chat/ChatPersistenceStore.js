@@ -8,6 +8,8 @@ export const DEFAULT_CHAT_STORAGE_CANDIDATES = [
 ];
 export const DEFAULT_MIGRATION_META_KEY = 'migrations';
 export const DEFAULT_CHAT_MIGRATION_FLAG = 'chatStorageV2';
+const MISSING = Symbol('missing chat snapshot');
+const UNREADABLE = Symbol('unreadable chat snapshot');
 
 /**
  * Pure domain persistence coordinator for ChatEngine:
@@ -26,14 +28,16 @@ export function loadChatsWithMigration({
     let loadedChats = [];
 
     for (const key of storageKeyCandidates) {
-        const value = storage.get(key, null);
-        if (Array.isArray(value)) {
-            selectedKey = key;
-            loadedChats = value;
-            break;
-        }
+        const value = storage.get(key, MISSING, UNREADABLE);
+        if (value === MISSING) continue;
+        // Only absence permits fallback to an older alias.
+        if (!Array.isArray(value)) return [];
+        selectedKey = key;
+        loadedChats = value;
+        break;
     }
 
+    if (selectedKey === null) return [];
     const normalized = loadedChats.map(normalizeChat).filter(Boolean);
 
     // Canonical write-back keeps storage source consistent.
@@ -99,7 +103,10 @@ export async function hydrateChatsFromIndexedDB({
         return { status: 'preserved_local_mutation', chats: latestChats };
     }
 
-    storage.set(storageKey, dedupedChats);
+    // Successful IDB recovery may populate memory. Preserve unreadable local bytes
+    // for recovery instead of overwriting them as a side effect of app startup.
+    const mirror = storage.get(storageKey, MISSING, UNREADABLE);
+    if (mirror === MISSING || Array.isArray(mirror)) storage.set(storageKey, dedupedChats);
     return { status: 'replaced', chats: dedupedChats };
 }
 

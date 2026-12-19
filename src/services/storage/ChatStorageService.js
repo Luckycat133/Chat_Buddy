@@ -52,12 +52,13 @@ class ChatStorageService extends MainKeyValueStore {
     readLegacyChats(candidateKeys) {
         for (const key of candidateKeys) {
             const raw = localStorage.getItem(key);
-            if (!raw) continue;
+            if (raw === null) continue;
             try {
                 const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed)) return parsed;
+                return Array.isArray(parsed) ? parsed : null;
             } catch {
-                // Ignore malformed legacy values and try the next key.
+                // A damaged record is not a missing key; never seed IDB from a stale alias.
+                return null;
             }
         }
         return null;
