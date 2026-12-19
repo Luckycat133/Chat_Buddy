@@ -1,7 +1,7 @@
-// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const GLOBAL_THEME_KEY = 'chat-buddy:background:global-theme';
+const CHAT_THEMES_KEY = 'chat-buddy:background:chat-backgrounds';
 const MIGRATION_KEY = 'chat-buddy:bg-idb-migrated';
 const theme = { type: 'custom', value: 'data:image/png;base64,iVBORw0KGgo=' };
 const original = JSON.stringify(theme);
@@ -24,7 +24,6 @@ describe('legacy background image migration', () => {
             getItem: key => values.get(key) ?? null,
             setItem: (key, value) => values.set(key, value),
         };
-        vi.stubGlobal('window', { localStorage: local });
         vi.stubGlobal('localStorage', local);
         images = (await import('./ImageStorageService.js')).default;
     });
@@ -52,6 +51,42 @@ describe('legacy background image migration', () => {
         const proposed = fixture.put.mock.calls[0][0];
         expect(proposed.data).toBe(theme.value);
         expect(JSON.parse(local.getItem(GLOBAL_THEME_KEY))).toEqual({ ...theme, value: proposed.id });
+        expect(local.getItem(MIGRATION_KEY)).toBe('1');
+    });
+
+    it('keeps a newer global selection when an inline image finishes saving', async () => {
+        const replacement = { type: 'preset', value: 'sunset' };
+        const save = vi.spyOn(images, 'saveImage').mockImplementationOnce(async () => {
+            local.setItem(GLOBAL_THEME_KEY, JSON.stringify(replacement));
+        });
+        vi.spyOn(images, 'deleteImage').mockResolvedValue();
+        await images.migrateFromLocalStorage();
+        expect(JSON.parse(local.getItem(GLOBAL_THEME_KEY))).toEqual(replacement);
+        expect(images.deleteImage).toHaveBeenCalledWith(save.mock.calls[0][0]);
+        expect(local.getItem(MIGRATION_KEY)).toBe('1');
+    });
+
+    it('rebases chat image references without reviving deletions or replacing newer choices', async () => {
+        local.setItem(GLOBAL_THEME_KEY, 'null');
+        local.setItem(CHAT_THEMES_KEY, JSON.stringify({ removed: theme, kept: theme }));
+        const added = { ...theme, value: 'data:image/png;base64,Qg==' };
+        const edited = { ...theme, opacity: 0.5 };
+        const save = vi.spyOn(images, 'saveImage').mockImplementationOnce(async () => {
+            local.setItem(CHAT_THEMES_KEY, JSON.stringify({ added, kept: edited }));
+        }).mockResolvedValue();
+        vi.spyOn(images, 'deleteImage').mockResolvedValue();
+        await images.migrateFromLocalStorage();
+        expect(JSON.parse(local.getItem(CHAT_THEMES_KEY))).toEqual({
+            added, kept: { ...edited, value: save.mock.calls[1][0] },
+        });
+        expect(local.getItem(MIGRATION_KEY)).toBeNull();
+        expect(images.deleteImage).toHaveBeenCalledWith(save.mock.calls[0][0]);
+
+        await images.migrateFromLocalStorage();
+        expect(JSON.parse(local.getItem(CHAT_THEMES_KEY))).toEqual({
+            added: { ...added, value: save.mock.calls[2][0] },
+            kept: { ...edited, value: save.mock.calls[1][0] },
+        });
         expect(local.getItem(MIGRATION_KEY)).toBe('1');
     });
 

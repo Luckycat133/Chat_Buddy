@@ -101,36 +101,55 @@ class ImageStorageService {
             const migrationKey = 'chat-buddy:bg-idb-migrated';
             if (localStorage.getItem(migrationKey)) return;
 
-            const globalTheme = storage.get('background:global-theme');
-            const chatBackgrounds = storage.get('background:chat-backgrounds', {});
-
-            const genId = () => `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-
-            const migrate = async (config) => {
-                if (!config || config.type !== 'custom' || !config.value) return config;
-                if (config.value.startsWith('data:')) {
-                    const id = genId();
-                    await this.saveImage(id, config.value);
-                    return { ...config, value: id };
-                }
-                return config;
+            const globalKey = 'background:global-theme';
+            const chatsKey = 'background:chat-backgrounds';
+            const isInline = cfg => cfg?.type === 'custom' && typeof cfg.value === 'string' && cfg.value.startsWith('data:');
+            const saveInline = async cfg => {
+                const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+                await this.saveImage(id, cfg.value);
+                return id;
             };
 
-            if (globalTheme) {
-                const migrated = await migrate(globalTheme);
-                if (migrated !== globalTheme) storage.set('background:global-theme', migrated);
+            const globalTheme = storage.get(globalKey);
+            if (isInline(globalTheme)) {
+                const id = await saveInline(globalTheme);
+                // Theme settings can change while IndexedDB is committing.
+                const current = storage.get(globalKey);
+                if (isInline(current) && current.value === globalTheme.value) {
+                    storage.set(globalKey, { ...current, value: id });
+                } else {
+                    await this.deleteImage(id);
+                }
             }
 
-            const migratedChats = {};
-            let chatChanged = false;
-            for (const [chatId, cfg] of Object.entries(chatBackgrounds)) {
-                const migrated = await migrate(cfg);
-                migratedChats[chatId] = migrated;
-                if (migrated !== cfg) chatChanged = true;
+            const pending = [];
+            for (const [chatId, cfg] of Object.entries(storage.get(chatsKey, {}))) {
+                if (isInline(cfg)) pending.push([chatId, cfg.value, await saveInline(cfg)]);
             }
-            if (chatChanged) storage.set('background:chat-backgrounds', migratedChats);
+            if (pending.length) {
+                // Rebase once after all asynchronous saves; only replace still-matching
+                // image values. Keep new/removed chats and unrelated setting edits intact.
+                const current = storage.get(chatsKey, {});
+                const next = { ...current };
+                const unused = [];
+                let changed = false;
+                for (const [chatId, previousValue, id] of pending) {
+                    const cfg = current?.[chatId];
+                    if (isInline(cfg) && cfg.value === previousValue) {
+                        next[chatId] = { ...cfg, value: id };
+                        changed = true;
+                    } else {
+                        unused.push(id);
+                    }
+                }
+                if (changed) storage.set(chatsKey, next);
+                for (const id of unused) await this.deleteImage(id);
+            }
 
-            localStorage.setItem(migrationKey, '1');
+            // A newer inline image (or failed config write) needs another attempt.
+            if (!isInline(storage.get(globalKey)) && !Object.values(storage.get(chatsKey, {}) ?? {}).some(isInline)) {
+                localStorage.setItem(migrationKey, '1');
+            }
         } catch (err) {
             console.warn('[ImageStorageService] Migration error (non-fatal):', err);
         }
