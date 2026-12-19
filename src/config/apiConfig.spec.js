@@ -10,6 +10,88 @@ import {
     saveProfile,
 } from './apiConfig';
 
+function createMemoryIndexedDB() {
+    const databases = new Map();
+
+    const ensureDb = (name, version, ensureSchema) => {
+        let entry = databases.get(name);
+        if (!entry) {
+            entry = { version, stores: new Map(), indexes: new Map() };
+            databases.set(name, entry);
+        }
+        if (ensureSchema) {
+            const dbShim = {
+                objectStoreNames: { contains: (s) => entry.stores.has(s) },
+                createObjectStore: (s, opts) => {
+                    const storeMap = new Map();
+                    entry.stores.set(s, { keyPath: opts?.keyPath || 'id', records: storeMap });
+                    return {
+                        createIndex: (idxName, keyPath) => {
+                            entry.indexes.set(`${s}:${idxName}`, keyPath);
+                        },
+                    };
+                },
+            };
+            ensureSchema(dbShim);
+        }
+        return entry;
+    };
+
+    return {
+        open(name, version) {
+            const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => {
+                const entry = ensureDb(name, version, (dbShim) => {
+                    if (name === 'chat-buddy-main') dbShim.createObjectStore('kv', { keyPath: 'key' });
+                    if (name === 'chat-buddy-images') dbShim.createObjectStore('images', { keyPath: 'id' });
+                    if (name === 'chat-buddy-memories') dbShim.createObjectStore('memories', { keyPath: 'id' });
+                    if (name === 'chat-buddy-agents') dbShim.createObjectStore('custom-agents', { keyPath: 'id' });
+                    if (name === 'chat-buddy-trivia') dbShim.createObjectStore('quiz_history', { keyPath: 'id' });
+                });
+                const db = {
+                    name,
+                    version,
+                    objectStoreNames: { contains: (s) => entry.stores.has(s) },
+                    close() {},
+                    transaction(storeName) {
+                        const storeObj = entry.stores.get(storeName);
+                        const tx = {
+                            error: null,
+                            oncomplete: null,
+                            onabort: null,
+                            onerror: null,
+                            abort() {
+                                queueMicrotask(() => tx.onabort?.({ target: tx }));
+                            },
+                            objectStore() {
+                                return {
+                                    clear() {
+                                        storeObj?.records.clear();
+                                    },
+                                    put(record) {
+                                        const key = record[storeObj.keyPath];
+                                        storeObj?.records.set(key, structuredClone ? structuredClone(record) : JSON.parse(JSON.stringify(record)));
+                                    },
+                                    getAll() {
+                                        const r = { result: storeObj ? Array.from(storeObj.records.values()) : [], onsuccess: null, onerror: null };
+                                        queueMicrotask(() => r.onsuccess?.({ target: r }));
+                                        return r;
+                                    },
+                                };
+                            },
+                        };
+                        queueMicrotask(() => tx.oncomplete?.({ target: tx }));
+                        return tx;
+                    },
+                };
+                req.result = db;
+                req.onsuccess?.({ target: req });
+            });
+            return req;
+        },
+    };
+}
+
 describe('apiConfig', () => {
     beforeEach(() => {
         localStorage.clear();
@@ -154,13 +236,78 @@ describe('apiConfig', () => {
     it('test_when_clear_all_data_should_remove_session_api_key', async () => {
         // Given
         saveConfig({ baseUrl: 'https://api.example.com/v1', apiKey: 'sk-secret', model: 'model' });
+        localStorage.setItem('chat-buddy:language', 'en');
+        localStorage.setItem('chat-buddy-chats', JSON.stringify([{ id: '1' }]));
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true });
 
-        // When
-        await clearAllAppData();
+        try {
+            // When
+            await clearAllAppData();
 
-        // Then
-        expect(sessionStorage.getItem('chat-buddy:session-api-key')).not.toBe('sk-secret');
-        expect(getConfig().apiKey).toBe('');
+            // Then
+            expect(sessionStorage.getItem('chat-buddy:session-api-key')).not.toBe('sk-secret');
+            expect(getConfig().apiKey).toBe('');
+            expect(localStorage.getItem('chat-buddy:language')).toBeNull();
+            expect(localStorage.getItem('chat-buddy-chats')).toBeNull();
+        } finally {
+            Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true });
+        }
+    });
+
+    it('test_when_clear_all_data_without_indexeddb_should_still_wipe_session_and_local_storage_before_rejecting', async () => {
+        // Given
+        saveConfig({ baseUrl: 'https://api.example.com/v1', apiKey: 'sk-secret', model: 'model' });
+        localStorage.setItem('chat-buddy:language', 'en');
+        localStorage.setItem('chat-buddy-chats', JSON.stringify([{ id: '1' }]));
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true });
+
+        try {
+            // When / Then
+            await expect(clearAllAppData()).rejects.toThrow('clear_app_data_incomplete');
+            expect(sessionStorage.getItem('chat-buddy:session-api-key')).not.toBe('sk-secret');
+            expect(getConfig().apiKey).toBe('');
+            expect(localStorage.getItem('chat-buddy:language')).toBeNull();
+            expect(localStorage.getItem('chat-buddy-chats')).toBeNull();
+        } finally {
+            Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true });
+        }
+    });
+
+    it('test_when_import_has_non_empty_indexeddb_without_indexeddb_should_reject_without_writes', async () => {
+        const file = new File([JSON.stringify({
+            _meta: { app: 'Chat Buddy', version: 2 },
+            localStorage: { 'chat-buddy:language': 'zh' },
+            indexedDB: {
+                'chat-buddy-main': {
+                    kv: [{ key: 'chat-buddy-chats', value: [{ id: 'c1' }], updatedAt: 1 }],
+                },
+            },
+        })], 'backup.json', { type: 'application/json' });
+
+        await expect(importData(file)).rejects.toThrow('indexeddb_unavailable');
+        expect(localStorage.getItem('chat-buddy:language')).toBeNull();
+    });
+
+    it('test_when_import_contains_prototype_keys_should_strip_them_from_local_storage', async () => {
+        const raw = JSON.stringify({
+            _meta: { app: 'Chat Buddy', version: 2 },
+            localStorage: {
+                'chat-buddy:language': JSON.stringify({
+                    en: true,
+                    ['__proto__']: { polluted: true },
+                    constructor: { prototype: {} },
+                }),
+            },
+            indexedDB: {},
+        });
+        const file = new File([raw], 'proto.json', { type: 'application/json' });
+
+        await expect(importData(file)).resolves.toBe(1);
+        const parsed = JSON.parse(localStorage.getItem('chat-buddy:language'));
+        expect(parsed).toEqual({ en: true });
+        expect(Object.prototype.polluted).toBeUndefined();
     });
 
     it('accepts the documented v2 backup example with database and store nesting', async () => {
@@ -174,10 +321,16 @@ describe('apiConfig', () => {
         ]);
         const file = new File([JSON.stringify(backup)], 'documented-backup.json', { type: 'application/json' });
 
-        // jsdom has no IndexedDB: this validates the actual importer/schema
-        // and localStorage writes, not an IndexedDB or native iOS round trip.
-        await expect(importData(file)).resolves.toBe(Object.keys(backup.localStorage).length);
-        expect(localStorage.getItem('chat-buddy:language')).toBe('en');
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true });
+        try {
+            const expectedIdbCount = backup.indexedDB['chat-buddy-main'].kv.length;
+            const expectedTotal = Object.keys(backup.localStorage).length + expectedIdbCount;
+            await expect(importData(file)).resolves.toBe(expectedTotal);
+            expect(localStorage.getItem('chat-buddy:language')).toBe('en');
+        } finally {
+            Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true });
+        }
     });
 
     it('test_when_import_contains_foreign_storage_key_should_reject_without_writes', async () => {

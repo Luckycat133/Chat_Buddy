@@ -10,20 +10,27 @@ afterEach(() => {
   cleanup();
 });
 
-// Mock localStorage
+// Mock localStorage (spec-compliant W3C Storage interface: getItem/setItem/removeItem/clear/key/length)
 const localStorageMock = (() => {
-  let store = {};
+  let store = Object.create(null);
 
   return {
-    getItem: (key) => store[key] || null,
+    get length() {
+      return Object.keys(store).length;
+    },
+    key: (index) => {
+      const keys = Object.keys(store);
+      return Number.isInteger(index) && index >= 0 && index < keys.length ? keys[index] : null;
+    },
+    getItem: (key) => (Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null),
     setItem: (key, value) => {
-      store[key] = value.toString();
+      store[String(key)] = String(value);
     },
     removeItem: (key) => {
-      delete store[key];
+      delete store[String(key)];
     },
     clear: () => {
-      store = {};
+      store = Object.create(null);
     }
   };
 })();

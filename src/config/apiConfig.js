@@ -369,14 +369,29 @@ async function replaceStoreRecords(schema, records = [], db) {
     return new Promise((resolve, reject) => {
         const tx = db.transaction(schema.storeName, 'readwrite');
         const store = tx.objectStore(schema.storeName);
-        tx.oncomplete = () => resolve(records.length);
-        tx.onabort = () => reject(tx.error || new Error('backup_transaction_aborted'));
+        let settled = false;
+        const fail = (error) => {
+            if (settled) return;
+            settled = true;
+            reject(error || new Error('backup_transaction_failed'));
+        };
+        tx.oncomplete = () => {
+            if (settled) return;
+            settled = true;
+            resolve(records.length);
+        };
+        tx.onerror = () => fail(tx.error || new Error('backup_transaction_error'));
+        tx.onabort = () => fail(tx.error || new Error('backup_transaction_aborted'));
         try {
             store.clear();
             for (const record of records) store.put(record);
         } catch (error) {
-            tx.abort();
-            reject(error);
+            try {
+                tx.abort();
+            } catch {
+                /* ignore */
+            }
+            fail(error);
         }
     });
 }
@@ -417,8 +432,28 @@ function parseBackupValue(value) {
     }
 }
 
+const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripDangerousKeys(value, seen = new WeakSet()) {
+    if (Array.isArray(value)) {
+        if (seen.has(value)) return value;
+        seen.add(value);
+        return value.map((item) => stripDangerousKeys(item, seen));
+    }
+    if (!isPlainObject(value)) return value;
+    if (seen.has(value)) return value;
+    seen.add(value);
+
+    const sanitized = {};
+    for (const [key, entry] of Object.entries(value)) {
+        if (DANGEROUS_OBJECT_KEYS.has(key)) continue;
+        sanitized[key] = stripDangerousKeys(entry, seen);
+    }
+    return sanitized;
+}
+
 function sanitizeBackupValue(key, value) {
-    const parsed = parseBackupValue(value);
+    const parsed = stripDangerousKeys(parseBackupValue(value));
 
     if (key === 'chat-buddy:api-config' || key === 'chat-buddy-api-config') {
         if (!isPlainObject(parsed)) throw new Error('invalid_backup_api_config');
@@ -511,16 +546,22 @@ function getLocalStorageBackupData() {
 }
 
 export async function clearAllAppData() {
-    if (!isBrowserIndexedDBAvailable()) throw new Error('clear_app_data_incomplete');
     setSessionApiKey('', { blockEnv: true });
 
-    Object.keys(localStorage).forEach((key) => {
+    const keysToRemove = new Set(Object.keys(localStorage));
+    for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key) keysToRemove.add(key);
+    }
+    for (const key of keysToRemove) {
         if (key.startsWith('chat-buddy:') || key.startsWith('chat-buddy-')) {
             localStorage.removeItem(key);
         }
-    });
+    }
     // Explicit legacy fallback key.
     localStorage.removeItem('chat-buddy-chats');
+
+    if (!isBrowserIndexedDBAvailable()) throw new Error('clear_app_data_incomplete');
 
     const results = await Promise.allSettled(INDEXED_DB_SCHEMAS.map(clearStoreRecords));
     if (results.some(({ status }) => status === 'rejected')) {
@@ -601,9 +642,13 @@ export function importData(file) {
                     return;
                 }
                 const { localStorageData, indexedDBData } = validateBackupPayload(data);
+                const sanitizedIndexedDBData = stripDangerousKeys(indexedDBData);
 
                 const indexedDBAvailable = isBrowserIndexedDBAvailable();
-                if (!indexedDBAvailable && Object.keys(indexedDBData).length > 0) {
+                const hasIndexedDBEntries = Object.values(sanitizedIndexedDBData).some((database) =>
+                    Object.values(database || {}).some((records) => Array.isArray(records) && records.length > 0),
+                );
+                if (!indexedDBAvailable && hasIndexedDBEntries) {
                     throw new Error('indexeddb_unavailable');
                 }
 
@@ -614,7 +659,7 @@ export function importData(file) {
                     const destinations = [];
                     try {
                         for (const schema of INDEXED_DB_SCHEMAS) {
-                            const records = indexedDBData?.[schema.dbName]?.[schema.storeName];
+                            const records = sanitizedIndexedDBData?.[schema.dbName]?.[schema.storeName];
                             if (!Array.isArray(records)) continue;
                             const db = await openDatabase(schema);
                             if (!db?.objectStoreNames.contains(schema.storeName)) {
