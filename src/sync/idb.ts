@@ -1,7 +1,7 @@
 /**
  * IndexedDB cache foundation for the Web cloud client.
  *
- * Per WEB_IMPLEMENTATION §8 the local cache stores:
+ * Stores:
  *   - normalized entities (by id)
  *   - sync cursor
  *   - outbound outbox (queued messages)

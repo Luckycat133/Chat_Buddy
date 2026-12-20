@@ -1,11 +1,10 @@
 /**
  * Offline outbox. The Web client never trusts the network round-trip
  * alone: every client-initiated mutation goes through here with a stable
- * client idempotency key (DOMAIN_ARCHITECTURE §13). On reconnect, the
- * outbox replays pending entries exactly once.
+ * client idempotency key. On reconnect, the outbox replays pending entries
+ * once per idempotency key.
  */
 import {
-  putEntity,
   readSyncCursor,
   openDatabase,
 } from './idb.js';
@@ -229,11 +228,15 @@ async function loadAllEntries(accountId: string): Promise<OutboxEntry[]> {
 }
 
 async function persistEntry(entry: OutboxEntry): Promise<void> {
-  await putEntity({
-    table: 'outbox',
-    id: entry.id,
-    payload: entry,
-    updatedAt: entry.updatedAt,
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('outbox', 'readwrite');
+    const store = transaction.objectStore('outbox');
+    const req = store.put(entry);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB outbox write failed'));
+    transaction.onabort = () =>
+      reject(transaction.error ?? new Error('IndexedDB outbox tx aborted'));
   });
 }
 
