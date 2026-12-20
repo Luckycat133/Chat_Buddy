@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { contactInvites, relationships, worldEvents } from '../../db/schema.js';
@@ -52,7 +52,7 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
     return {
       items: items.map((row) => ({
         ...row,
-        expired: row.expiresAt.getTime() < Date.now(),
+        expired: row.expiresAt.getTime() <= Date.now(),
       })),
     };
   });
@@ -83,57 +83,16 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
     const ctx = await requireHumanActor(db, request.requestContext.actorId);
     const body = z.object({ code: z.string().min(4).max(32) }).parse(request.body);
 
-    const [invite] = await db
-      .select()
-      .from(contactInvites)
-      .where(eq(contactInvites.code, body.code.trim().toUpperCase()))
-      .limit(1);
-    if (!invite) {
-      throw new ApiError(ApiErrorCodes.NotFound, 'Invite code not found');
-    }
-    if (invite.createdByActorId === ctx.actorId) {
-      throw new ApiError(
-        ApiErrorCodes.ValidationFailed,
-        'Cannot redeem your own invite code',
-      );
-    }
-    if (invite.status === 'accepted') {
-      if (invite.acceptedByActorId === ctx.actorId) {
-        // Idempotent re-redeem by the same human.
-        return { relationshipId: invite.relationshipId, idempotent: true };
-      }
-      throw new ApiError(ApiErrorCodes.Conflict, 'Invite code already used');
-    }
-    if (invite.status !== 'pending' || invite.expiresAt.getTime() < Date.now()) {
-      throw new ApiError(ApiErrorCodes.Conflict, 'Invite code is not redeemable');
-    }
-
-    const existing = await findRelationship(
-      db,
-      invite.createdByActorId,
-      ctx.actorId,
-    );
-    if (existing && existing.state === 'accepted') {
-      await db
-        .update(contactInvites)
-        .set({ status: 'accepted', acceptedByActorId: ctx.actorId, relationshipId: existing.id })
-        .where(eq(contactInvites.id, invite.id));
-      return { relationshipId: existing.id, idempotent: true };
-    }
-    if (existing && existing.state === 'blocked') {
-      throw new ApiError(ApiErrorCodes.Forbidden, 'Contact is blocked');
-    }
-
-    const [actorAId, actorBId] = orderedPair(invite.createdByActorId, ctx.actorId);
+    const normalizedCode = body.code.trim().toUpperCase();
     const requestedEventId = newId<string>();
     const acceptedEventId = newId<string>();
-    const now = new Date();
 
     return db.transaction(async (tx) => {
+      const now = new Date();
       const [current] = await tx
         .select()
         .from(contactInvites)
-        .where(eq(contactInvites.id, invite.id))
+        .where(eq(contactInvites.code, normalizedCode))
         .limit(1);
       if (!current) {
         throw new ApiError(ApiErrorCodes.NotFound, 'Invite code not found');
@@ -151,7 +110,7 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
         }
         throw new ApiError(ApiErrorCodes.Conflict, 'Invite code already used');
       }
-      if (current.status !== 'pending' || current.expiresAt.getTime() < Date.now()) {
+      if (current.status !== 'pending' || current.expiresAt.getTime() <= now.getTime()) {
         throw new ApiError(ApiErrorCodes.Conflict, 'Invite code is not redeemable');
       }
 
@@ -163,21 +122,30 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
       if (existing && existing.state === 'blocked') {
         throw new ApiError(ApiErrorCodes.Forbidden, 'Contact is blocked');
       }
-      if (existing && existing.state === 'accepted') {
+
+      const claimInvite = async (
+        relationshipId: string | null,
+      ): Promise<{ id: string } | null> => {
         const [claimed] = await tx
           .update(contactInvites)
           .set({
             status: 'accepted',
             acceptedByActorId: ctx.actorId,
-            relationshipId: existing.id,
+            ...(relationshipId ? { relationshipId } : {}),
           })
           .where(
             and(
               eq(contactInvites.id, current.id),
               eq(contactInvites.status, 'pending'),
+              gt(contactInvites.expiresAt, now),
             ),
           )
           .returning({ id: contactInvites.id });
+        return claimed ?? null;
+      };
+
+      if (existing && existing.state === 'accepted') {
+        const claimed = await claimInvite(existing.id);
         if (!claimed) {
           const [raced] = await tx
             .select()
@@ -187,14 +155,40 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
           if (raced?.status === 'accepted' && raced.acceptedByActorId === ctx.actorId) {
             return { relationshipId: raced.relationshipId, idempotent: true };
           }
-          throw new ApiError(ApiErrorCodes.Conflict, 'Invite code already used');
+          throw new ApiError(ApiErrorCodes.Conflict, 'Invite code is not redeemable');
         }
         return { relationshipId: existing.id, idempotent: true };
       }
 
+      // Claim the pending invite via atomic CAS before mutating/inserting relationships
+      // so concurrent losers never alter relationship state.
+      const claimed = await claimInvite(null);
+      if (!claimed) {
+        const [raced] = await tx
+          .select()
+          .from(contactInvites)
+          .where(eq(contactInvites.id, current.id))
+          .limit(1);
+        if (raced?.status === 'accepted' && raced.acceptedByActorId === ctx.actorId) {
+          return { relationshipId: raced.relationshipId, idempotent: true };
+        }
+        throw new ApiError(ApiErrorCodes.Conflict, 'Invite code is not redeemable');
+      }
+
+      // Re-check relationship state inside the transaction after winning the CAS claim.
+      const latestRel = await findRelationship(
+        tx as unknown as Database,
+        current.createdByActorId,
+        ctx.actorId,
+      );
+      if (latestRel && latestRel.state === 'blocked') {
+        throw new ApiError(ApiErrorCodes.Forbidden, 'Contact is blocked');
+      }
+
+      const [actorAId, actorBId] = orderedPair(current.createdByActorId, ctx.actorId);
       let relationshipId: string;
-      if (existing) {
-        relationshipId = existing.id;
+      if (latestRel) {
+        relationshipId = latestRel.id;
         await tx
           .update(relationships)
           .set({
@@ -202,7 +196,7 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
             initiatedBy: current.createdByActorId,
             updatedAt: now,
           })
-          .where(eq(relationships.id, existing.id));
+          .where(eq(relationships.id, latestRel.id));
       } else {
         relationshipId = newId<string>();
         await tx.insert(relationships).values({
@@ -215,23 +209,10 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
         });
       }
 
-      const [claimed] = await tx
+      await tx
         .update(contactInvites)
-        .set({
-          status: 'accepted',
-          acceptedByActorId: ctx.actorId,
-          relationshipId,
-        })
-        .where(
-          and(
-            eq(contactInvites.id, current.id),
-            eq(contactInvites.status, 'pending'),
-          ),
-        )
-        .returning({ id: contactInvites.id });
-      if (!claimed) {
-        throw new ApiError(ApiErrorCodes.Conflict, 'Invite code already used');
-      }
+        .set({ relationshipId })
+        .where(eq(contactInvites.id, current.id));
 
       await tx
         .insert(worldEvents)

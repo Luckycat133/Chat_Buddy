@@ -341,6 +341,72 @@ describe('invite links', () => {
     const statuses = [resB.statusCode, resC.statusCode].sort();
     expect(statuses).toEqual([200, 409]);
   });
+
+  it('rejects self-redemption with 422 and does not mutate invite state', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { id, code } = created.json();
+
+    const selfRes = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenA),
+      payload: { code },
+    });
+    expect(selfRes.statusCode).toBe(422);
+
+    const [row] = await db
+      .select({ status: contactInvites.status, acceptedByActorId: contactInvites.acceptedByActorId })
+      .from(contactInvites)
+      .where(eq(contactInvites.id, id));
+    expect(row?.status).toBe('pending');
+    expect(row?.acceptedByActorId).toBeNull();
+  });
+
+  it('enforces block-after-invite without mutating accepted invite rows', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    const { id, code } = created.json();
+
+    const redeemed = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(redeemed.statusCode).toBe(200);
+
+    const blocked = await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(blocked.statusCode).toBe(200);
+
+    // Deleting an already-accepted invite must not mutate it to revoked.
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/v1/invites/${id}`,
+      headers: auth(tokenA),
+    });
+    expect(delRes.statusCode).toBe(404);
+
+    const [inviteRow] = await db
+      .select({ status: contactInvites.status })
+      .from(contactInvites)
+      .where(eq(contactInvites.id, id));
+    expect(inviteRow?.status).toBe('accepted');
+  });
 });
 
 describe('block, report, and unfriend are distinct', () => {
