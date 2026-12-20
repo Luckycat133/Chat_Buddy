@@ -5,6 +5,7 @@ Navigation index for all documentation in `docs/`. For project overview, quick s
 ## Core Architecture & Guides
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Clean Architecture layers, data flow, and storage model (English & 中文)
+- [agent-reference.md](agent-reference.md) — Agent architecture, core modules, patterns, and testing guide
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Local development setup and workflow (English & 中文)
 - [API.md](API.md) — AI provider proxy architecture and client API reference
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Local and production deployment guide

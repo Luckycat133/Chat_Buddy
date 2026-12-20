@@ -54,13 +54,31 @@ export function openDatabase(): Promise<IDBDatabase> {
         }
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () =>
+    req.onsuccess = () => {
+      const db = req.result;
+      const resetCache = () => {
+        if (dbPromise === promise) {
+          dbPromise = null;
+        }
+      };
+      db.onclose = resetCache;
+      db.onversionchange = () => {
+        db.close();
+        resetCache();
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
       reject(req.error ?? new Error('IndexedDB open failed'));
-    req.onblocked = () =>
+    };
+    req.onblocked = () => {
+      dbPromise = null;
       reject(new Error('IndexedDB open blocked by another connection'));
+    };
   });
-  return dbPromise;
+  const promise = dbPromise;
+  return promise;
 }
 
 function primaryKeyOf(store: CacheStore): string {
@@ -201,7 +219,7 @@ export async function clearAccountState(accountId: string): Promise<void> {
   await Promise.all([
     tx('syncCursor', 'readwrite', (s) => s.delete(accountId)),
     tx('outbox', 'readwrite', (s) => {
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
         const r = s.openCursor();
         r.onsuccess = () => {
           const cursor = r.result;
@@ -213,6 +231,7 @@ export async function clearAccountState(accountId: string): Promise<void> {
             resolve();
           }
         };
+        r.onerror = () => reject(r.error ?? new Error('IndexedDB cursor failed'));
       });
     }),
   ]);

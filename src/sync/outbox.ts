@@ -34,6 +34,9 @@ export interface OutboxResult {
   conflicted: number;
 }
 
+const inFlightFlushes = new Map<string, Promise<OutboxResult>>();
+const pendingRerunAccounts = new Set<string>();
+
 /**
  * Submit a mutation. Returns immediately with `queued` state, schedules
  * a background flush attempt. UI may render optimistic state from the
@@ -62,10 +65,14 @@ export function enqueueMutation(args: {
     updatedAt: now,
   };
   // Best-effort enqueue; if IndexedDB is unavailable, callers must surface.
-  void persistEntry(entry);
+  void persistEntry(entry).catch((err) => {
+    console.warn('[outbox] failed to persist queued entry', err);
+  });
   // Kick a flush on the next tick.
   setTimeout(() => {
-    void flushOutbox(args.client, args.accountId);
+    void flushOutbox(args.client, args.accountId).catch((err) => {
+      console.warn('[outbox] background flush failed', err);
+    });
   }, 0);
   return entry;
 }
@@ -76,6 +83,39 @@ export function enqueueMutation(args: {
  * reconnect / app foreground / online event.
  */
 export async function flushOutbox(
+  client: CloudClient,
+  accountId: string,
+): Promise<OutboxResult> {
+  const existing = inFlightFlushes.get(accountId);
+  if (existing) {
+    pendingRerunAccounts.add(accountId);
+    return existing;
+  }
+
+  const run = (async (): Promise<OutboxResult> => {
+    let totals: OutboxResult = { accepted: 0, failed: 0, conflicted: 0 };
+    try {
+      do {
+        pendingRerunAccounts.delete(accountId);
+        const batch = await flushOutboxOnce(client, accountId);
+        totals = {
+          accepted: totals.accepted + batch.accepted,
+          failed: totals.failed + batch.failed,
+          conflicted: totals.conflicted + batch.conflicted,
+        };
+      } while (pendingRerunAccounts.has(accountId));
+      return totals;
+    } finally {
+      inFlightFlushes.delete(accountId);
+      pendingRerunAccounts.delete(accountId);
+    }
+  })();
+
+  inFlightFlushes.set(accountId, run);
+  return run;
+}
+
+async function flushOutboxOnce(
   client: CloudClient,
   accountId: string,
 ): Promise<OutboxResult> {

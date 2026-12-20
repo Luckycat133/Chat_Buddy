@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -46,46 +46,60 @@ export function registerAccountRoutes(app: FastifyInstance): void {
       if (!account) {
         throw new ApiError(ApiErrorCodes.NotFound, 'Account not found');
       }
+      const actorId = request.requestContext.actorId;
       const [convoMemberships, friendReqs, rels, myMoments, myMems] =
         await Promise.all([
-          db
-            .select()
-            .from(conversationMembers)
-            .where(eq(conversationMembers.actorId, accountId))
-            .limit(500),
-          db
-            .select()
-            .from(friendRequests)
-            .where(eq(friendRequests.senderActorId, accountId))
-            .limit(500),
-          db
-            .select()
-            .from(relationships)
-            .where(eq(relationships.actorAId, accountId))
-            .limit(500),
-          db
-            .select()
-            .from(moments)
-            .where(eq(moments.actorId, accountId))
-            .limit(500),
-          db
-            .select()
-            .from(memoryItems)
-            .where(eq(memoryItems.ownerActorId, accountId))
-            .limit(500),
+          actorId
+            ? db
+                .select()
+                .from(conversationMembers)
+                .where(eq(conversationMembers.actorId, actorId))
+                .limit(500)
+            : Promise.resolve([]),
+          actorId
+            ? db
+                .select()
+                .from(friendRequests)
+                .where(eq(friendRequests.senderActorId, actorId))
+                .limit(500)
+            : Promise.resolve([]),
+          actorId
+            ? db
+                .select()
+                .from(relationships)
+                .where(eq(relationships.actorAId, actorId))
+                .limit(500)
+            : Promise.resolve([]),
+          actorId
+            ? db
+                .select()
+                .from(moments)
+                .where(eq(moments.actorId, actorId))
+                .limit(500)
+            : Promise.resolve([]),
+          actorId
+            ? db
+                .select()
+                .from(memoryItems)
+                .where(eq(memoryItems.ownerActorId, actorId))
+                .limit(500)
+            : Promise.resolve([]),
         ]);
+      const conversationIds = Array.from(
+        new Set(convoMemberships.map((m) => m.conversationId)),
+      );
+      const conversationsMeta =
+        conversationIds.length > 0
+          ? await db
+              .select()
+              .from(conversations)
+              .where(inArray(conversations.id, conversationIds))
+              .limit(conversationIds.length)
+          : [];
       return {
         account: { ...account, primaryEmail: null, appleSubject: null },
         conversations: convoMemberships,
-        conversationsMeta: await Promise.all(
-          convoMemberships.map((m) =>
-            db
-              .select()
-              .from(conversations)
-              .where(eq(conversations.id, m.conversationId))
-              .limit(1),
-          ),
-        ).then((rows) => rows.flat()),
+        conversationsMeta,
         friendRequests: friendReqs,
         relationships: rels,
         moments: myMoments,
