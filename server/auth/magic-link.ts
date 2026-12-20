@@ -6,7 +6,7 @@
  * token that maps to a server-side nonce.
  */
 import { randomBytes } from 'node:crypto';
-import { serverEnv } from '../config.js';
+import { isProduction, serverEnv } from '../config.js';
 
 const TTL_SEC = 15 * 60;
 const nonces = new Map<string, { email: string; expiresAt: number }>();
@@ -16,6 +16,9 @@ export function issueMagicLink(email: string): {
   link: string;
   expiresAt: number;
 } {
+  if (isProduction()) {
+    throw new Error('Magic-link delivery is not configured for production');
+  }
   const token = randomBytes(24).toString('base64url');
   const expiresAt = Date.now() + TTL_SEC * 1000;
   nonces.set(token, { email, expiresAt });
