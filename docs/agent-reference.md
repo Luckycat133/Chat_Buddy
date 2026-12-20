@@ -2,18 +2,18 @@
 
 ## Project Overview
 
-**Chat Buddy Remake** is a modern AI chat companion application featuring multiple AI personas with distinct personalities, bilingual support (English/Chinese), and social features like Moments/Timeline. Built with React 19, Vite 7, and TailwindCSS 4.
+**Chat Buddy Remake** is a modern AI chat companion application featuring multiple AI personas with distinct personalities, bilingual support (English/Chinese), and social features like Moments/Timeline. Built with React 19, Vite 8, and TailwindCSS 4.
 
 ### Tech Stack
 
-- **Frontend**: React 19.2.0, React Router DOM 7.10.1
-- **Build**: Vite 7.2.4
+- **Frontend**: React ^19.3.1, React Router DOM ^7.18.5
+- **Build**: Vite ^8.3.5
 - **Styling**: TailwindCSS 4.1.17 (CSS-first, no config file)
-- **Animations**: Framer Motion 12.26.2
+- **Animations**: Framer Motion ^14.7.1
 - **AI**: OpenAI-compatible API (DeepSeek, Perplexity, etc.)
 - **Storage**: IndexedDB (chat/docs/media) + LocalStorage (light settings, namespace: `chat-buddy:`)
-- **Testing**: Vitest 3 + jsdom, Playwright, MSW, Testing Library
-- **Linting**: ESLint 9.39.1
+- **Testing**: Vitest 5.0.5 + jsdom, Playwright, MSW, Testing Library
+- **Linting**: ESLint ^10.16.0
 
 ## Development Commands
 

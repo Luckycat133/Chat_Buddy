@@ -796,4 +796,35 @@ describe('same-template identity link in shared groups', () => {
       .where(eq(worldEvents.type, 'identity_linked'));
     expect(events).toHaveLength(1);
   });
+
+  it('concurrent and repeated ensureSameTemplateIdentityLink calls are idempotent and emit one event', async () => {
+    const { ensureSameTemplateIdentityLink } = await import('./social-identity.js');
+    const charA = await seedCharacter('米拉（并发甲）', { createdAt: new Date(Date.now() - 10_000) });
+    const charB = await seedCharacter('米拉（并发乙）');
+
+    const [first, second] = await Promise.all([
+      ensureSameTemplateIdentityLink(db as unknown as Database, graphId, charA.actorId, charB.actorId),
+      ensureSameTemplateIdentityLink(db as unknown as Database, graphId, charB.actorId, charA.actorId),
+    ]);
+    const third = await ensureSameTemplateIdentityLink(
+      db as unknown as Database,
+      graphId,
+      charA.actorId,
+      charB.actorId,
+    );
+
+    const linkedCount = [first.linked, second.linked, third.linked].filter(Boolean).length;
+    expect(linkedCount).toBe(1);
+    expect(first.canonicalActorId).toBe(charA.actorId);
+    expect(first.linkedActorId).toBe(charB.actorId);
+    expect(third.linked).toBe(false);
+
+    const links = await db.select().from(actorIdentityLinks);
+    expect(links).toHaveLength(1);
+    const events = await db
+      .select({ id: worldEvents.id })
+      .from(worldEvents)
+      .where(eq(worldEvents.type, 'identity_linked'));
+    expect(events).toHaveLength(1);
+  });
 });

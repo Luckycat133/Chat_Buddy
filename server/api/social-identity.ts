@@ -102,46 +102,58 @@ export async function ensureSameTemplateIdentityLink(
       ? [a, b]
       : [b, a];
 
-  const [existing] = await db
-    .select({ id: actorIdentityLinks.id })
-    .from(actorIdentityLinks)
-    .where(
-      and(
-        eq(actorIdentityLinks.canonicalActorId, canonical.id),
-        eq(actorIdentityLinks.linkedActorId, linked.id),
-        eq(actorIdentityLinks.templateId, a.templateId),
-        eq(actorIdentityLinks.status, 'active'),
-      ),
-    )
-    .limit(1);
-  if (existing) {
-    return { linked: false, canonicalActorId: canonical.id, linkedActorId: linked.id };
-  }
-
   const eventId = newId<string>();
-  await db.transaction(async (tx) => {
-    await tx.insert(actorIdentityLinks).values({
-      id: newId<string>(),
-      canonicalActorId: canonical.id,
-      linkedActorId: linked.id,
-      templateId: a.templateId!,
-      createdByEventId: eventId,
-      status: 'active',
-      mergePolicyVersion: 'demo-v1',
-    });
-    await tx.insert(worldEvents).values({
-      id: eventId,
-      socialGraphId,
-      type: 'identity_linked',
-      actorId: canonical.id,
-      subjectActorIds: [canonical.id, linked.id],
-      payload: {
-        templateId: a.templateId,
+  const inserted = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: actorIdentityLinks.id })
+      .from(actorIdentityLinks)
+      .where(
+        and(
+          eq(actorIdentityLinks.canonicalActorId, canonical.id),
+          eq(actorIdentityLinks.linkedActorId, linked.id),
+          eq(actorIdentityLinks.templateId, a.templateId!),
+          eq(actorIdentityLinks.status, 'active'),
+        ),
+      )
+      .limit(1);
+    if (existing) {
+      return false;
+    }
+
+    const insertedLinks = await tx
+      .insert(actorIdentityLinks)
+      .values({
+        id: newId<string>(),
+        canonicalActorId: canonical.id,
+        linkedActorId: linked.id,
+        templateId: a.templateId!,
+        createdByEventId: eventId,
+        status: 'active',
         mergePolicyVersion: 'demo-v1',
-      },
-      visibilityPolicy: { graph: socialGraphId },
-      idempotencyKey: `identity_linked:${canonical.id}:${linked.id}`,
-    });
+      })
+      .onConflictDoNothing()
+      .returning({ id: actorIdentityLinks.id });
+    if (insertedLinks.length === 0) {
+      return false;
+    }
+
+    await tx
+      .insert(worldEvents)
+      .values({
+        id: eventId,
+        socialGraphId,
+        type: 'identity_linked',
+        actorId: canonical.id,
+        subjectActorIds: [canonical.id, linked.id],
+        payload: {
+          templateId: a.templateId,
+          mergePolicyVersion: 'demo-v1',
+        },
+        visibilityPolicy: { graph: socialGraphId },
+        idempotencyKey: `identity_linked:${canonical.id}:${linked.id}`,
+      })
+      .onConflictDoNothing();
+    return true;
   });
-  return { linked: true, canonicalActorId: canonical.id, linkedActorId: linked.id };
+  return { linked: inserted, canonicalActorId: canonical.id, linkedActorId: linked.id };
 }

@@ -1,0 +1,228 @@
+/* Overlays: modals, sheets, toasts, feedback & settings badges */
+
+/* ========================================
+   MODAL / SHEET SYSTEM
+   ======================================== */
+
+/* Modal overlay */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(var(--blur-light));
+  -webkit-backdrop-filter: blur(var(--blur-light));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: fadeIn var(--duration-fast) var(--ease-default) forwards;
+}
+
+/* Centered modal panel */
+.modal-panel {
+  background: var(--color-surface);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-xl);
+  border: 1px solid var(--color-border);
+  max-width: 90vw;
+  max-height: 85vh;
+  overflow: auto;
+  animation: scaleSpring var(--duration-slow) var(--ease-spring) forwards;
+}
+
+
+.dark .modal-panel {
+  background: var(--color-surface-elevated);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* Bottom sheet (mobile-first) */
+.sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(var(--blur-light));
+  -webkit-backdrop-filter: blur(var(--blur-light));
+  animation: fadeIn var(--duration-fast) var(--ease-default) forwards;
+}
+
+.sheet-panel {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: var(--z-modal);
+  background: var(--color-surface);
+  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  box-shadow: var(--shadow-xl);
+  max-height: 85vh;
+  overflow: auto;
+  animation: fadeSlideUp var(--duration-slow) var(--ease-smooth) forwards;
+}
+
+.dark .sheet-panel {
+  background: var(--color-surface-elevated);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* Sheet drag handle */
+.sheet-handle {
+  width: 36px;
+  height: 4px;
+  background: var(--color-text-light);
+  border-radius: var(--radius-full);
+  margin: var(--space-3) auto var(--space-2);
+}
+
+/* Modal header */
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-5) var(--space-6);
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+/* Modal body */
+.modal-body {
+  padding: var(--space-5) var(--space-6);
+}
+
+/* Modal footer */
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-6);
+  border-top: 1px solid var(--color-border-light);
+}
+
+
+/* ========================================
+   TOAST NOTIFICATION
+   Feedback popover for actions
+   ======================================== */
+
+.toast {
+  position: fixed;
+  top: var(--space-4);
+  left: 50%;
+  transform: translateX(-50%) translateY(-20px);
+  padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-lg);
+  font-size: 0.875rem;
+  font-weight: 500;
+  z-index: var(--z-toast);
+  backdrop-filter: blur(var(--blur-medium));
+  -webkit-backdrop-filter: blur(var(--blur-medium));
+  box-shadow: var(--shadow-floating);
+  opacity: 0;
+  animation: toastIn var(--duration-normal) var(--ease-spring) forwards;
+  pointer-events: none;
+}
+
+.toast-success {
+  background: rgba(76, 175, 80, 0.9);
+  color: white;
+}
+
+.toast-error {
+  background: rgba(244, 67, 54, 0.9);
+  color: white;
+}
+
+.toast-info {
+  background: rgba(33, 150, 243, 0.9);
+  color: white;
+}
+
+@keyframes toastIn {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-20px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+@keyframes toastOut {
+  0% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-20px);
+  }
+}
+
+.toast-exit {
+  animation: toastOut var(--duration-normal) var(--ease-default) forwards;
+}
+
+
+/* ========================================
+   IMPORT MESSAGE
+   Success/error message for data import
+   ======================================== */
+
+.import-msg {
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: 0.875rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.import-msg-success {
+  background: rgba(76, 175, 80, 0.08);
+  color: #2e7d32;
+  border: 1px solid rgba(76, 175, 80, 0.2);
+}
+
+.import-msg-error {
+  background: rgba(244, 67, 54, 0.08);
+  color: #c62828;
+  border: 1px solid rgba(244, 67, 54, 0.2);
+}
+
+/* ========================================
+   VERSION FOOTER
+   App version info at bottom of settings
+   ======================================== */
+
+.version-footer {
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-light);
+  text-align: center;
+}
+
+.version-footer p {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+/* ========================================
+   LANG BADGE
+   Language indicator in settings
+   ======================================== */
+
+.lang-badge {
+  font-weight: 500;
+  color: var(--color-text-main);
+  background: var(--color-bg-app);
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+  border: 1px solid var(--color-border-light);
+}
+

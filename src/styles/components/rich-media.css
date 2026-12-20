@@ -1,0 +1,61 @@
+/* KaTeX math, Mermaid diagrams & adaptive contrast overrides */
+
+/* ========================================
+   T08: KATEX MATH DARK MODE OVERRIDES
+   ======================================== */
+
+.dark .katex {
+  color: var(--color-text-main);
+}
+
+.dark .katex-display {
+  color: var(--color-text-main);
+}
+
+.dark .katex .katex-html {
+  color: var(--color-text-main);
+}
+
+/* Ensure math renders correctly in AI message bubbles */
+.message-bubble-ai .katex {
+  color: inherit;
+}
+
+/* ========================================
+   T08: MERMAID DIAGRAM CONTAINER
+   ======================================== */
+
+.mermaid-container svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Ensure mermaid text uses correct colors in dark mode */
+.dark .mermaid-container .node rect,
+.dark .mermaid-container .node circle,
+.dark .mermaid-container .node ellipse,
+.dark .mermaid-container .node polygon {
+  stroke: var(--color-border);
+}
+
+/* UI Accessibility Fixes */
+.dark .text-white-adaptive {
+  color: var(--color-text-main);
+}
+
+/* T20: UI Contrast Recovery & Text Shadowing */
+.text-white {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25) !important;
+}
+
+.dark .text-white {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5) !important;
+}
+
+.dark .bg-\[var\(--color-primary\)\] {
+  filter: saturate(1.2) brightness(0.95);
+}
+
+.dark .glass-crystal {
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.6) !important;
+}

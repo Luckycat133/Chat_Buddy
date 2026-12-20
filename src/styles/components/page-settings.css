@@ -1,0 +1,337 @@
+/* Page layout, settings lists, control cards, badges & stat colors */
+
+.page-container {
+  flex: 1;
+  height: 100%;
+  background: var(--color-bg-app);
+  overflow-y: auto;
+  position: relative;
+}
+
+.page-content {
+  max-width: 80rem;
+  margin-left: auto;
+  margin-right: auto;
+  padding: var(--space-6) var(--space-6) var(--space-16);
+  position: relative;
+  z-index: 10;
+}
+
+@media (max-width: 768px) {
+  .page-content {
+    padding-bottom: calc(6.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 900px) {
+  .bg-settings-sidebar {
+    width: 4.25rem;
+  }
+
+  .bg-settings-tab-label {
+    display: none;
+  }
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.page-header-icon {
+  padding: var(--space-3);
+  background: var(--color-bg-white);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  border: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-primary);
+}
+
+.page-header-title {
+  font-size: var(--font-size-xl);
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--color-text-main);
+}
+
+.page-header-desc {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+/* Ambient background glow overlay */
+.page-ambient-glow {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(circle at 10% 20%,
+      var(--color-primary-glow) 0%,
+      transparent 40%),
+    radial-gradient(circle at 90% 80%,
+      var(--color-accent-blue-glow) 0%,
+      transparent 40%);
+}
+
+.dark .page-ambient-glow {
+  opacity: 0.16;
+}
+
+/* ========================================
+   SECTION TITLE
+   Category labels for grouped settings
+   ======================================== */
+
+.section-title {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  color: var(--color-text-light);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: var(--space-1) var(--space-2);
+  margin-bottom: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.section-title::before {
+  content: '';
+  display: inline-block;
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--color-primary);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+
+/* ========================================
+   SETTING ITEM
+   Row item in settings list
+   ======================================== */
+
+.setting-item {
+  display: flex;
+  align-items: center;
+  padding: var(--space-4);
+  cursor: pointer;
+  transition: all var(--duration-fast) var(--ease-default);
+  border-bottom: 1px solid var(--color-border-light);
+  background: transparent;
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  width: 100%;
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+.setting-item:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+
+.setting-item:last-child {
+  border-bottom: none;
+}
+
+.setting-item:hover {
+  background: var(--color-bg-hover);
+}
+
+.setting-item-icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  box-shadow: var(--shadow-xs);
+  margin-right: var(--space-4);
+  flex-shrink: 0;
+}
+
+.setting-item-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-item-label {
+  font-weight: 700;
+  font-size: 0.9375rem;
+  color: var(--color-text-main);
+}
+
+.setting-item-sublabel {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  margin-top: 0.125rem;
+}
+
+.setting-item-chevron {
+  color: var(--color-text-light);
+  flex-shrink: 0;
+}
+
+/* ========================================
+   CONTROL CARD
+   Toggle-style card with icon and status
+   ======================================== */
+
+.control-card {
+  padding: var(--space-5);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--color-border);
+  cursor: pointer;
+  transition: all var(--duration-normal) var(--ease-default);
+  position: relative;
+  overflow: hidden;
+  background: var(--color-bg-white);
+  box-shadow: var(--shadow-xs);
+  opacity: 1;
+  text-align: left;
+  font-family: inherit;
+  width: 100%;
+}
+
+.control-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.control-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--color-border-aurora);
+  box-shadow: var(--shadow-sm);
+}
+
+.control-card.active {
+  background: var(--color-bg-white);
+  border-color: var(--color-border-aurora);
+  box-shadow: var(--shadow-md);
+  opacity: 1;
+}
+
+.control-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+
+.control-card-icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  box-shadow: var(--shadow-xs);
+}
+
+.control-card-label {
+  font-weight: 700;
+  font-size: 1.125rem;
+  color: var(--color-text-main);
+}
+
+.control-card-sublabel {
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+  transition: color var(--duration-fast) var(--ease-default);
+}
+
+.control-card:hover .control-card-sublabel {
+  color: var(--color-text-secondary);
+}
+
+
+
+.settings-group {
+  background: var(--color-bg-white);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  box-shadow: var(--shadow-xs);
+}
+
+
+/* ========================================
+   BADGE
+   Small tag/label component
+   ======================================== */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0.125rem 0.625rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-radius: 9999px;
+  background: var(--color-bg-white);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+}
+
+.badge-success {
+  background: rgba(76, 175, 80, 0.1);
+  color: var(--color-success);
+  border-color: rgba(76, 175, 80, 0.3);
+}
+
+.badge-warning {
+  background: rgba(255, 152, 0, 0.1);
+  color: #9a3412;
+  border-color: rgba(255, 152, 0, 0.3);
+}
+
+.badge-danger {
+  background: rgba(244, 67, 54, 0.1);
+  color: var(--color-danger);
+  border-color: rgba(244, 67, 54, 0.3);
+}
+
+.badge-primary {
+  background: rgba(255, 155, 122, 0.1);
+  color: var(--color-primary);
+  border-color: rgba(255, 155, 122, 0.3);
+}
+
+
+/* ========================================
+   STAT VALUE SEMANTIC COLORS
+   Replacing inline style={{ color: '#...' }}
+   ======================================== */
+
+.stat-value-streak {
+  color: #9a3412;
+}
+
+.stat-value-points {
+  color: #854d0e;
+}
+
+.dark .stat-value-streak {
+  color: #ffb74d;
+}
+
+.dark .stat-value-points {
+  color: #ffe082;
+}
+
+/* ========================================
+   DARK MODE: NEW COMPONENT OVERRIDES
+   ======================================== */
+
