@@ -112,9 +112,38 @@ function countMatches(text, regex) {
     return (text.match(regex) || []).length;
 }
 
+const MOOD_QUESTIONS = {
+    food: {
+        zh: '你最近也有哪一口让自己立刻开心起来吗？',
+        en: 'What little treat has been carrying you lately?',
+    },
+    travel: {
+        zh: '你最近看到过最想留下来的风景是什么？',
+        en: 'What view have you wanted to keep lately?',
+    },
+    wellbeing: {
+        zh: '你最近让自己重新充满电的小习惯是什么？',
+        en: 'What tiny ritual has been helping you reset?',
+    },
+    creative: {
+        zh: '你最近的灵感是在哪个瞬间突然冒出来的？',
+        en: 'Where did your latest spark of inspiration come from?',
+    },
+    'daily-life': {
+        zh: '你今天有没有也想悄悄记下来的小瞬间？',
+        en: 'What is one small moment you would keep from today?',
+    },
+};
+
 function normalizeHashtag(tag) {
-    if (!tag) return '';
-    return tag.startsWith('#') ? tag : `#${tag}`;
+    if (typeof tag !== 'string') return '';
+    const trimmed = tag.trim().replace(/^#+/, '').trim();
+    return trimmed ? `#${trimmed}` : '';
+}
+
+function normalizeHashtagList(tags, limit = 3) {
+    if (!Array.isArray(tags)) return [];
+    return unique(tags.map(normalizeHashtag)).slice(0, limit);
 }
 
 function extractFirstMeaningfulLine(text, language) {
@@ -124,22 +153,23 @@ function extractFirstMeaningfulLine(text, language) {
 }
 
 function buildMoodQuestion(language, topic) {
-    if (language === 'zh') {
-        if (topic.id === 'food') return '你最近也有哪一口让自己立刻开心起来吗？';
-        if (topic.id === 'travel') return '你最近看到过最想留下来的风景是什么？';
-        if (topic.id === 'wellbeing') return '你最近让自己重新充满电的小习惯是什么？';
-        if (topic.id === 'creative') return '你最近的灵感是在哪个瞬间突然冒出来的？';
-        return '你今天有没有也想悄悄记下来的小瞬间？';
-    }
-    if (topic.id === 'food') return 'What little treat has been carrying you lately?';
-    if (topic.id === 'travel') return 'What view have you wanted to keep lately?';
-    if (topic.id === 'wellbeing') return 'What tiny ritual has been helping you reset?';
-    if (topic.id === 'creative') return 'Where did your latest spark of inspiration come from?';
-    return 'What is one small moment you would keep from today?';
+    const langKey = language === 'en' ? 'en' : 'zh';
+    const entry = MOOD_QUESTIONS[topic?.id] || MOOD_QUESTIONS['daily-life'];
+    return entry[langKey];
 }
 
 function getTopicById(topicId) {
     return TOPIC_LIBRARY.find(topic => topic.id === topicId) || TOPIC_LIBRARY[TOPIC_LIBRARY.length - 1];
+}
+
+function matchesTopicKeywords(topic, lowerText, originalText) {
+    const enMatch = topic.keywordsEn.some(keyword => lowerText.includes(keyword));
+    const zhMatch = topic.keywordsZh.some(keyword => originalText.includes(keyword));
+    return enMatch || zhMatch;
+}
+
+function resolveMomentTopic(text = '') {
+    return getTopicById(inferMomentTopics(text)[0]);
 }
 
 export function detectMomentLanguage(text = '') {
@@ -195,14 +225,12 @@ export function sanitizeMomentText(text = '', language = 'zh') {
 }
 
 export function inferMomentTopics(text = '') {
-    const normalized = String(text || '').toLowerCase();
     const original = String(text || '');
+    const normalized = original.toLowerCase();
 
-    const matches = TOPIC_LIBRARY.filter(topic => {
-        const enMatch = topic.keywordsEn.some(keyword => normalized.includes(keyword));
-        const zhMatch = topic.keywordsZh.some(keyword => original.includes(keyword));
-        return enMatch || zhMatch;
-    }).map(topic => topic.id);
+    const matches = TOPIC_LIBRARY
+        .filter(topic => matchesTopicKeywords(topic, normalized, original))
+        .map(topic => topic.id);
 
     return matches.length > 0 ? unique(matches) : ['daily-life'];
 }
@@ -262,7 +290,7 @@ export function buildFallbackMomentComment({
     postContent = '',
     replyToComment = null,
 }) {
-    const topic = getTopicById(inferMomentTopics(postContent)[0]);
+    const topic = resolveMomentTopic(postContent);
     const personaName = language === 'zh' ? (persona?.name_zh || persona?.name || 'AI') : (persona?.name || 'AI');
 
     if (language === 'zh') {
@@ -325,14 +353,13 @@ export function evaluateMomentDraft(content, language = 'zh') {
 
 function buildHashtags(topic, language, content) {
     const presetTags = language === 'zh' ? topic.hashtagsZh : topic.hashtagsEn;
-    const existing = unique((content.match(HASHTAG_REGEX) || []).map(normalizeHashtag));
-    const merged = unique([...existing, ...presetTags.map(normalizeHashtag)]);
-    return merged.slice(0, 3);
+    const existing = content.match(HASHTAG_REGEX) || [];
+    return normalizeHashtagList([...existing, ...presetTags], 3);
 }
 
 export function createLocalWritingAssist({ content = '', language = 'zh', location = '' }) {
     const normalized = sanitizeMomentText(content, language);
-    const topic = getTopicById(inferMomentTopics(normalized)[0]);
+    const topic = resolveMomentTopic(normalized);
     const firstLine = extractFirstMeaningfulLine(normalized, language);
     const quality = evaluateMomentDraft(normalized, language);
     const baseLine = firstLine || (language === 'zh' ? '想发一条有画面感的动态。' : 'I want to share a warm moment from today.');
@@ -407,7 +434,7 @@ export function parseMomentAssistResponse(raw, language = 'zh', fallback = null)
             language,
             fallbackAssist.polishedContent
         );
-        const hashtags = unique((parsed.hashtags || []).map(normalizeHashtag)).slice(0, 3);
+        const hashtags = normalizeHashtagList(parsed.hashtags, 3);
         const suggestions = Array.isArray(parsed.suggestions)
             ? parsed.suggestions.filter(item => typeof item === 'string' && item.trim()).slice(0, 3)
             : fallbackAssist.suggestions;
@@ -458,7 +485,7 @@ Return strict JSON with this exact shape:
 }
 
 export function buildLocalMomentFeedback(post, language = 'zh') {
-    const topic = getTopicById(inferMomentTopics(post?.content || '')[0]);
+    const topic = resolveMomentTopic(post?.content || '');
 
     if (language === 'zh') {
         return {
@@ -485,8 +512,8 @@ export function buildLocalMomentFeedback(post, language = 'zh') {
 
 export function buildPersonalizedMomentRecommendations(posts = [], language = 'zh') {
     const recentPosts = posts.slice(0, 12);
-    const dominantTopic = getTopicById(
-        inferMomentTopics(recentPosts.map(post => post.content || '').join(' '))[0]
+    const dominantTopic = resolveMomentTopic(
+        recentPosts.map(post => post.content || '').join(' ')
     );
 
     if (language === 'zh') {
@@ -529,7 +556,7 @@ export function buildPersonalizedMomentRecommendations(posts = [], language = 'z
 }
 
 export function buildCommentSuggestions(post, language = 'zh') {
-    const topic = getTopicById(inferMomentTopics(post?.content || '')[0]);
+    const topic = resolveMomentTopic(post?.content || '');
 
     if (language === 'zh') {
         return unique([

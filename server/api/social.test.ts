@@ -231,6 +231,59 @@ describe('invite links', () => {
     });
     expect(res.statusCode).toBe(403);
   });
+
+  it('expired invite codes are rejected and reported as expired on list', async () => {
+    const inviteId = newId<string>();
+    const code = 'EXPIRED1';
+    await db.insert(contactInvites).values({
+      id: inviteId,
+      socialGraphId: graphId,
+      code,
+      createdByActorId: actorAId,
+      status: 'pending',
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+    });
+    expect(listed.statusCode).toBe(200);
+    const listedRow = (listed.json().items as Array<{ id: string; expired: boolean }>).find(
+      (row) => row.id === inviteId,
+    );
+    expect(listedRow?.expired).toBe(true);
+
+    const redeem = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(redeem.statusCode).toBe(409);
+    expect(redeem.json().error.code).toBe('CONFLICT');
+  });
+
+  it('non-human character actors cannot create or redeem invites or block peers', async () => {
+    const charActor = await seedCharacter('机器人助手');
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(charActor.token),
+      payload: {},
+    });
+    expect(createRes.statusCode).toBe(403);
+
+    const blockRes = await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(charActor.token),
+      payload: {},
+    });
+    expect(blockRes.statusCode).toBe(403);
+  });
 });
 
 describe('block, report, and unfriend are distinct', () => {
@@ -337,6 +390,34 @@ describe('block, report, and unfriend are distinct', () => {
       .where(eq(worldEvents.type, 'actor_reported'));
     expect(events.length).toBe(0);
     expect(await relationshipState()).toBe('accepted');
+  });
+
+  it('unfriend followed by block isolates re-contact until unblocked', async () => {
+    const unfriendRes = await app.inject({
+      method: 'DELETE',
+      url: `/v1/actors/${actorBId}/friend`,
+      headers: auth(tokenA),
+    });
+    expect(unfriendRes.statusCode).toBe(200);
+    expect(await relationshipState()).toBe('deleted');
+
+    const blockRes = await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(blockRes.statusCode).toBe(200);
+    expect(await relationshipState()).toBe('blocked');
+
+    const reqWhileBlocked = await app.inject({
+      method: 'POST',
+      url: '/v1/friend-requests',
+      headers: auth(tokenB),
+      payload: { recipientActorId: actorAId },
+    });
+    expect(reqWhileBlocked.statusCode).toBe(403);
+    expect(reqWhileBlocked.json().error.code).toBe('ACTOR_BLOCKED');
   });
 });
 

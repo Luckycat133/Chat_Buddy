@@ -510,13 +510,22 @@ const MessageItem = memo(function MessageItem({
         </React.Fragment>
     );
 }, (prev, next) => {
-    // Custom comparison for better memoization
+    // Custom comparison for better memoization while keeping index, status, and attachments accurate
     return (
+        prev.index === next.index &&
         prev.msg.id === next.msg.id &&
+        prev.msg.type === next.msg.type &&
+        prev.msg.status === next.msg.status &&
         prev.msg.content === next.msg.content &&
         prev.msg.recalled === next.msg.recalled &&
         prev.msg.readBy === next.msg.readBy &&
+        prev.msg.generatedFiles === next.msg.generatedFiles &&
         prev.chat?.polls === next.chat?.polls &&
+        prev.currentUser === next.currentUser &&
+        prev.personas === next.personas &&
+        prev.onContextMenu === next.onContextMenu &&
+        prev.onVotePoll === next.onVotePoll &&
+        prev.onMentionClick === next.onMentionClick &&
         prev.highlightedMessageId === next.highlightedMessageId &&
         prev.language === next.language
     );
@@ -543,9 +552,13 @@ export default function MessageTimeline({
     const [lightboxImage, setLightboxImage] = useState(null);
     const [highlightedMessageId, setHighlightedMessageId] = useState(null);
     
-    const mentionParticipants = chat?.participants?.map((pid) => (
-        pid === 'user-me' ? currentUser : personas?.find((persona) => persona.id === pid)
-    )).filter(Boolean) || [];
+    const chatParticipants = chat?.participants;
+    const mentionParticipants = useMemo(
+        () => chatParticipants?.map((pid) => (
+            pid === 'user-me' ? currentUser : personas?.find((persona) => persona.id === pid)
+        )).filter(Boolean) || [],
+        [chatParticipants, currentUser, personas]
+    );
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
@@ -590,10 +603,13 @@ export default function MessageTimeline({
         };
     }, [focusMessageId, onFocusHandled]);
 
-    const streamingAIIds = new Set(
-        chat.messages
-            .filter(message => message.type === 'ai_stream')
-            .map(message => message.senderId)
+    const streamingAIIds = useMemo(
+        () => new Set(
+            chat.messages
+                .filter(message => message.type === 'ai_stream')
+                .map(message => message.senderId)
+        ),
+        [chat.messages]
     );
 
     return (

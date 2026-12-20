@@ -394,7 +394,7 @@ Version updates follow [Keep a Changelog](https://keepachangelog.com/) format in
 
 ### Working with Moments
 
-- Moments service: `src/features/moments/services/momentsService.js`
+- Moments service: `src/features/moments/services/momentsService.js` (`momentsContentService.js`, `momentsCloudService.js`, `momentsMediaService.js`, `momentsPostBuilder.js`, `characterEvents.js`)
 - AI auto-posting: Personas post based on location and personality
 - Smart interactions: AI likes/comments on user posts
 - Privacy settings: Public, Friends-only, Private
