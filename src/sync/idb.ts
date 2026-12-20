@@ -152,17 +152,36 @@ export async function putEntities(records: EntityRecord[]): Promise<void> {
   if (records.length === 0) return;
   await tx('entities', 'readwrite', (s) => {
     return new Promise<void>((resolve, reject) => {
-      let failed = false;
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      const txObj = s.transaction;
+      if (txObj) {
+        txObj.addEventListener('complete', () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        });
+        txObj.addEventListener('abort', () => {
+          fail(txObj.error ?? new Error('IndexedDB batch tx aborted'));
+        });
+        txObj.addEventListener('error', () => {
+          fail(txObj.error ?? new Error('IndexedDB batch tx error'));
+        });
+      }
       for (const r of records) {
         const req = s.put(r);
         req.onerror = () => {
-          if (!failed) {
-            failed = true;
-            reject(req.error ?? new Error('IndexedDB batch put failed'));
-          }
+          fail(req.error ?? new Error('IndexedDB batch put failed'));
         };
       }
-      resolve();
+      if (!txObj) {
+        resolve();
+      }
     });
   });
 }

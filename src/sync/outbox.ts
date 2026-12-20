@@ -142,7 +142,17 @@ async function flushOutboxOnce(
   let failed = 0;
   let conflicted = 0;
   for (const entry of queued) {
+    if (entry.state === 'failed' && entry.attempts >= MAX_RETRY_ATTEMPTS) {
+      continue;
+    }
     if (entry.attempts >= MAX_RETRY_ATTEMPTS) {
+      await persistEntry({
+        ...entry,
+        state: 'failed',
+        lastError: entry.lastError ?? `Exceeded max retry attempts (${MAX_RETRY_ATTEMPTS})`,
+        updatedAt: new Date().toISOString(),
+      });
+      failed += 1;
       continue;
     }
     const updated: OutboxEntry = {

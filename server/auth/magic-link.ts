@@ -9,11 +9,21 @@ import { randomBytes } from 'node:crypto';
 import { isProduction, serverEnv } from '../config.js';
 
 const TTL_SEC = 15 * 60;
+const MAX_NONCES = 10_000;
 const nonces = new Map<string, { email: string; expiresAt: number }>();
 
 function pruneExpiredNonces(now = Date.now()): void {
   for (const [k, v] of nonces) {
     if (v.expiresAt <= now) nonces.delete(k);
+  }
+  if (nonces.size > MAX_NONCES) {
+    const overflow = nonces.size - MAX_NONCES;
+    let removed = 0;
+    for (const k of nonces.keys()) {
+      nonces.delete(k);
+      removed += 1;
+      if (removed >= overflow) break;
+    }
   }
 }
 

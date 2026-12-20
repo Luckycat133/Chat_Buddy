@@ -17,6 +17,7 @@ export function escapeHtmlEntities(input) {
 }
 
 export function sanitizeHTML(input) {
+    if (typeof input !== 'string') return '';
     return escapeHtmlEntities(input);
 }
 
