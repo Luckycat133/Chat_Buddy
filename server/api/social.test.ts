@@ -407,6 +407,94 @@ describe('invite links', () => {
       .where(eq(contactInvites.id, id));
     expect(inviteRow?.status).toBe('accepted');
   });
+
+  it('redeeming an invite against an already-accepted relationship emits idempotent audit events', async () => {
+    const existingRelId = await seedRelationship('accepted');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { id: inviteId, code } = created.json();
+
+    const first = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ relationshipId: existingRelId, idempotent: true });
+
+    const eventsAfterFirst = await db
+      .select({ type: worldEvents.type, idempotencyKey: worldEvents.idempotencyKey })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_accepted:invite:${inviteId}`));
+    expect(eventsAfterFirst).toHaveLength(1);
+    expect(eventsAfterFirst[0]?.type).toBe('friendship_accepted');
+
+    const reqEvents = await db
+      .select({ type: worldEvents.type })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_requested:invite:${inviteId}`));
+    expect(reqEvents).toHaveLength(1);
+    expect(reqEvents[0]?.type).toBe('friendship_requested');
+
+    const second = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toEqual({ relationshipId: existingRelId, idempotent: true });
+
+    const eventsAfterSecond = await db
+      .select({ id: worldEvents.id })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_accepted:invite:${inviteId}`));
+    expect(eventsAfterSecond).toHaveLength(1);
+  });
+
+  it('concurrent redemption against an already-accepted relationship leaves single invite claim and events', async () => {
+    const existingRelId = await seedRelationship('accepted');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { id: inviteId, code } = created.json();
+    const third = await seedHuman('人类丙');
+
+    const [resB, resC] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(tokenB),
+        payload: { code },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(third.token),
+        payload: { code },
+      }),
+    ]);
+
+    const statuses = [resB.statusCode, resC.statusCode].sort();
+    expect(statuses).toEqual([200, 409]);
+    expect(resB.json().relationshipId).toBe(existingRelId);
+
+    const acceptedEvents = await db
+      .select({ id: worldEvents.id })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_accepted:invite:${inviteId}`));
+    expect(acceptedEvents).toHaveLength(1);
+  });
 });
 
 describe('block, report, and unfriend are distinct', () => {

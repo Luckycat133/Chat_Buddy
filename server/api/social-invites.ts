@@ -144,6 +144,38 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
         return claimed ?? null;
       };
 
+      const emitInviteWorldEvents = async (): Promise<void> => {
+        await tx
+          .insert(worldEvents)
+          .values([
+            {
+              id: requestedEventId,
+              socialGraphId: current.socialGraphId,
+              type: 'friendship_requested',
+              actorId: ctx.actorId,
+              subjectActorIds: [current.createdByActorId, ctx.actorId],
+              payload: { inviteId: current.id, via: 'invite_code' },
+              visibilityPolicy: {
+                participants: [current.createdByActorId, ctx.actorId],
+              },
+              idempotencyKey: `friend_requested:invite:${current.id}`,
+            },
+            {
+              id: acceptedEventId,
+              socialGraphId: current.socialGraphId,
+              type: 'friendship_accepted',
+              actorId: current.createdByActorId,
+              subjectActorIds: [current.createdByActorId, ctx.actorId],
+              payload: { inviteId: current.id, via: 'invite_code' },
+              visibilityPolicy: {
+                participants: [current.createdByActorId, ctx.actorId],
+              },
+              idempotencyKey: `friend_accepted:invite:${current.id}`,
+            },
+          ])
+          .onConflictDoNothing();
+      };
+
       if (existing && existing.state === 'accepted') {
         const claimed = await claimInvite(existing.id);
         if (!claimed) {
@@ -157,6 +189,7 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
           }
           throw new ApiError(ApiErrorCodes.Conflict, 'Invite code is not redeemable');
         }
+        await emitInviteWorldEvents();
         return { relationshipId: existing.id, idempotent: true };
       }
 
@@ -214,35 +247,7 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
         .set({ relationshipId })
         .where(eq(contactInvites.id, current.id));
 
-      await tx
-        .insert(worldEvents)
-        .values([
-          {
-            id: requestedEventId,
-            socialGraphId: current.socialGraphId,
-            type: 'friendship_requested',
-            actorId: ctx.actorId,
-            subjectActorIds: [current.createdByActorId, ctx.actorId],
-            payload: { inviteId: current.id, via: 'invite_code' },
-            visibilityPolicy: {
-              participants: [current.createdByActorId, ctx.actorId],
-            },
-            idempotencyKey: `friend_requested:invite:${current.id}`,
-          },
-          {
-            id: acceptedEventId,
-            socialGraphId: current.socialGraphId,
-            type: 'friendship_accepted',
-            actorId: current.createdByActorId,
-            subjectActorIds: [current.createdByActorId, ctx.actorId],
-            payload: { inviteId: current.id, via: 'invite_code' },
-            visibilityPolicy: {
-              participants: [current.createdByActorId, ctx.actorId],
-            },
-            idempotencyKey: `friend_accepted:invite:${current.id}`,
-          },
-        ])
-        .onConflictDoNothing();
+      await emitInviteWorldEvents();
 
       return { relationshipId, idempotent: false };
     });

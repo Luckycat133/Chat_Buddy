@@ -3,9 +3,12 @@ import llmsFull from '../../llms-full.txt?raw';
 import {
     BACKUP_CONSTANTS,
     DEFAULT_CONFIG,
+    INDEXED_DB_SCHEMAS,
     PROVIDER_DEFAULTS,
+    buildWebV2Backup,
     clearConfig,
     clearAllAppData,
+    exportAllData,
     getConfig,
     getProfiles,
     importData,
@@ -239,6 +242,57 @@ describe('apiConfig', () => {
             temperature: 0.7,
         });
         expect(profiles[0].config).not.toHaveProperty('apiKey');
+    });
+
+    it('test_when_get_config_reads_clean_persisted_config_should_not_rewrite_local_storage', () => {
+        localStorage.setItem('chat-buddy:api-config', JSON.stringify({
+            baseUrl: 'https://api.example.com/v1',
+            model: 'gpt-4o',
+            temperature: 0.4,
+        }));
+        const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+
+        const config = getConfig();
+
+        expect(config).toMatchObject({
+            baseUrl: 'https://api.example.com/v1',
+            model: 'gpt-4o',
+            temperature: 0.4,
+        });
+        expect(setItemSpy).not.toHaveBeenCalled();
+        setItemSpy.mockRestore();
+    });
+
+    it('test_when_legacy_config_has_api_key_should_strip_and_rewrite_once', () => {
+        localStorage.setItem('chat-buddy:api-config', JSON.stringify({
+            baseUrl: 'https://legacy.example.com/v1',
+            apiKey: 'sk-legacy-once',
+            model: 'gpt-4o',
+        }));
+        const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+
+        getConfig();
+        expect(setItemSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(localStorage.getItem('chat-buddy:api-config'))).not.toHaveProperty('apiKey');
+
+        setItemSpy.mockClear();
+        getConfig();
+        expect(setItemSpy).not.toHaveBeenCalled();
+        setItemSpy.mockRestore();
+    });
+
+    it('test_when_schemas_and_backup_helpers_exported_should_match_expected_contracts', async () => {
+        expect(Array.isArray(INDEXED_DB_SCHEMAS)).toBe(true);
+        expect(INDEXED_DB_SCHEMAS.map((s) => s.dbName)).toContain('chat-buddy-main');
+        expect(typeof buildWebV2Backup).toBe('function');
+        expect(typeof exportAllData).toBe('function');
+
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true });
+        const backup = await buildWebV2Backup();
+        expect(backup._meta.version).toBe(BACKUP_CONSTANTS.currentVersion);
+        expect(backup._meta.app).toBe('Chat Buddy');
+        Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true });
     });
 
     it('test_when_clear_all_data_should_remove_session_api_key', async () => {
