@@ -185,30 +185,34 @@ describe('onboarding initial world-event snapshot', () => {
   });
 
   it('rolls the conversation back when its world event cannot commit', async () => {
-    await db.execute(sql.raw('DROP TABLE world_events'));
+    await db.execute(sql.raw('ALTER TABLE world_events RENAME TO world_events_dropped_for_test'));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/onboarding/advance',
-      headers: bearer(ownerToken),
-      payload: { to: 'learn_name' },
-    });
-    expect(response.statusCode).toBe(500);
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/v1/onboarding/advance',
+        headers: bearer(ownerToken),
+        payload: { to: 'learn_name' },
+      });
+      expect(response.statusCode).toBe(500);
 
-    const convoRows = await db
-      .select({ id: conversations.id })
-      .from(conversationMembers)
-      .innerJoin(
-        conversations,
-        eq(conversationMembers.conversationId, conversations.id),
-      )
-      .where(
-        and(
-          eq(conversationMembers.actorId, seed.humanActorId),
-          sql`${conversations.publicName} LIKE 'onboarding:%'`,
-        ),
-      );
-    expect(convoRows).toHaveLength(0);
+      const convoRows = await db
+        .select({ id: conversations.id })
+        .from(conversationMembers)
+        .innerJoin(
+          conversations,
+          eq(conversationMembers.conversationId, conversations.id),
+        )
+        .where(
+          and(
+            eq(conversationMembers.actorId, seed.humanActorId),
+            sql`${conversations.publicName} LIKE 'onboarding:%'`,
+          ),
+        );
+      expect(convoRows).toHaveLength(0);
+    } finally {
+      await db.execute(sql.raw('ALTER TABLE world_events_dropped_for_test RENAME TO world_events'));
+    }
   });
 
   it('does not duplicate the event on repeated advance or expose it to another actor', async () => {

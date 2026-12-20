@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Harden offline outbox serialization, retry/failure handling, and IndexedDB cache tests.
 - Align account export truncation metadata and auth documentation.
+- Isolate onboarding world-event rollback test table mutation and keep server test checks clean.
 
 ---
 
