@@ -35,6 +35,24 @@ export interface OutboxResult {
 
 const inFlightFlushes = new Map<string, Promise<OutboxResult>>();
 const pendingRerunAccounts = new Set<string>();
+const accountQueues = new Map<string, Promise<void>>();
+const MAX_RETRY_ATTEMPTS = 5;
+
+function serializeAccountOp<T>(accountId: string, op: () => Promise<T>): Promise<T> {
+  const prev = accountQueues.get(accountId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(op);
+  const marker = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  accountQueues.set(accountId, marker);
+  void marker.finally(() => {
+    if (accountQueues.get(accountId) === marker) {
+      accountQueues.delete(accountId);
+    }
+  });
+  return next;
+}
 
 /**
  * Submit a mutation. Returns immediately with `queued` state, schedules
@@ -48,6 +66,7 @@ export function enqueueMutation(args: {
   path: string;
   body: unknown;
   idempotencyKey: string;
+  onPersistError?: (err: unknown) => void;
 }): OutboxEntry {
   const now = new Date().toISOString();
   const entry: OutboxEntry = {
@@ -63,9 +82,9 @@ export function enqueueMutation(args: {
     createdAt: now,
     updatedAt: now,
   };
-  // Best-effort enqueue; if IndexedDB is unavailable, callers must surface.
-  void persistEntry(entry).catch((err) => {
+  void serializeAccountOp(args.accountId, () => persistEntry(entry)).catch((err) => {
     console.warn('[outbox] failed to persist queued entry', err);
+    args.onPersistError?.(err);
   });
   // Kick a flush on the next tick.
   setTimeout(() => {

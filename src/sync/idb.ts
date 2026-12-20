@@ -151,8 +151,23 @@ export async function putEntity(record: EntityRecord): Promise<void> {
 export async function putEntities(records: EntityRecord[]): Promise<void> {
   if (records.length === 0) return;
   await tx('entities', 'readwrite', (s) => {
-    for (const r of records) s.put(r);
-    return s.transaction as unknown as IDBRequest<void>;
+    return new Promise<void>((resolve, reject) => {
+      let remaining = records.length;
+      let failed = false;
+      for (const r of records) {
+        const req = s.put(r);
+        req.onsuccess = () => {
+          remaining -= 1;
+          if (!failed && remaining === 0) resolve();
+        };
+        req.onerror = () => {
+          if (!failed) {
+            failed = true;
+            reject(req.error ?? new Error('IndexedDB batch put failed'));
+          }
+        };
+      }
+    });
   });
 }
 

@@ -95,10 +95,12 @@ export function registerAccountRoutes(app: FastifyInstance): void {
               .select()
               .from(conversations)
               .where(inArray(conversations.id, conversationIds))
-              .limit(conversationIds.length)
+              .limit(Math.min(conversationIds.length, EXPORT_SECTION_LIMIT))
           : [];
       const truncated = {
-        conversations: convoMemberships.length >= EXPORT_SECTION_LIMIT,
+        conversations:
+          convoMemberships.length >= EXPORT_SECTION_LIMIT ||
+          conversationsMeta.length >= EXPORT_SECTION_LIMIT,
         friendRequests: friendReqs.length >= EXPORT_SECTION_LIMIT,
         relationships: rels.length >= EXPORT_SECTION_LIMIT,
         moments: myMoments.length >= EXPORT_SECTION_LIMIT,
