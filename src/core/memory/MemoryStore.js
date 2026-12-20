@@ -80,11 +80,13 @@ export class MemoryStore {
             const normalizedFact = fact.trim();
             if (!normalizedFact) return null;
 
-            // Deduplicate: check if a very similar fact already exists
+            // Deduplicate: check if an identical or near-identical fact already exists
             const existing = await this.getFactsByCharacter(characterId);
-            const isDuplicate = existing.some(
-                (m) => this._similarity(m.fact, normalizedFact) > 0.78
-            );
+            const normalizedCandidate = this._normalizeFactForComparison(normalizedFact);
+            const isDuplicate = existing.some((m) => {
+                if (m.fact === normalizedFact) return true;
+                return this._similarity(m.fact, normalizedFact, normalizedCandidate) > 0.78;
+            });
             if (isDuplicate) return null;
 
             const record = {

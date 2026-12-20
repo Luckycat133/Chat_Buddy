@@ -11,7 +11,7 @@ on:
     branches: [remake, main]
 
 env:
-  NODE_VERSION: '22'
+  NODE_VERSION: '22' # Matches verified local & CI runtime; align npm audit --audit-level=high separately if desired
 
 jobs:
   lint-typecheck-test:

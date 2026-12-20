@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> Branch `refactor/audit-20261220` (following `87d2991a` / `35ea7d68` / `325eade9`).
+
 - Harden offline outbox serialization, retry/failure handling, and IndexedDB cache tests.
 - Align account export truncation metadata and auth documentation.
 
