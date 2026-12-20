@@ -293,11 +293,26 @@ describe('realtime gateway authorization & server security', () => {
     for (const id of momentIds) {
       ws.send(JSON.stringify({ subscribe: `moment:${id}` }));
     }
-    await new Promise((r) => setTimeout(r, 200));
 
+    // authorizeChannel runs async DB lookups, so a channel only counts as delivered
+    // once it has moved from pendingChannels to channels. Broadcast too early (e.g.
+    // under CI coverage slowdown) under-counts. Poll until the delivered count is
+    // stable across 3 consecutive rounds before asserting the cap.
+    let lastCount = -1;
+    let stableRounds = 0;
     let deliveredCount = 0;
-    for (const id of momentIds) {
-      deliveredCount += broadcastEvent(`moment:${id}`, { id });
+    while (stableRounds < 3) {
+      await new Promise((r) => setTimeout(r, 100));
+      deliveredCount = 0;
+      for (const id of momentIds) {
+        deliveredCount += broadcastEvent(`moment:${id}`, { id });
+      }
+      if (deliveredCount === lastCount) {
+        stableRounds += 1;
+      } else {
+        stableRounds = 0;
+      }
+      lastCount = deliveredCount;
     }
     // Self channel occupies 1 slot, so at most MAX_CHANNELS_PER_CLIENT - 1 moment channels may be subscribed.
     expect(deliveredCount).toBe(MAX_CHANNELS_PER_CLIENT - 1);
