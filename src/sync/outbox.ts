@@ -31,6 +31,7 @@ export interface OutboxResult {
   accepted: number;
   failed: number;
   conflicted: number;
+  exhausted: number;
 }
 
 const inFlightFlushes = new Map<string, Promise<OutboxResult>>();
@@ -111,7 +112,7 @@ export async function flushOutbox(
   }
 
   const run = (async (): Promise<OutboxResult> => {
-    let totals: OutboxResult = { accepted: 0, failed: 0, conflicted: 0 };
+    let totals: OutboxResult = { accepted: 0, failed: 0, conflicted: 0, exhausted: 0 };
     try {
       do {
         pendingRerunAccounts.delete(accountId);
@@ -120,6 +121,7 @@ export async function flushOutbox(
           accepted: totals.accepted + batch.accepted,
           failed: totals.failed + batch.failed,
           conflicted: totals.conflicted + batch.conflicted,
+          exhausted: totals.exhausted + batch.exhausted,
         };
       } while (pendingRerunAccounts.has(accountId));
       return totals;
@@ -141,8 +143,10 @@ async function flushOutboxOnce(
   let accepted = 0;
   let failed = 0;
   let conflicted = 0;
+  let exhausted = 0;
   for (const entry of queued) {
     if (entry.state === 'failed' && entry.attempts >= MAX_RETRY_ATTEMPTS) {
+      exhausted += 1;
       continue;
     }
     if (entry.attempts >= MAX_RETRY_ATTEMPTS) {
@@ -192,7 +196,7 @@ async function flushOutboxOnce(
       }
     }
   }
-  return { accepted, failed, conflicted };
+  return { accepted, failed, conflicted, exhausted };
 }
 
 /* ---------------------------- internal helpers --------------------------- */
@@ -276,7 +280,15 @@ function cryptoRandomId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID();
   }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  throw new Error('Secure random UUID generator is unavailable');
 }
 
 // Read cursor is re-exported for callers that want to integrate sync.

@@ -6,7 +6,7 @@ const MAX_SCAN_BYTES = 16 * 1024 * 1024;
 
 // Require a token boundary and a plausible key body, rather than matching
 // ordinary CSS such as mask-origin or documentation placeholders like tvly-....
-const PROVIDER_KEY_PATTERN = /(?:^|[^A-Za-z0-9_])(?:sk-(?:or|cp)|tvly-)[A-Za-z0-9_-]{16,}/;
+const PROVIDER_KEY_PATTERN = /(?:^|[^A-Za-z0-9_])(?:sk-(?:or|cp|proj|ant)-|tvly-)[A-Za-z0-9_-]{16,}/;
 
 export function containsProviderKey(text) {
   return PROVIDER_KEY_PATTERN.test(text);

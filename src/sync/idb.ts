@@ -281,8 +281,11 @@ export async function purgeAllCachesForAccount(accountId: string): Promise<void>
         const cursor = r.result;
         if (cursor) {
           const v = cursor.value as EntityRecord;
-          const payload = v.payload as { accountId?: unknown } | null;
-          if (payload && payload.accountId === accountId) cursor.delete();
+          const payload = v.payload as { accountId?: unknown; userId?: unknown } | null;
+          const matchesAccount =
+            (payload && (payload.accountId === accountId || payload.userId === accountId)) ||
+            (v.table === 'accounts' && v.id === accountId);
+          if (matchesAccount) cursor.delete();
           cursor.continue();
         } else {
           resolve();

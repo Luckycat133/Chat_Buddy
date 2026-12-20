@@ -105,7 +105,10 @@ class ImageStorageService {
             const chatsKey = 'background:chat-backgrounds';
             const isInline = cfg => cfg?.type === 'custom' && typeof cfg.value === 'string' && cfg.value.startsWith('data:');
             const saveInline = async cfg => {
-                const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+                const suffix = typeof globalThis.crypto?.randomUUID === 'function'
+                    ? globalThis.crypto.randomUUID()
+                    : Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+                const id = `img-${Date.now()}-${suffix}`;
                 await this.saveImage(id, cfg.value);
                 return id;
             };
@@ -143,9 +146,18 @@ class ImageStorageService {
                     }
                 }
                 if (changed) storage.set(chatsKey, next);
+                const orphanCleanupErrors = [];
                 for (let i = 0; i < unused.length; i += 4) {
                     const batch = unused.slice(i, i + 4);
-                    await Promise.all(batch.map((id) => this.deleteImage(id)));
+                    const results = await Promise.allSettled(batch.map((id) => this.deleteImage(id)));
+                    results.forEach((res, idx) => {
+                        if (res.status === 'rejected') {
+                            orphanCleanupErrors.push({ id: batch[idx], reason: res.reason });
+                        }
+                    });
+                }
+                if (orphanCleanupErrors.length) {
+                    console.warn('[ImageStorageService] Orphan image cleanup errors:', orphanCleanupErrors);
                 }
             }
 
