@@ -152,14 +152,9 @@ export async function putEntities(records: EntityRecord[]): Promise<void> {
   if (records.length === 0) return;
   await tx('entities', 'readwrite', (s) => {
     return new Promise<void>((resolve, reject) => {
-      let remaining = records.length;
       let failed = false;
       for (const r of records) {
         const req = s.put(r);
-        req.onsuccess = () => {
-          remaining -= 1;
-          if (!failed && remaining === 0) resolve();
-        };
         req.onerror = () => {
           if (!failed) {
             failed = true;
@@ -167,6 +162,7 @@ export async function putEntities(records: EntityRecord[]): Promise<void> {
           }
         };
       }
+      resolve();
     });
   });
 }

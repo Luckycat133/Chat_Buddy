@@ -10,9 +10,19 @@ const HTML_ENTITY_MAP = {
 
 const HTML_ENTITY_RE = /[&<>"']/g;
 
+export function escapeHtmlEntities(input) {
+    if (input === null || input === undefined) return '';
+    const str = typeof input === 'string' ? input : String(input);
+    return str.replace(HTML_ENTITY_RE, (ch) => HTML_ENTITY_MAP[ch] || ch);
+}
+
 export function sanitizeHTML(input) {
-    if (typeof input !== 'string') return '';
-    return input.replace(HTML_ENTITY_RE, (ch) => HTML_ENTITY_MAP[ch] || ch);
+    return escapeHtmlEntities(input);
+}
+
+export function sanitizeMarkupWithPolicy(input, options) {
+    const str = input === null || input === undefined ? '' : String(input);
+    return DOMPurify.sanitize(str, options);
 }
 
 const PROTOCOL_RE = /^(https?:\/\/|mailto:|tel:|#|\/)/i;

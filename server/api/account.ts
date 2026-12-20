@@ -89,14 +89,22 @@ export function registerAccountRoutes(app: FastifyInstance): void {
       const conversationIds = Array.from(
         new Set(convoMemberships.map((m) => m.conversationId)),
       );
-      const conversationsMeta =
-        conversationIds.length > 0
-          ? await db
-              .select()
-              .from(conversations)
-              .where(inArray(conversations.id, conversationIds))
-              .limit(Math.min(conversationIds.length, EXPORT_SECTION_LIMIT))
-          : [];
+      const CONVERSATION_QUERY_CHUNK_SIZE = 200;
+      const conversationsMeta = [];
+      for (
+        let i = 0;
+        i < conversationIds.length && conversationsMeta.length < EXPORT_SECTION_LIMIT;
+        i += CONVERSATION_QUERY_CHUNK_SIZE
+      ) {
+        const chunk = conversationIds.slice(i, i + CONVERSATION_QUERY_CHUNK_SIZE);
+        const remaining = EXPORT_SECTION_LIMIT - conversationsMeta.length;
+        const rows = await db
+          .select()
+          .from(conversations)
+          .where(inArray(conversations.id, chunk))
+          .limit(Math.min(chunk.length, remaining));
+        conversationsMeta.push(...rows);
+      }
       const truncated = {
         conversations:
           convoMemberships.length >= EXPORT_SECTION_LIMIT ||

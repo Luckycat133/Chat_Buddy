@@ -142,6 +142,9 @@ async function flushOutboxOnce(
   let failed = 0;
   let conflicted = 0;
   for (const entry of queued) {
+    if (entry.attempts >= MAX_RETRY_ATTEMPTS) {
+      continue;
+    }
     const updated: OutboxEntry = {
       ...entry,
       state: 'sending',
