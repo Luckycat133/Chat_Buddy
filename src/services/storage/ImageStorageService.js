@@ -143,7 +143,10 @@ class ImageStorageService {
                     }
                 }
                 if (changed) storage.set(chatsKey, next);
-                for (const id of unused) await this.deleteImage(id);
+                for (let i = 0; i < unused.length; i += 4) {
+                    const batch = unused.slice(i, i + 4);
+                    await Promise.all(batch.map((id) => this.deleteImage(id)));
+                }
             }
 
             // A newer inline image (or failed config write) needs another attempt.

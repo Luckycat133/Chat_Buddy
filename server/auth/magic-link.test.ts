@@ -66,13 +66,16 @@ describe('server/auth/magic-link', () => {
     }
 
     for (let i = 0; i < 5; i += 1) {
-      expect(consumeMagicLink(issuedTokens[i])).toBeNull();
+      const evictedToken = issuedTokens[i];
+      expect(evictedToken).toBeDefined();
+      expect(consumeMagicLink(evictedToken!)).toBeNull();
     }
 
-    const latestToken = issuedTokens[issuedTokens.length - 1];
-    expect(consumeMagicLink(latestToken)).toEqual({
+    const latestToken = issuedTokens.at(-1);
+    expect(latestToken).toBeDefined();
+    expect(consumeMagicLink(latestToken!)).toEqual({
       email: `user-${total - 1}@example.com`,
     });
-    expect(consumeMagicLink(latestToken)).toBeNull();
+    expect(consumeMagicLink(latestToken!)).toBeNull();
   });
 });
