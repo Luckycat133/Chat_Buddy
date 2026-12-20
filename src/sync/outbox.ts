@@ -250,9 +250,9 @@ async function loadAllEntries(accountId: string): Promise<OutboxEntry[]> {
     const store = transaction.objectStore('outbox');
     const r = store.getAll();
     r.onsuccess = () => {
-      const rows = (r.result as OutboxEntry[]).filter(
-        (e) => e.accountId === accountId,
-      );
+      const rows = (r.result as OutboxEntry[])
+        .filter((e) => e.accountId === accountId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       resolve(rows);
     };
     r.onerror = () => reject(r.error);
