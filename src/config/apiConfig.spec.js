@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import llmsFull from '../../llms-full.txt?raw';
 import {
+    BACKUP_CONSTANTS,
+    DEFAULT_CONFIG,
+    PROVIDER_DEFAULTS,
     clearConfig,
     clearAllAppData,
     getConfig,
     getProfiles,
     importData,
+    isConfigured,
+    loadProfile,
+    deleteProfile,
     saveConfig,
     saveProfile,
+    validateConfig,
+    validateConfigInput,
 } from './apiConfig';
 
 function createMemoryIndexedDB() {
@@ -412,5 +420,48 @@ describe('apiConfig', () => {
         })], 'backup.json', { type: 'application/json' });
 
         await expect(importData(file)).rejects.toThrow('invalid_backup_base_url');
+    });
+
+    it('exposes frozen provider defaults and backup constants', () => {
+        expect(Object.isFrozen(PROVIDER_DEFAULTS)).toBe(true);
+        expect(Object.isFrozen(DEFAULT_CONFIG)).toBe(true);
+        expect(Object.isFrozen(BACKUP_CONSTANTS)).toBe(true);
+        expect(BACKUP_CONSTANTS.currentVersion).toBe(2);
+    });
+
+    it('validates config inputs and rejects unsafe base URLs', () => {
+        expect(validateConfigInput(null)).toEqual({ valid: false, error: 'missing_fields' });
+        expect(validateConfigInput({ baseUrl: 'https://api.example.com/v1', model: 'gpt-4o' })).toEqual({
+            valid: false,
+            error: 'missing_fields',
+        });
+        expect(validateConfigInput({
+            baseUrl: 'http://remote.invalid/v1',
+            apiKey: 'sk-test',
+            model: 'gpt-4o',
+        })).toEqual({ valid: false, error: 'invalid_backup_base_url' });
+        expect(validateConfigInput({
+            baseUrl: 'https://api.example.com/v1',
+            apiKey: 'sk-test',
+            model: 'gpt-4o',
+        })).toEqual({ valid: true });
+    });
+
+    it('supports profile lifecycle and isConfigured checks', () => {
+        expect(isConfigured()).toBe(false);
+        saveProfile('Work', { baseUrl: 'https://work.example.com/v1', apiKey: 'sk-work', model: 'gpt-4o' });
+        expect(getProfiles()).toHaveLength(1);
+        loadProfile('Work');
+        expect(getConfig()).toMatchObject({ baseUrl: 'https://work.example.com/v1', model: 'gpt-4o', apiKey: '' });
+        expect(isConfigured()).toBe(false);
+        saveConfig({ baseUrl: 'https://work.example.com/v1', apiKey: 'sk-work', model: 'gpt-4o' });
+        expect(isConfigured()).toBe(true);
+        deleteProfile('Work');
+        expect(getProfiles()).toHaveLength(0);
+    });
+
+    it('returns missing_fields from validateConfig without calling network', async () => {
+        const result = await validateConfig({ baseUrl: '', apiKey: '', model: '' });
+        expect(result).toEqual({ valid: false, error: 'missing_fields' });
     });
 });

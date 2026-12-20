@@ -15,12 +15,23 @@ const PROFILES_KEY = 'api-profiles';
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
 const SESSION_API_KEY_KEY = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
 const BLOCK_ENV_API_KEY_SENTINEL = '__CHAT_BUDDY_BLOCK_ENV_API_KEY__';
-const CURRENT_BACKUP_VERSION = 2;
-const MAX_BACKUP_SIZE_BYTES = 50 * 1024 * 1024;
-const MAX_BACKUP_RECORDS_PER_STORE = 100000;
+
+export const BACKUP_CONSTANTS = Object.freeze({
+    currentVersion: 2,
+    maxSizeBytes: 50 * 1024 * 1024,
+    maxRecordsPerStore: 100000,
+    storagePrefix: LOCAL_STORAGE_PREFIX,
+    maxKeyLength: 200,
+    maxBaseUrlLength: 2048,
+    validationTimeoutMs: 15000,
+});
+
+const CURRENT_BACKUP_VERSION = BACKUP_CONSTANTS.currentVersion;
+const MAX_BACKUP_SIZE_BYTES = BACKUP_CONSTANTS.maxSizeBytes;
+const MAX_BACKUP_RECORDS_PER_STORE = BACKUP_CONSTANTS.maxRecordsPerStore;
 const PERSISTED_CONFIG_KEYS = ['baseUrl', 'model', 'temperature', 'maxTokens', 'timeout', 'maxRetries'];
 
-const INDEXED_DB_SCHEMAS = [
+export const INDEXED_DB_SCHEMAS = [
     mainStoreSchema,
     {
         dbName: 'chat-buddy-images',
@@ -71,17 +82,21 @@ const INDEXED_DB_SCHEMAS = [
 ];
 
 /** Sensible defaults — chat works out-of-the-box with just URL + key + model */
-const DEFAULT_CONFIG = {
-    baseUrl: '',
-    apiKey: '',
-    model: '',
+export const PROVIDER_DEFAULTS = Object.freeze({
     temperature: 0.8,
     maxTokens: null,      // null = let provider decide
     timeout: 60000,       // 60 s
     // A failed chat request is surfaced with an explicit retry button. Hidden
     // automatic retries would spend another provider request without consent.
     maxRetries: 0,
-};
+});
+
+export const DEFAULT_CONFIG = Object.freeze({
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    ...PROVIDER_DEFAULTS,
+});
 
 let sessionApiKeyCache = null;
 
@@ -267,13 +282,29 @@ export function loadProfile(name) {
 
 // ─── Validation ─────────────────────────────────────────────
 
+export function validateConfigInput(config) {
+    if (!config || typeof config !== 'object') {
+        return { valid: false, error: 'missing_fields' };
+    }
+    if (!config.baseUrl || !config.apiKey || !config.model) {
+        return { valid: false, error: 'missing_fields' };
+    }
+    try {
+        assertSafeBaseUrl(config.baseUrl);
+    } catch (err) {
+        return { valid: false, error: err?.message || 'invalid_backup_base_url' };
+    }
+    return { valid: true };
+}
+
 /**
  * Test API connectivity with a minimal chat completion.
  * Returns { valid: boolean, error?: string, latency?: number }
  */
 export async function validateConfig(config) {
-    if (!config.baseUrl || !config.apiKey || !config.model) {
-        return { valid: false, error: 'missing_fields' };
+    const inputCheck = validateConfigInput(config);
+    if (!inputCheck.valid) {
+        return { valid: false, error: inputCheck.error };
     }
 
     // Use APIClient so relative baseUrls (e.g. /proxy/perplexity) go through
@@ -282,7 +313,7 @@ export async function validateConfig(config) {
 
     const client = new APIClient({
         baseURL: normalizedBase,
-        timeout: 15000,
+        timeout: BACKUP_CONSTANTS.validationTimeoutMs,
         maxRetries: 0,
         headers: {
             'Content-Type': 'application/json',

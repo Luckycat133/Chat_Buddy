@@ -1,0 +1,717 @@
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeSlideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-24px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.998);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pageExit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.998);
+  }
+}
+
+@keyframes scaleSpring {
+  from {
+    transform: scale(0.96);
+    opacity: 0;
+  }
+
+  /* Subtler bounce */
+  50% {
+    transform: scale(1.01);
+  }
+
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes floatSoft {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes shimmerGlow {
+
+  0%,
+  100% {
+    box-shadow: var(--shadow-sm);
+    opacity: 1;
+  }
+
+  50% {
+    box-shadow: var(--shadow-glow);
+    opacity: 0.9;
+  }
+}
+
+@keyframes aurora-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+
+  50% {
+    background-position: 100% 50%;
+  }
+
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes rainFall {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0.7;
+  }
+
+  100% {
+    transform: translateY(100vh);
+    opacity: 0;
+  }
+}
+
+@keyframes gradientFlow {
+
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+.animate-fade-slide-up {
+  animation: fadeSlideUp var(--duration-slower) var(--ease-smooth) forwards;
+}
+
+.animate-fade-slide-down {
+  animation: fadeSlideDown var(--duration-slower) var(--ease-smooth) forwards;
+}
+
+.animate-scale-spring {
+  animation: scaleSpring var(--duration-slow) var(--ease-spring) forwards;
+}
+
+.animate-float {
+  /* Slower float for calmness */
+  animation: floatSoft 6s ease-in-out infinite;
+}
+
+.animate-aurora {
+  background-size: 200% 200%;
+  background-size: 200% 200%;
+  animation: aurora-shift 10s ease infinite;
+}
+
+.animate-page-enter {
+  animation: pageEnter var(--duration-normal) var(--ease-smooth) forwards;
+}
+
+.animate-page-exit {
+  animation: pageExit var(--duration-normal) var(--ease-smooth) forwards;
+}
+
+.page-transitioning {
+  opacity: 0.96;
+  transform: translateY(2px) scale(0.999);
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-shimmer {
+  background: linear-gradient(90deg,
+      var(--color-gray-200) 25%,
+      var(--color-gray-100) 50%,
+      var(--color-gray-200) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
+
+.dark .animate-shimmer {
+  background: linear-gradient(90deg,
+      var(--color-gray-800) 25%,
+      var(--color-gray-700) 50%,
+      var(--color-gray-800) 75%);
+  background-size: 200% 100%;
+}
+
+@keyframes messageIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-message-in {
+  animation: messageIn var(--duration-slow) var(--ease-smooth) forwards;
+}
+
+/* Typing Dots */
+@keyframes beat {
+
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+
+  50% {
+    transform: scale(0.6);
+    opacity: 0.5;
+  }
+}
+
+.typing-dot {
+  animation: beat 1.4s infinite ease-in-out;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: var(--gradient-aurora);
+  border-radius: 50%;
+  margin: 0 3px;
+}
+
+.typing-dot:nth-child(1) {
+  animation-delay: 0s;
+}
+
+.typing-dot:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.typing-dot:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+/* Stagger Utilities */
+.stagger-1 {
+  animation-delay: 50ms;
+}
+
+.stagger-2 {
+  animation-delay: 100ms;
+}
+
+.stagger-3 {
+  animation-delay: 150ms;
+}
+
+
+
+/* Bouncy message bubble entrance */
+@keyframes bubbleIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.bubble-enter {
+  animation: bubbleIn var(--duration-slow) var(--ease-spring) forwards;
+}
+
+/* Staggered message entries */
+.bubble-enter-1 {
+  animation-delay: 0ms;
+}
+
+.bubble-enter-2 {
+  animation-delay: 80ms;
+}
+
+.bubble-enter-3 {
+  animation-delay: 160ms;
+}
+
+.bubble-enter-4 {
+  animation-delay: 240ms;
+}
+
+/* Wave typing indicator */
+@keyframes typingWave {
+
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+  }
+
+  30% {
+    transform: translateY(-8px);
+  }
+}
+
+.typing-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 16px;
+}
+
+.typing-wave-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--gradient-aurora);
+  border-radius: 50%;
+  animation: typingWave 1.4s ease-in-out infinite;
+}
+
+.typing-wave-dot:nth-child(1) {
+  animation-delay: 0s;
+}
+
+.typing-wave-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-wave-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* ========================================
+   CHARACTER GLOW UTILITIES
+   ======================================== */
+
+/* Base character glow effect */
+.character-glow {
+  position: relative;
+}
+
+.character-glow::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: inherit;
+  background: var(--character-glow, var(--character-default-glow));
+  filter: blur(var(--blur-medium));
+  opacity: 0;
+  transition: opacity var(--duration-slow) ease;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.character-glow:hover::before,
+.character-glow.glow-active::before {
+  opacity: 1;
+}
+
+/* Character-specific glow classes */
+.glow-rem {
+  --character-glow: var(--character-rem-glow);
+}
+
+.glow-zerotwo {
+  --character-glow: var(--character-zerotwo-glow);
+}
+
+.glow-miku {
+  --character-glow: var(--character-miku-glow);
+}
+
+.glow-gojo {
+  --character-glow: var(--character-gojo-glow);
+}
+
+.glow-rin {
+  --character-glow: var(--character-rin-glow);
+}
+
+.glow-naruto {
+  --character-glow: var(--character-naruto-glow);
+}
+
+.glow-l {
+  --character-glow: var(--character-l-glow);
+}
+
+.glow-asuna {
+  --character-glow: var(--character-asuna-glow);
+}
+
+/* Ambient glow behind AI message bubbles */
+.message-bubble-ai {
+  position: relative;
+}
+
+.message-bubble-ai::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--character-glow, var(--character-default-glow));
+  filter: blur(var(--blur-heavy));
+  opacity: 0.5;
+  z-index: -1;
+  pointer-events: none;
+  transition: opacity var(--duration-normal) ease;
+}
+
+.message-bubble-ai:hover::after {
+  opacity: 0.7;
+}
+
+/* In light mode, suppress dark-ish glow artifacts for readability */
+html:not(.dark) .message-bubble-ai::after {
+  opacity: 0;
+}
+
+html:not(.dark) .character-glow::before {
+  opacity: 0;
+}
+
+/* ========================================
+   MESSAGE BUBBLE HOVER EFFECTS
+   ======================================== */
+
+.message-bubble-hover {
+  transition:
+    transform var(--duration-normal) var(--ease-spring),
+    box-shadow var(--duration-normal) ease;
+}
+
+.message-bubble-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+/* Avatar pulse on new message */
+@keyframes avatarPulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--character-glow, var(--color-primary-glow));
+  }
+
+  70% {
+    box-shadow: 0 0 0 10px transparent;
+  }
+
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.avatar-pulse {
+  animation: avatarPulse 1s ease-out;
+}
+
+/* ========================================
+   THEME TRANSITION
+   Smooth cross-fade when switching light ↔ dark
+   ======================================== */
+
+/* Base transition on theme-sensitive properties */
+.theme-transitioning,
+.theme-transitioning *,
+.theme-transitioning *::before,
+.theme-transitioning *::after {
+  transition:
+    background-color var(--duration-slow) var(--ease-default),
+    color var(--duration-slow) var(--ease-default),
+    border-color var(--duration-slow) var(--ease-default),
+    box-shadow var(--duration-slow) var(--ease-default),
+    fill var(--duration-slow) var(--ease-default),
+    stroke var(--duration-slow) var(--ease-default) !important;
+}
+
+/* View Transitions API — progressive enhancement */
+@supports (view-transition-name: none) {
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: var(--duration-slow);
+    animation-timing-function: var(--ease-smooth);
+  }
+
+  ::view-transition-old(root) {
+    animation-name: fadeOut;
+  }
+
+  ::view-transition-new(root) {
+    animation-name: fadeIn;
+  }
+}
+
+@keyframes fadeOut {
+  to {
+    opacity: 0;
+  }
+}
+
+/* ========================================
+   ANIMATION INTENSITY LEVELS
+   Applied via .anim-none / .anim-subtle / .anim-standard / .anim-intense
+   ======================================== */
+
+/* None — disable all decorative animations */
+.anim-none .bubble-enter,
+.anim-none .animate-message-in,
+.anim-none .animate-fade-slide-up,
+.anim-none .animate-fade-slide-down,
+.anim-none .animate-scale-spring,
+.anim-none .animate-float,
+.anim-none .animate-aurora,
+.anim-none .typing-dot,
+.anim-none .typing-wave-dot {
+  animation: none !important;
+}
+
+.anim-none .hover-lift:hover,
+.anim-none .hover-scale:hover,
+.anim-none .message-bubble-hover:hover {
+  transform: none !important;
+}
+
+.anim-none .character-glow::before,
+.anim-none .message-bubble-ai::after {
+  display: none;
+}
+
+/* Subtle — reduced durations, no glow */
+.anim-subtle .bubble-enter,
+.anim-subtle .animate-message-in {
+  animation-duration: var(--duration-fast) !important;
+}
+
+.anim-subtle .animate-fade-slide-up,
+.anim-subtle .animate-fade-slide-down {
+  animation-duration: var(--duration-normal) !important;
+}
+
+.anim-subtle .hover-lift:hover {
+  transform: translateY(-2px) !important;
+}
+
+.anim-subtle .message-bubble-ai::after {
+  opacity: 0.2;
+}
+
+.anim-subtle .character-glow::before {
+  opacity: 0 !important;
+}
+
+/* Standard — default, no overrides needed */
+
+/* Intense — amplified effects */
+.anim-intense .bubble-enter {
+  animation-duration: var(--duration-slower) !important;
+}
+
+.anim-intense .hover-lift:hover {
+  transform: translateY(-6px) scale(1.02) !important;
+}
+
+.anim-intense .message-bubble-ai::after {
+  opacity: 0.7;
+  filter: blur(var(--blur-crystal));
+}
+
+.anim-intense .character-glow:hover::before,
+.anim-intense .character-glow.glow-active::before {
+  opacity: 1;
+  filter: blur(var(--blur-heavy));
+}
+
+.anim-intense .message-bubble-hover:hover {
+  transform: translateY(-3px) scale(1.01) !important;
+}
+
+/* ========================================
+   MESSAGE BUBBLE STYLE VARIANTS
+   Applied via data-bubble-style attribute on message containers
+   ======================================== */
+
+   ======================================== */
+
+@keyframes characterIntro {
+  0% {
+    opacity: 0;
+    transform: scale(0.8) translateY(20px);
+    filter: blur(8px);
+  }
+
+  40% {
+    opacity: 1;
+    filter: blur(0);
+  }
+
+  60% {
+    transform: scale(1.05) translateY(-4px);
+  }
+
+  80% {
+    transform: scale(0.98) translateY(1px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0);
+  }
+}
+
+.character-intro {
+  animation: characterIntro var(--duration-slower) var(--ease-smooth) forwards;
+}
+
+/* Character intro glow pulse */
+@keyframes introGlow {
+  0% {
+    box-shadow: 0 0 0 0 var(--character-glow, var(--color-primary-glow));
+  }
+
+  50% {
+    box-shadow: 0 0 30px 10px var(--character-glow, var(--color-primary-glow));
+  }
+
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.character-intro-glow {
+  animation: introGlow 1.2s var(--ease-smooth) forwards;
+}
+
+/* ========================================
+   ACCESSIBILITY: Reduced Motion
+   ======================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .bubble-enter,
+  .animate-message-in,
+  .typing-dot,
+  .typing-wave-dot,
+  .animate-aurora,
+  .animate-float,
+  .hover-lift,
+  .message-bubble-hover {
+    animation: none !important;
+    transition: opacity 0.2s ease !important;
+  }
+
+  .character-glow::before,
+  .message-bubble-ai::after {
+    display: none;
+  }
+
+  /* Disable theme transition animation */
+  .theme-transitioning,
+  .theme-transitioning *,
+  .theme-transitioning *::before,
+  .theme-transitioning *::after {
+    transition: none !important;
+  }
+
+  .page-transitioning {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
+/* ========================================
+   PAGE LAYOUT COMPONENTS
+   Unified page containers and headers
+   ======================================== */
+
+
+/* Reduced motion preference */
+@media (prefers-reduced-motion: reduce) {
+  .setting-item,
+  .control-card {
+    transition: none !important;
+  }
+
+  .setting-item:hover,
+  .control-card:hover {
+    transform: none !important;
+  }
+}
+
+/* ========================================
+   SETTINGS GROUP CONTAINER
+   Wraps a list of setting items
+   ======================================== */

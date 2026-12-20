@@ -294,19 +294,22 @@ export function registerSocialRoutes(app: FastifyInstance): void {
       return { ok: true, idempotent: true };
     }
     // Unblock severs the friendship (state deleted); re-request is allowed.
-    await db
-      .update(relationships)
-      .set({ state: 'deleted', updatedAt: new Date() })
-      .where(eq(relationships.id, existing.id));
-    await db.insert(worldEvents).values({
-      id: newId<string>(),
-      socialGraphId: ctx.socialGraphId || DEFAULT_GRAPH_ID,
-      type: 'relationship_changed',
-      actorId: ctx.actorId,
-      subjectActorIds: [ctx.actorId, params.actorId],
-      payload: { from: 'blocked', to: 'deleted' },
-      visibilityPolicy: { participants: [ctx.actorId] },
-      idempotencyKey: `actor_unblocked:${ctx.actorId}:${params.actorId}`,
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(relationships)
+        .set({ state: 'deleted', updatedAt: now })
+        .where(eq(relationships.id, existing.id));
+      await tx.insert(worldEvents).values({
+        id: newId<string>(),
+        socialGraphId: ctx.socialGraphId || DEFAULT_GRAPH_ID,
+        type: 'relationship_changed',
+        actorId: ctx.actorId,
+        subjectActorIds: [ctx.actorId, params.actorId],
+        payload: { from: 'blocked', to: 'deleted' },
+        visibilityPolicy: { participants: [ctx.actorId] },
+        idempotencyKey: `actor_unblocked:${ctx.actorId}:${params.actorId}`,
+      });
     });
     return { ok: true, idempotent: false };
   });

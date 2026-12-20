@@ -125,52 +125,145 @@ export function registerSocialInviteRoutes(app: FastifyInstance): void {
     }
 
     const [actorAId, actorBId] = orderedPair(invite.createdByActorId, ctx.actorId);
-    const relationshipId = newId<string>();
     const requestedEventId = newId<string>();
-    await db.transaction(async (tx) => {
-      await tx.insert(relationships).values({
-        id: relationshipId,
-        socialGraphId: invite.socialGraphId,
-        actorAId,
-        actorBId,
-        state: 'accepted',
-        initiatedBy: invite.createdByActorId,
-      });
-      await tx.insert(worldEvents).values([
-        {
-          id: requestedEventId,
-          socialGraphId: invite.socialGraphId,
-          type: 'friendship_requested',
-          actorId: ctx.actorId,
-          subjectActorIds: [invite.createdByActorId, ctx.actorId],
-          payload: { inviteId: invite.id, via: 'invite_code' },
-          visibilityPolicy: {
-            participants: [invite.createdByActorId, ctx.actorId],
-          },
-          idempotencyKey: `friend_requested:invite:${invite.id}`,
-        },
-        {
-          id: newId<string>(),
-          socialGraphId: invite.socialGraphId,
-          type: 'friendship_accepted',
-          actorId: invite.createdByActorId,
-          subjectActorIds: [invite.createdByActorId, ctx.actorId],
-          payload: { inviteId: invite.id, via: 'invite_code' },
-          visibilityPolicy: {
-            participants: [invite.createdByActorId, ctx.actorId],
-          },
-          idempotencyKey: `friend_accepted:invite:${invite.id}`,
-        },
-      ]);
-      await tx
+    const acceptedEventId = newId<string>();
+    const now = new Date();
+
+    return db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(contactInvites)
+        .where(eq(contactInvites.id, invite.id))
+        .limit(1);
+      if (!current) {
+        throw new ApiError(ApiErrorCodes.NotFound, 'Invite code not found');
+      }
+      if (current.createdByActorId === ctx.actorId) {
+        throw new ApiError(
+          ApiErrorCodes.ValidationFailed,
+          'Cannot redeem your own invite code',
+        );
+      }
+      if (current.status === 'accepted') {
+        if (current.acceptedByActorId === ctx.actorId) {
+          // Idempotent re-redeem by the same human.
+          return { relationshipId: current.relationshipId, idempotent: true };
+        }
+        throw new ApiError(ApiErrorCodes.Conflict, 'Invite code already used');
+      }
+      if (current.status !== 'pending' || current.expiresAt.getTime() < Date.now()) {
+        throw new ApiError(ApiErrorCodes.Conflict, 'Invite code is not redeemable');
+      }
+
+      const existing = await findRelationship(
+        tx as unknown as Database,
+        current.createdByActorId,
+        ctx.actorId,
+      );
+      if (existing && existing.state === 'blocked') {
+        throw new ApiError(ApiErrorCodes.Forbidden, 'Contact is blocked');
+      }
+      if (existing && existing.state === 'accepted') {
+        const [claimed] = await tx
+          .update(contactInvites)
+          .set({
+            status: 'accepted',
+            acceptedByActorId: ctx.actorId,
+            relationshipId: existing.id,
+          })
+          .where(
+            and(
+              eq(contactInvites.id, current.id),
+              eq(contactInvites.status, 'pending'),
+            ),
+          )
+          .returning({ id: contactInvites.id });
+        if (!claimed) {
+          const [raced] = await tx
+            .select()
+            .from(contactInvites)
+            .where(eq(contactInvites.id, current.id))
+            .limit(1);
+          if (raced?.status === 'accepted' && raced.acceptedByActorId === ctx.actorId) {
+            return { relationshipId: raced.relationshipId, idempotent: true };
+          }
+          throw new ApiError(ApiErrorCodes.Conflict, 'Invite code already used');
+        }
+        return { relationshipId: existing.id, idempotent: true };
+      }
+
+      let relationshipId: string;
+      if (existing) {
+        relationshipId = existing.id;
+        await tx
+          .update(relationships)
+          .set({
+            state: 'accepted',
+            initiatedBy: current.createdByActorId,
+            updatedAt: now,
+          })
+          .where(eq(relationships.id, existing.id));
+      } else {
+        relationshipId = newId<string>();
+        await tx.insert(relationships).values({
+          id: relationshipId,
+          socialGraphId: current.socialGraphId,
+          actorAId,
+          actorBId,
+          state: 'accepted',
+          initiatedBy: current.createdByActorId,
+        });
+      }
+
+      const [claimed] = await tx
         .update(contactInvites)
         .set({
           status: 'accepted',
           acceptedByActorId: ctx.actorId,
           relationshipId,
         })
-        .where(eq(contactInvites.id, invite.id));
+        .where(
+          and(
+            eq(contactInvites.id, current.id),
+            eq(contactInvites.status, 'pending'),
+          ),
+        )
+        .returning({ id: contactInvites.id });
+      if (!claimed) {
+        throw new ApiError(ApiErrorCodes.Conflict, 'Invite code already used');
+      }
+
+      await tx
+        .insert(worldEvents)
+        .values([
+          {
+            id: requestedEventId,
+            socialGraphId: current.socialGraphId,
+            type: 'friendship_requested',
+            actorId: ctx.actorId,
+            subjectActorIds: [current.createdByActorId, ctx.actorId],
+            payload: { inviteId: current.id, via: 'invite_code' },
+            visibilityPolicy: {
+              participants: [current.createdByActorId, ctx.actorId],
+            },
+            idempotencyKey: `friend_requested:invite:${current.id}`,
+          },
+          {
+            id: acceptedEventId,
+            socialGraphId: current.socialGraphId,
+            type: 'friendship_accepted',
+            actorId: current.createdByActorId,
+            subjectActorIds: [current.createdByActorId, ctx.actorId],
+            payload: { inviteId: current.id, via: 'invite_code' },
+            visibilityPolicy: {
+              participants: [current.createdByActorId, ctx.actorId],
+            },
+            idempotencyKey: `friend_accepted:invite:${current.id}`,
+          },
+        ])
+        .onConflictDoNothing();
+
+      return { relationshipId, idempotent: false };
     });
-    return { relationshipId, idempotent: false };
   });
 }

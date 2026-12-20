@@ -284,6 +284,63 @@ describe('invite links', () => {
     });
     expect(blockRes.statusCode).toBe(403);
   });
+
+  it('redeeming an invite reactivates a previously deleted relationship without duplicate error', async () => {
+    const existingId = await seedRelationship('deleted');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { code } = created.json();
+
+    const redeemed = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(redeemed.statusCode).toBe(200);
+    expect(redeemed.json()).toEqual({ relationshipId: existingId, idempotent: false });
+    expect(await relationshipState()).toBe('accepted');
+
+    const rows = await db
+      .select({ id: relationships.id })
+      .from(relationships)
+      .where(eq(relationships.id, existingId));
+    expect(rows).toHaveLength(1);
+  });
+
+  it('concurrent redemption attempts on a pending invite resolve deterministically via CAS', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    const { code } = created.json();
+    const third = await seedHuman('人类丙');
+
+    const [resB, resC] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(tokenB),
+        payload: { code },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(third.token),
+        payload: { code },
+      }),
+    ]);
+
+    const statuses = [resB.statusCode, resC.statusCode].sort();
+    expect(statuses).toEqual([200, 409]);
+  });
 });
 
 describe('block, report, and unfriend are distinct', () => {
@@ -418,6 +475,29 @@ describe('block, report, and unfriend are distinct', () => {
     });
     expect(reqWhileBlocked.statusCode).toBe(403);
     expect(reqWhileBlocked.json().error.code).toBe('ACTOR_BLOCKED');
+  });
+
+  it('DELETE /v1/actors/:actorId/block atomically severs relationship and records unblock event', async () => {
+    await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+      payload: {},
+    });
+    const unblock = await app.inject({
+      method: 'DELETE',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+    });
+    expect(unblock.statusCode).toBe(200);
+    expect(unblock.json()).toEqual({ ok: true, idempotent: false });
+    expect(await relationshipState()).toBe('deleted');
+
+    const events = await db
+      .select({ type: worldEvents.type, payload: worldEvents.payload })
+      .from(worldEvents)
+      .where(eq(worldEvents.type, 'relationship_changed'));
+    expect(events.some((e) => (e.payload as { to?: string } | null)?.to === 'deleted')).toBe(true);
   });
 });
 

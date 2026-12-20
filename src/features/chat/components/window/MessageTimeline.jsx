@@ -26,6 +26,35 @@ import ToolResultCard from '../ToolResultCard';
 import TTSButton from '../TTSButton';
 // Skill Recommendation Bubble removed per user request
 
+const MARKDOWN_REMARK_PLUGINS = [remarkGfm];
+const MARKDOWN_REHYPE_PLUGINS = [rehypeKatex];
+
+function areStringArraysEqual(a, b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b)) return false;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function areReactionsEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    if (Array.isArray(a) || Array.isArray(b)) return areStringArraysEqual(a, b);
+    if (typeof a !== 'object' || typeof b !== 'object') return false;
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    for (let i = 0; i < keysA.length; i += 1) {
+        const key = keysA[i];
+        if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+        if (!areStringArraysEqual(a[key], b[key])) return false;
+    }
+    return true;
+}
+
 /**
  * T07: Highlight @mentions in message content
  * @param {string} content - Message content
@@ -142,7 +171,9 @@ function personaName(persona, language) {
  */
 const MessageItem = memo(function MessageItem({
     msg,
-    index,
+    prevTimestamp,
+    quotedMsg,
+    isPinned,
     chat,
     currentUser,
     personas,
@@ -156,8 +187,7 @@ const MessageItem = memo(function MessageItem({
     mentionParticipants
 }) {
     const { t } = useLanguage();
-    const prevMsg = index > 0 ? chat.messages[index - 1] : null;
-    const showTimeSeparator = shouldShowTimeSeparator(prevMsg?.timestamp, msg.timestamp, 5);
+    const showTimeSeparator = shouldShowTimeSeparator(prevTimestamp, msg.timestamp, 5);
     const isHighlighted = highlightedMessageId === msg.id;
     const isMe = msg.senderId === 'user-me';
     const sender = isMe ? currentUser : personas.find(p => p.id === msg.senderId);
@@ -166,16 +196,14 @@ const MessageItem = memo(function MessageItem({
 
     // Memoized quoted message data
     const quotedData = useMemo(() => {
-        if (!msg.quotedMessageId) return null;
-        const quotedMsg = chat.messages.find(m => m.id === msg.quotedMessageId);
-        if (!quotedMsg) return null;
+        if (!msg.quotedMessageId || !quotedMsg) return null;
         return {
             ...quotedMsg,
             senderName: quotedMsg.senderId === 'user-me'
                 ? t('you')
                 : personaName(personas.find(p => p.id === quotedMsg.senderId), language),
         };
-    }, [msg.quotedMessageId, chat.messages, personas, language, t]);
+    }, [msg.quotedMessageId, quotedMsg, personas, language, t]);
 
     // Parse message type and content
     const parsedMessage = useMemo(() => {
@@ -367,7 +395,7 @@ const MessageItem = memo(function MessageItem({
                                 <div className="bg-[var(--color-bg-white)] rounded-2xl overflow-hidden shadow-sm border border-[var(--color-border-light)] p-1">
                                     <PollMessage
                                         poll={meta.poll}
-                                        onVote={(pollId, optionId, action) => onVotePoll(pollId, optionId, action)}
+                                        onVote={onVotePoll}
                                     />
                                 </div>
                             ) : type === 'image' && meta?.url ? (
@@ -394,8 +422,8 @@ const MessageItem = memo(function MessageItem({
                             ) : (
                                 <div className="markdown-body prose prose-sm max-w-full break-words leading-relaxed text-inherit overflow-x-auto">
                                     <ReactMarkdown
-                                        remarkPlugins={[remarkGfm]}
-                                        rehypePlugins={[rehypeKatex]}
+                                        remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+                                        rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                                         components={{
                                             p: ({ children }) => {
                                                 const processChildren = (childList) => {
@@ -510,16 +538,32 @@ const MessageItem = memo(function MessageItem({
         </React.Fragment>
     );
 }, (prev, next) => {
-    // Custom comparison for better memoization while keeping index, status, and attachments accurate
+    // Custom comparison for memoization including mutable message fields and layout context
+    const prevPinned = Boolean(prev.isPinned ?? prev.msg.pinned);
+    const nextPinned = Boolean(next.isPinned ?? next.msg.pinned);
+
     return (
-        prev.index === next.index &&
-        prev.msg.id === next.msg.id &&
-        prev.msg.type === next.msg.type &&
-        prev.msg.status === next.msg.status &&
-        prev.msg.content === next.msg.content &&
-        prev.msg.recalled === next.msg.recalled &&
-        prev.msg.readBy === next.msg.readBy &&
-        prev.msg.generatedFiles === next.msg.generatedFiles &&
+        prev.prevTimestamp === next.prevTimestamp &&
+        prev.quotedMsg === next.quotedMsg &&
+        prevPinned === nextPinned &&
+        prev.msg === next.msg || (
+            prev.prevTimestamp === next.prevTimestamp &&
+            prev.quotedMsg === next.quotedMsg &&
+            prevPinned === nextPinned &&
+            prev.msg.id === next.msg.id &&
+            prev.msg.type === next.msg.type &&
+            prev.msg.status === next.msg.status &&
+            prev.msg.content === next.msg.content &&
+            prev.msg.timestamp === next.msg.timestamp &&
+            prev.msg.editedAt === next.msg.editedAt &&
+            prev.msg.recalled === next.msg.recalled &&
+            prev.msg.quotedMessageId === next.msg.quotedMessageId &&
+            areStringArraysEqual(prev.msg.readBy, next.msg.readBy) &&
+            prev.msg.generatedFiles === next.msg.generatedFiles &&
+            prev.msg.attachments === next.msg.attachments &&
+            areReactionsEqual(prev.msg.reactions, next.msg.reactions)
+        )
+    ) && (
         prev.chat?.polls === next.chat?.polls &&
         prev.currentUser === next.currentUser &&
         prev.personas === next.personas &&
@@ -612,6 +656,21 @@ export default function MessageTimeline({
         [chat.messages]
     );
 
+    const messagesById = useMemo(() => {
+        const map = new Map();
+        for (let i = 0; i < chat.messages.length; i += 1) {
+            const m = chat.messages[i];
+            if (m?.id) map.set(m.id, m);
+        }
+        return map;
+    }, [chat.messages]);
+
+    const pinnedMessages = chat?.pinnedMessages;
+    const pinnedMessageIds = useMemo(
+        () => new Set(pinnedMessages || []),
+        [pinnedMessages]
+    );
+
     return (
         <div className="flex-1 overflow-y-auto p-3 pb-20 md:pb-4" data-bubble-style={bubbleStyle}>
             {chat.messages.map((msg, index) => {
@@ -644,11 +703,17 @@ export default function MessageTimeline({
                     );
                 }
 
+                const prevTimestamp = index > 0 ? chat.messages[index - 1]?.timestamp : null;
+                const quotedMsg = msg.quotedMessageId ? messagesById.get(msg.quotedMessageId) || null : null;
+                const isPinned = Boolean(msg.pinned) || pinnedMessageIds.has(msg.id);
+
                 return (
                     <MessageItem
                         key={`msg-${msg.id}`}
                         msg={msg}
-                        index={index}
+                        prevTimestamp={prevTimestamp}
+                        quotedMsg={quotedMsg}
+                        isPinned={isPinned}
                         chat={chat}
                         currentUser={currentUser}
                         personas={personas}
