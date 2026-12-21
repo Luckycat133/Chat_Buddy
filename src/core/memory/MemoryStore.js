@@ -308,7 +308,16 @@ export class MemoryStore {
     }
 
     _uuid() {
-        return 'mem-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9);
+        if (typeof globalThis.crypto?.randomUUID === 'function') {
+            return 'mem-' + globalThis.crypto.randomUUID();
+        }
+        if (typeof globalThis.crypto?.getRandomValues === 'function') {
+            const bytes = new Uint8Array(8);
+            globalThis.crypto.getRandomValues(bytes);
+            const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+            return 'mem-' + Date.now().toString(36) + '-' + hex;
+        }
+        throw new Error('Secure random UUID generator is unavailable');
     }
 
     /**

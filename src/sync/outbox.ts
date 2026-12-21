@@ -150,13 +150,15 @@ async function flushOutboxOnce(
       continue;
     }
     if (entry.attempts >= MAX_RETRY_ATTEMPTS) {
-      await persistEntry({
-        ...entry,
-        state: 'failed',
-        lastError: entry.lastError ?? `Exceeded max retry attempts (${MAX_RETRY_ATTEMPTS})`,
-        updatedAt: new Date().toISOString(),
-      });
-      failed += 1;
+      if (entry.state !== 'failed') {
+        await persistEntry({
+          ...entry,
+          state: 'failed',
+          lastError: entry.lastError ?? `Exceeded max retry attempts (${MAX_RETRY_ATTEMPTS})`,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      exhausted += 1;
       continue;
     }
     const updated: OutboxEntry = {

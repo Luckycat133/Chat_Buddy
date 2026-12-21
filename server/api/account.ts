@@ -109,6 +109,8 @@ export function registerAccountRoutes(app: FastifyInstance): void {
         conversations:
           convoMemberships.length >= EXPORT_SECTION_LIMIT ||
           conversationsMeta.length >= EXPORT_SECTION_LIMIT,
+        conversationMemberships: convoMemberships.length >= EXPORT_SECTION_LIMIT,
+        conversationMetadata: conversationsMeta.length >= EXPORT_SECTION_LIMIT,
         friendRequests: friendReqs.length >= EXPORT_SECTION_LIMIT,
         relationships: rels.length >= EXPORT_SECTION_LIMIT,
         moments: myMoments.length >= EXPORT_SECTION_LIMIT,

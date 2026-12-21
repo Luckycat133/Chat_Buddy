@@ -18,11 +18,11 @@ function pruneExpiredNonces(now = Date.now()): void {
   }
   if (nonces.size > MAX_NONCES) {
     const overflow = nonces.size - MAX_NONCES;
-    let removed = 0;
-    for (const k of nonces.keys()) {
-      nonces.delete(k);
-      removed += 1;
-      if (removed >= overflow) break;
+    const entriesByExpiry = Array.from(nonces.entries()).sort(
+      (a, b) => a[1].expiresAt - b[1].expiresAt,
+    );
+    for (let i = 0; i < overflow && i < entriesByExpiry.length; i += 1) {
+      nonces.delete(entriesByExpiry[i]![0]);
     }
   }
 }
