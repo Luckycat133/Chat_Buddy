@@ -145,10 +145,6 @@ async function flushOutboxOnce(
   let conflicted = 0;
   let exhausted = 0;
   for (const entry of queued) {
-    if (entry.state === 'failed' && entry.attempts >= MAX_RETRY_ATTEMPTS) {
-      exhausted += 1;
-      continue;
-    }
     if (entry.attempts >= MAX_RETRY_ATTEMPTS) {
       if (entry.state !== 'failed') {
         await persistEntry({
@@ -258,7 +254,7 @@ async function loadAllEntries(accountId: string): Promise<OutboxEntry[]> {
     r.onsuccess = () => {
       const rows = (r.result as OutboxEntry[])
         .filter((e) => e.accountId === accountId)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
       resolve(rows);
     };
     r.onerror = () => reject(r.error);
