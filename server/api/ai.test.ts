@@ -13,7 +13,7 @@ vi.mock('../auth/middleware.js', () => ({
   },
 }));
 
-const SECRET_KEY = 'sk-test-secret-gateway-key-12345';
+const SECRET_KEY = 'fixture_gateway_key_12345';
 
 vi.mock('../config.js', () => ({
   serverEnv: () => ({
