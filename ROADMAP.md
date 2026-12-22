@@ -8,7 +8,7 @@ Chat Buddy is a WeChat-style social application with human and AI contacts, inde
 
 ## Read this status correctly
 
-The previous 15-theme roadmap is preserved **verbatim** in [ROADMAP.legacy.md](ROADMAP.legacy.md). Its v0.1-v0.3 Done labels describe historical local-era work and must not be read as acceptance of the current hosted demo. Existing local import compatibility remains a requirement.
+The previous 15-theme roadmap is preserved **verbatim** in [docs/archive/roadmap-legacy-v0.1-v0.3.md](docs/archive/roadmap-legacy-v0.1-v0.3.md). Its v0.1-v0.3 Done labels describe historical local-era work and must not be read as acceptance of the current hosted demo. Existing local import compatibility remains a requirement.
 
 The authoritative evidence snapshot is [DELIVERY_STATUS.md](.agents/skills/chat-buddy-web-demo-development/references/DELIVERY_STATUS.md); the implementation workflow is [SKILL.md](.agents/skills/chat-buddy-web-demo-development/SKILL.md). [ACCEPTANCE.md](.agents/skills/chat-buddy-web-demo-development/references/ACCEPTANCE.md) defines the unchanged A01-A25 requirements. Implementation present, test passed, full scenario accepted and deployed/live verified are separate statuses.
 
