@@ -13,7 +13,7 @@
 > key at runtime.
 >
 > **Historical review (2026-08-13):** the security, data-integrity, CI, and UI/UX remediation was
-> verified through a real OpenRouter Agent/persona conversation on 2026-08-13 in the [comprehensive review](docs/CODE_REVIEW_REPORT_2026-08-11.md).
+> verified through a real OpenRouter Agent/persona conversation on 2026-08-13 in the [comprehensive review](docs/archive/CODE_REVIEW_REPORT_2026-08-11.md).
 
 
 <div align="center">

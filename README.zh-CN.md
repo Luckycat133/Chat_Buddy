@@ -29,7 +29,7 @@
 > 服务端代理，或要求用户在运行时输入自己的密钥。
 >
 > **历史审查（2026-08-13）**：安全、数据完整性、CI 与 UI/UX 修复已于 2026-08-13 通过真实 OpenRouter Agent/角色对话验证，详见
-> [综合审查报告](docs/CODE_REVIEW_REPORT_2026-08-11.md)。
+> [综合审查报告](docs/archive/CODE_REVIEW_REPORT_2026-08-11.md)。
 
 ---
 
