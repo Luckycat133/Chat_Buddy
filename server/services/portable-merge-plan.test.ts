@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { PortableBackupSchema, PortableMergeReceiptSchema } from '../../shared/contracts/portable-backup.js';
+import { createPortableWireByteCounter } from './portable-live-export.js';
 import {
   createPortableMergePlan,
   finalizePortableMergePlan,
@@ -14,7 +15,7 @@ const golden = PortableBackupSchema.parse(JSON.parse(readFileSync(
 )));
 const sha = '1'.repeat(64);
 
-describe('portable merge planning', () => {
+describe('portable merge planning & live export byte accounting', () => {
   it('indexes the shared Web/iOS fixture without changing the archive', () => {
     const before = JSON.stringify(golden);
     const { threads, candidateIds, index } = createPortableMergePlan(golden);
@@ -62,5 +63,43 @@ describe('portable merge planning', () => {
     expect(plan.state.inserts).toEqual([]);
     expect(plan.state.restored.size).toBe(0);
     expect(plan.state.restoredRows).toBe(0);
+  });
+
+  it('matches serialized UTF-8 JSON bytes across multi-page arrays, attachments, and exact quota ceilings', () => {
+    const conversations: Array<{ id: string; messages: Array<{ id: string; text: string }> }> = [];
+    const draft: Record<string, unknown> = {
+      _meta: { app: 'Chat Buddy', version: 2 },
+      cloudAccount: { conversations },
+    };
+    const counter = createPortableWireByteCounter(draft, 65536);
+
+    for (let i = 0; i < 260; i++) {
+      const thread = { id: `t-${i}`, messages: [] as Array<{ id: string; text: string }> };
+      counter.addArrayElement(thread, conversations.length);
+      conversations.push(thread);
+    }
+    for (let i = 1; i < 260; i++) {
+      const msg = { id: `m-${i}-1`, text: '中文🏮"\\\n' };
+      counter.addArrayElement(msg, conversations[i]!.messages.length);
+      conversations[i]!.messages.push(msg);
+    }
+    const extraMsg = { id: 'm-1-2', text: 'second' };
+    counter.addArrayElement(extraMsg, conversations[1]!.messages.length);
+    conversations[1]!.messages.push(extraMsg);
+    expect(counter.totalBytes).toBe(Buffer.byteLength(JSON.stringify(draft)));
+
+    const attachments: Array<{ id: string; mime: string }> = [];
+    for (const asset of [{ id: 'a1', mime: 'image/png' }, { id: 'a2', mime: 'audio/wav' }]) {
+      counter.addUniqueAttachment(asset, attachments.length);
+      attachments.push(asset);
+    }
+    draft.attachments = attachments;
+    const exactLimit = Buffer.byteLength(JSON.stringify(draft));
+    expect(counter.totalBytes).toBe(exactLimit);
+
+    const exactCounter = createPortableWireByteCounter({ items: [] }, Buffer.byteLength('{"items":["ok"]}'));
+    exactCounter.addArrayElement('ok', 0);
+    expect(exactCounter.totalBytes).toBe(Buffer.byteLength('{"items":["ok"]}'));
+    expect(() => exactCounter.addArrayElement('x', 1)).toThrow();
   });
 });
