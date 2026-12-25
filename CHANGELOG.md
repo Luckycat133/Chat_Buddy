@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> Branch `refactor/audit-20261220` (following `87d2991a` / `35ea7d68` / `325eade9`).
+
+- Harden offline outbox serialization, retry/failure handling (including `exhausted` count and Web Crypto IDs), and IndexedDB cache tests.
+- Harden image migration ID generation, orphan cleanup reporting, account cache purge matching, and bundle secret key prefixes.
+- Align account export truncation metadata and auth documentation.
+- Isolate onboarding world-event rollback test table mutation and keep server test checks clean.
+
 ---
 
 ## [0.5.12] - 2026-12-02

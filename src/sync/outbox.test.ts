@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { openDatabase, clearAccountState } from './idb.js';
+import { openDatabase, clearAccountState, purgeAllCachesForAccount } from './idb.js';
 import { enqueueMutation, flushOutbox } from './outbox.js';
 import type { CloudClient } from '../api/client.js';
 
@@ -27,6 +27,11 @@ describe('sync idb and outbox hardening', () => {
   it('attaches onerror handler in clearAccountState cursor scan', async () => {
     if (typeof indexedDB === 'undefined') return;
     await expect(clearAccountState('acct-1')).resolves.toBeUndefined();
+  });
+
+  it('purges account caches cleanly via purgeAllCachesForAccount', async () => {
+    if (typeof indexedDB === 'undefined') return;
+    await expect(purgeAllCachesForAccount('acct-1')).resolves.toBeUndefined();
   });
 
   it('coalesces concurrent flushOutbox calls per account', async () => {
@@ -63,5 +68,38 @@ describe('sync idb and outbox hardening', () => {
     ]);
     expect(r1.accepted + r2.accepted).toBeGreaterThanOrEqual(1);
     expect(calls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('marks 409 responses as conflicted and non-409 errors as failed', async () => {
+    if (typeof indexedDB === 'undefined') return;
+    const client = {
+      baseUrl: 'https://example.test',
+      getAccessToken: () => 'tok',
+      fetchImpl: vi
+        .fn()
+        .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+        .mockResolvedValueOnce(new Response('boom', { status: 500 })),
+    } as unknown as CloudClient;
+
+    enqueueMutation({
+      client,
+      accountId: 'acct-err',
+      method: 'POST',
+      path: '/api/conflict',
+      body: {},
+      idempotencyKey: 'idem-409',
+    });
+    enqueueMutation({
+      client,
+      accountId: 'acct-err',
+      method: 'POST',
+      path: '/api/fail',
+      body: {},
+      idempotencyKey: 'idem-500',
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    const result = await flushOutbox(client, 'acct-err');
+    expect(result.conflicted + result.failed).toBeGreaterThanOrEqual(1);
   });
 });

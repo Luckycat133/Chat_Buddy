@@ -17,11 +17,11 @@ import { requestAccountDeletion } from '../auth/session.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 
 /**
- * Account data-rights endpoints per WEB_IMPLEMENTATION §20 (legacy import)
- * and DOMAIN_ARCHITECTURE §15 (privacy) and A25 (account deletion).
+ * Account data-rights endpoints for JSON snapshot export and account deletion.
  *
- * Export returns an idempotent JSON snapshot of the caller's account,
- * actors, conversations, messages, moments, and memories.
+ * Export returns a bounded JSON snapshot of the caller's account, conversations,
+ * friend requests, relationships, moments, and memories, with truncation
+ * metadata when any capped query hits its limit.
  *
  * Delete starts account deletion and revokes access and push delivery.
  */
@@ -46,6 +46,7 @@ export function registerAccountRoutes(app: FastifyInstance): void {
       if (!account) {
         throw new ApiError(ApiErrorCodes.NotFound, 'Account not found');
       }
+      const EXPORT_SECTION_LIMIT = 500;
       const actorId = request.requestContext.actorId;
       const [convoMemberships, friendReqs, rels, myMoments, myMems] =
         await Promise.all([
@@ -54,48 +55,68 @@ export function registerAccountRoutes(app: FastifyInstance): void {
                 .select()
                 .from(conversationMembers)
                 .where(eq(conversationMembers.actorId, actorId))
-                .limit(500)
+                .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
           actorId
             ? db
                 .select()
                 .from(friendRequests)
                 .where(eq(friendRequests.senderActorId, actorId))
-                .limit(500)
+                .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
           actorId
             ? db
                 .select()
                 .from(relationships)
                 .where(eq(relationships.actorAId, actorId))
-                .limit(500)
+                .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
           actorId
             ? db
                 .select()
                 .from(moments)
                 .where(eq(moments.actorId, actorId))
-                .limit(500)
+                .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
           actorId
             ? db
                 .select()
                 .from(memoryItems)
                 .where(eq(memoryItems.ownerActorId, actorId))
-                .limit(500)
+                .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
         ]);
       const conversationIds = Array.from(
         new Set(convoMemberships.map((m) => m.conversationId)),
       );
-      const conversationsMeta =
-        conversationIds.length > 0
-          ? await db
-              .select()
-              .from(conversations)
-              .where(inArray(conversations.id, conversationIds))
-              .limit(conversationIds.length)
-          : [];
+      const CONVERSATION_QUERY_CHUNK_SIZE = 200;
+      const conversationsMeta = [];
+      for (
+        let i = 0;
+        i < conversationIds.length && conversationsMeta.length < EXPORT_SECTION_LIMIT;
+        i += CONVERSATION_QUERY_CHUNK_SIZE
+      ) {
+        const chunk = conversationIds.slice(i, i + CONVERSATION_QUERY_CHUNK_SIZE);
+        const remaining = EXPORT_SECTION_LIMIT - conversationsMeta.length;
+        const rows = await db
+          .select()
+          .from(conversations)
+          .where(inArray(conversations.id, chunk))
+          .limit(Math.min(chunk.length, remaining));
+        conversationsMeta.push(...rows);
+      }
+      const truncated = {
+        conversations:
+          convoMemberships.length >= EXPORT_SECTION_LIMIT ||
+          conversationsMeta.length >= EXPORT_SECTION_LIMIT,
+        conversationMemberships: convoMemberships.length >= EXPORT_SECTION_LIMIT,
+        conversationMetadata: conversationsMeta.length >= EXPORT_SECTION_LIMIT,
+        friendRequests: friendReqs.length >= EXPORT_SECTION_LIMIT,
+        relationships: rels.length >= EXPORT_SECTION_LIMIT,
+        moments: myMoments.length >= EXPORT_SECTION_LIMIT,
+        memories: myMems.length >= EXPORT_SECTION_LIMIT,
+      };
+      const hasMore = Object.values(truncated).some(Boolean);
       return {
         account: { ...account, primaryEmail: null, appleSubject: null },
         conversations: convoMemberships,
@@ -104,6 +125,11 @@ export function registerAccountRoutes(app: FastifyInstance): void {
         relationships: rels,
         moments: myMoments,
         memories: myMems,
+        exportMeta: {
+          limit: EXPORT_SECTION_LIMIT,
+          hasMore,
+          truncated,
+        },
       };
     },
   );

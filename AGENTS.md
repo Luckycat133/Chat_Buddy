@@ -7,6 +7,6 @@
 ## 边界
 - src/core/ 的 ChatEngine、AIPipeline、PresenceService 等供 iOS 迁移及纯 JS 测试，禁引 React。
 - LocalStorage 的 chat-buddy: 放轻配置，IndexedDB 放聊天、文档和媒体。改模型要保持旧库、导出与迁移可读。
-- VITE_* 会打包进客户端，变量及源码禁放密钥。TailwindCSS 4 用 CSS-first，勿增 v3 配置。
+- VITE_* 会打包进客户端，变量及源码禁放密钥。TailwindCSS 4 用 CSS-first，勿增 v3 配置；设计令牌与主题变量位于 `src/styles/tokens.css` 与 `src/styles/themes.css`。
 
 [架构、API 与测试](docs/agent-reference.md) · [SessionStart 边界](.codex/hooks/README.md)

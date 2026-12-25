@@ -45,6 +45,7 @@ reports/
 test_reports/
 e2e/reports/*
 !e2e/reports/.gitkeep
+e2e/*-report.json
 e2e/screenshots/*
 !e2e/screenshots/.gitkeep
 __pycache__/

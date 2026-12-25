@@ -80,11 +80,13 @@ export class MemoryStore {
             const normalizedFact = fact.trim();
             if (!normalizedFact) return null;
 
-            // Deduplicate: check if a very similar fact already exists
+            // Deduplicate: check if an identical or near-identical fact already exists
             const existing = await this.getFactsByCharacter(characterId);
-            const isDuplicate = existing.some(
-                (m) => this._similarity(m.fact, normalizedFact) > 0.78
-            );
+            const normalizedCandidate = this._normalizeFactForComparison(normalizedFact);
+            const isDuplicate = existing.some((m) => {
+                if (m.fact === normalizedFact) return true;
+                return this._similarity(m.fact, normalizedFact, normalizedCandidate) > 0.78;
+            });
             if (isDuplicate) return null;
 
             const record = {
@@ -306,7 +308,16 @@ export class MemoryStore {
     }
 
     _uuid() {
-        return 'mem-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9);
+        if (typeof globalThis.crypto?.randomUUID === 'function') {
+            return 'mem-' + globalThis.crypto.randomUUID();
+        }
+        if (typeof globalThis.crypto?.getRandomValues === 'function') {
+            const bytes = new Uint8Array(8);
+            globalThis.crypto.getRandomValues(bytes);
+            const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+            return 'mem-' + Date.now().toString(36) + '-' + hex;
+        }
+        throw new Error('Secure random UUID generator is unavailable');
     }
 
     /**

@@ -1,5 +1,5 @@
 import { createLogger } from '../utils/logger';
-import DOMPurify from 'dompurify';
+import { escapeHtmlEntities, sanitizeMarkupWithPolicy } from '../utils/sanitizeUtils';
 
 const log = createLogger('inputValidator');
 
@@ -11,18 +11,11 @@ const ALLOWED_TAGS = new Set([
 ]);
 
 function escapeHtml(str) {
-  const map = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#x27;',
-  };
-  return String(str).replace(/[&<>"']/g, c => map[c] || c);
+  return escapeHtmlEntities(str);
 }
 
 function sanitizeMarkup(str) {
-  return DOMPurify.sanitize(String(str), {
+  return sanitizeMarkupWithPolicy(str, {
     ALLOWED_TAGS: [...ALLOWED_TAGS],
     ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'class'],
     ALLOW_DATA_ATTR: false,

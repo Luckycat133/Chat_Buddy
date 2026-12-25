@@ -58,6 +58,21 @@ export function loadChatsWithMigration({
     return normalized;
 }
 
+async function persistLocalMutationIfCurrent({
+    isCurrentGeneration,
+    getCurrentChats,
+    storage,
+    chatStorage,
+    storageKey,
+}) {
+    if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
+    const latestChats = getCurrentChats();
+    storage.set(storageKey, latestChats);
+    await chatStorage.saveChats(latestChats);
+    if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
+    return { status: 'preserved_local_mutation', chats: latestChats };
+}
+
 export async function hydrateChatsFromIndexedDB({
     chatStorage,
     storage,
@@ -85,22 +100,25 @@ export async function hydrateChatsFromIndexedDB({
     // A user mutation that occurred while IndexedDB was loading is newer than
     // the persisted snapshot. Persist the in-memory state instead of clobbering it.
     if (hasConcurrentMutation()) {
-        if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
-        const latestChats = getCurrentChats();
-        storage.set(storageKey, latestChats);
-        await chatStorage.saveChats(latestChats);
-        if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
-        return { status: 'preserved_local_mutation', chats: latestChats };
+        return persistLocalMutationIfCurrent({
+            isCurrentGeneration,
+            getCurrentChats,
+            storage,
+            chatStorage,
+            storageKey,
+        });
     }
 
     const dedupedChats = dedupeDirectSocialChats(normalized, personas, currentUserId).chats;
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
     if (hasConcurrentMutation()) {
-        const latestChats = getCurrentChats();
-        storage.set(storageKey, latestChats);
-        await chatStorage.saveChats(latestChats);
-        if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
-        return { status: 'preserved_local_mutation', chats: latestChats };
+        return persistLocalMutationIfCurrent({
+            isCurrentGeneration,
+            getCurrentChats,
+            storage,
+            chatStorage,
+            storageKey,
+        });
     }
 
     // Successful IDB recovery may populate memory. Preserve unreadable local bytes

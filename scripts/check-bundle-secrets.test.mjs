@@ -8,7 +8,7 @@ import test from 'node:test';
 import { containsProviderKey, findProviderKeyFiles } from './check-bundle-secrets.mjs';
 
 test('rejects provider-key-shaped tokens in minified JavaScript and JSON', () => {
-  for (const prefix of ['sk-or-v1-', 'sk-cp-', 'tvly-']) {
+  for (const prefix of ['sk-or-v1-', 'sk-cp-', 'sk-ant-', 'tvly-', 'AIza', 'ghp_', 'gho_', 'github_pat_']) {
     const fakeKey = prefix + 'a1B2c3D4'.repeat(4);
     assert.equal(containsProviderKey(`const key="${fakeKey}";`), true);
     assert.equal(containsProviderKey(JSON.stringify({ key: fakeKey })), true);

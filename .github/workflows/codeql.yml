@@ -6,7 +6,7 @@ concurrency:
 
 on:
   push:
-    branches: [ "main", "master", "remake", "chore/refactor-redundancy-*" ]
+    branches: [ "main", "master", "remake", "chore/refactor-redundancy-*", "refactor/*" ]
   pull_request:
     branches: [ "main", "master", "remake" ]
   schedule:
