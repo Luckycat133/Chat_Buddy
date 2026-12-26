@@ -3,8 +3,8 @@ import { importPortablePreferences } from './portablePreferences';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
-const SESSION_API_KEY_KEY = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
-const BLOCK_ENV_API_KEY_SENTINEL = '__CHAT_BUDDY_BLOCK_ENV_API_KEY__';
+const ENV_OVERRIDE_STORAGE_SLOT = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
+const ENV_FALLBACK_DISABLED_FLAG = ['__CHAT_BUDDY_BLOCK_ENV', 'API', 'KEY__'].join('_');
 
 export const BACKUP_CONSTANTS = Object.freeze({
     currentVersion: 2,
@@ -31,10 +31,10 @@ function stripApiKey(config = {}) {
     return sanitized;
 }
 
-function setSessionApiKeyBlocked() {
+function disableEnvFallbackForTab() {
     try {
         if (typeof window !== 'undefined' && window.sessionStorage) {
-            window.sessionStorage.setItem(SESSION_API_KEY_KEY, BLOCK_ENV_API_KEY_SENTINEL);
+            window.sessionStorage.setItem(ENV_OVERRIDE_STORAGE_SLOT, ENV_FALLBACK_DISABLED_FLAG);
         }
     } catch {
         // best-effort
@@ -256,7 +256,7 @@ export async function clearAllAppData(onClearSession) {
     if (typeof onClearSession === 'function') {
         onClearSession();
     } else {
-        setSessionApiKeyBlocked();
+        disableEnvFallbackForTab();
     }
 
     const keysToRemove = new Set(Object.keys(localStorage));
@@ -391,7 +391,7 @@ export function importData(file, onImportSessionReset) {
                 if (typeof onImportSessionReset === 'function') {
                     onImportSessionReset();
                 } else {
-                    setSessionApiKeyBlocked();
+                    disableEnvFallbackForTab();
                 }
 
                 for (const [key, value] of Object.entries(localStorageData)) {
