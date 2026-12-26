@@ -13,7 +13,7 @@
 > key at runtime.
 >
 > **Historical review (2026-08-13):** the security, data-integrity, CI, and UI/UX remediation was
-> verified through a real OpenRouter Agent/persona conversation on 2026-08-13 in the [comprehensive review](docs/CODE_REVIEW_REPORT_2026-08-11.md).
+> verified through a real OpenRouter Agent/persona conversation on 2026-08-13 in the [comprehensive review](docs/archive/CODE_REVIEW_REPORT_2026-08-11.md).
 
 
 <div align="center">
@@ -292,7 +292,7 @@ We welcome contributions! Please follow these guidelines:
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for full version history (latest documented milestone: **v0.5.2**; `package.json` stays at `0.4.1`).
+See [CHANGELOG.md](CHANGELOG.md) for full version history (latest documented milestone: **v0.5.12**; `package.json` is at `0.5.12`).
 
 ### Recent Updates
 - ☁️ **Cloud Runtime & Session Management (`v0.5.0`–`v0.5.2`)**: Fastify 5 + Postgres/Drizzle backend skeleton, shared Zod contracts, Moments cloud sync, device/session revocation, bundle secret scanning, and `llms.txt` GEO docs

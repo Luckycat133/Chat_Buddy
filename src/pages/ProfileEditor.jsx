@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, Camera, User, Edit2 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
@@ -7,16 +7,43 @@ import AvatarSelector from '../components/AvatarSelector';
 import { cn } from '../utils/cn';
 
 export default function ProfileEditor() {
+    const { profileReadFailed, retryProfileRead } = useUser();
+    const { t, language } = useLanguage();
+    const navigate = useNavigate();
+
+    if (!profileReadFailed) return <ProfileForm />;
+    return (
+        <div className="flex-1 p-4 bg-[var(--color-bg-app)]">
+            <p role="alert" className="mb-4 text-[var(--color-text-main)]">
+                {language === 'zh'
+                    ? '暂时无法读取个人资料。为免覆盖已有内容，请先重新读取。'
+                    : 'Could not load your profile. Read it again before editing to avoid overwriting existing details.'}
+            </p>
+            <button type="button" onClick={retryProfileRead} className="py-2 mr-6 text-[var(--color-primary)]">
+                {language === 'zh' ? '重新读取' : 'Read again'}
+            </button>
+            <button type="button" onClick={() => navigate(-1)} className="py-2 text-[var(--color-text-muted)]">
+                {t('cancel')}
+            </button>
+        </div>
+    );
+}
+
+function ProfileForm() {
     const navigate = useNavigate();
     const { t, language } = useLanguage();
-    const { userProfile, updateNickname, updateAvatar, updateSignature, getDisplayName } = useUser();
+    const { userProfile, updateProfileDetails, updateAvatar, getDisplayName } = useUser();
 
     // Initialize directly from userProfile (available on mount)
     const [nickname, setNickname] = useState(userProfile.nickname || '');
     const [signature, setSignature] = useState(userProfile.signature || '');
+    const [opened] = useState(() => ({ nickname, signature }));
     const [showAvatarSelector, setShowAvatarSelector] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
+    const [saveFailed, setSaveFailed] = useState(false);
     const [nicknameError, setNicknameError] = useState('');
+    const returnTimer = useRef(null);
+    useEffect(() => () => clearTimeout(returnTimer.current), []);
 
     const handleSave = () => {
         const normalizedNickname = nickname.trim();
@@ -25,11 +52,14 @@ export default function ProfileEditor() {
             return;
         }
 
+        if (!updateProfileDetails(nickname, signature, opened)) {
+            setSaveFailed(true);
+            return;
+        }
+        setSaveFailed(false);
         setIsSaving(true);
-        updateNickname(normalizedNickname);
-        updateSignature(signature);
 
-        setTimeout(() => {
+        returnTimer.current = setTimeout(() => {
             setIsSaving(false);
             navigate(-1);
         }, 300);
@@ -59,6 +89,14 @@ export default function ProfileEditor() {
                     {t('save') || 'Save'}
                 </button>
             </div>
+
+            {saveFailed && (
+                <p role="alert" className="px-4 py-2 text-sm text-red-500">
+                    {language === 'zh'
+                        ? '昵称和签名未保存，输入已保留。请检查浏览器存储后重试。'
+                        : 'Nickname and signature were not saved. Your edits are still here. Check browser storage and try again.'}
+                </p>
+            )}
 
             {/* Avatar Section */}
             <div className="bg-[var(--color-bg-white)] mt-2 py-6">

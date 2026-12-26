@@ -44,6 +44,7 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
             if (!chat || !chat.messages) return;
 
             chat.messages.forEach(msg => {
+                if (msg.recalled) return;
                 let matchesType = true;
                 const content = String(msg.content || '');
 

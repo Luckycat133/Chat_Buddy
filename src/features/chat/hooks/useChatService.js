@@ -1,4 +1,4 @@
-import { useSyncExternalStore, useMemo, useCallback, useEffect, useRef } from 'react';
+import { useSyncExternalStore, useMemo, useCallback, useEffect, useRef, useState } from 'react';
 import { chatEngine } from '../../../core/chat/ChatEngine';
 import { getAllPersonas } from '../../../data/personas';
 import { memoryStore } from '../../../core/memory/MemoryStore';
@@ -48,17 +48,24 @@ export function useChatService() {
     const state = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
     const allPersonas = useMemo(() => getAllPersonas(), []);
-    const initDoneRef = useRef(false);
+    const hydrationRef = useRef(null);
+    const [chatsHydrated, setChatsHydrated] = useState(false);
 
     useEffect(() => {
-        if (!initDoneRef.current) {
-            initDoneRef.current = true;
-            chatEngine.init(allPersonas);
+        if (!hydrationRef.current) {
+            hydrationRef.current = Promise.resolve(chatEngine.init(allPersonas));
             memoryStore.applyDecay().catch(() => {});
         }
+        let active = true;
+        hydrationRef.current.then(
+            current => { if (active && current !== false) setChatsHydrated(true); },
+            () => { if (active) console.warn('[Chat] Startup failed; automatic read receipts disabled'); }
+        );
+        return () => { active = false; };
     }, [allPersonas]);
 
     const sendMessage = useCallback((chatId, content, quotedId) => chatEngine.sendMessage(chatId, content, 'user-me', quotedId), []);
+    const forwardMessage = useCallback((chatId, content) => chatEngine.forwardMessage(chatId, content), []);
     const deleteMessage = useCallback((chatId, msgId) => chatEngine.deleteMessage(chatId, msgId), []);
     const createChat = useCallback((name, pIds, avatar) => chatEngine.createChat(name, pIds, avatar), []);
     const addPersona = useCallback((persona) => chatEngine.addPersona(persona), []);
@@ -81,6 +88,7 @@ export function useChatService() {
 
     return {
         chats: state.chats,
+        chatsHydrated,
         typingIndicators: state.typingIndicators,
         editingIndicators: state.editingIndicators || {},
         presenceMap: state.presenceMap || {},
@@ -89,6 +97,7 @@ export function useChatService() {
         currentUser: { id: 'user-me', name: 'You', avatar: null },
 
         sendMessage,
+        forwardMessage,
         deleteMessage,
         createChat,
         addPersona,

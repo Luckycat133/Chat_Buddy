@@ -13,29 +13,24 @@ export class StorageService {
      * Get a value from storage
      * @param {string} key - The key to retrieve
      * @param {*} defaultValue - Value to return if key doesn't exist
-     * @returns {*} The parsed value or defaultValue
+     * @param {*} readFailureValue - Optional distinct fallback if storage access or JSON decoding fails
+     * @returns {*} The parsed value or fallback
      */
-    get(key, defaultValue = null) {
+    get(key, defaultValue = null, readFailureValue = defaultValue) {
+        let item;
         try {
             const fullKey = this._getKey(key);
-            const item = this.storage.getItem(fullKey);
-
-            // Handle un-prefixed legacy keys (migration path)
-            if (item === null) {
-                const legacyMx = this.storage.getItem(key);
-                if (legacyMx !== null) {
-                    try {
-                        return JSON.parse(legacyMx);
-                    } catch (parseError) {
-                        console.warn(`[StorageService] Failed to parse legacy key "${key}":`, parseError);
-                    }
-                }
-            }
-
-            return item ? JSON.parse(item) : defaultValue;
+            item = this.storage.getItem(fullKey);
+            if (item === null && fullKey !== key) item = this.storage.getItem(key);
         } catch (error) {
             console.error(`[StorageService] Error getting key "${key}":`, error);
-            return defaultValue;
+            return readFailureValue;
+        }
+        try {
+            return item === null ? defaultValue : JSON.parse(item);
+        } catch (error) {
+            console.error(`[StorageService] Error parsing key "${key}":`, error);
+            return readFailureValue;
         }
     }
 

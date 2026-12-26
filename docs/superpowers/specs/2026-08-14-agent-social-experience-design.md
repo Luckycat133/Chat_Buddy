@@ -42,7 +42,7 @@
 ### 3.1 当前产品与 Provider
 
 - 当前仓库是 React/Vite PWA，主要聊天与设置保存在浏览器本地；没有可供后台自主活动使用的应用服务器或账号系统。
-- 当前分支已经把默认 Provider 固定为 OpenRouter 的单一免费模型，并移除了自动 fallback；详见[中文 README](../../../README.zh-CN.md)和[综合审查报告](../../CODE_REVIEW_REPORT_2026-08-11.md)。
+- 当前分支已经把默认 Provider 固定为 OpenRouter 的单一免费模型，并移除了自动 fallback；详见[中文 README](../../../README.zh-CN.md)和[综合审查报告](../../archive/CODE_REVIEW_REPORT_2026-08-11.md)。
 - 普通角色/Agent 回合预算为 1 次文本模型请求；确需模型判断工具参数的可见函数调用流程最多 2 次。
 - 当前上下文上限为最多 48 条近期消息 / 100,000 字符，按任务提供 1,600～6,144 completion tokens；最多注入 8 条相关耐久事实。
 - 当前“朋友圈后台内容”被改成本地生成、零模型请求。这是已有请求优化结果，不是本次新自主社交方案的最终形态。
@@ -529,7 +529,7 @@ git log -5 --oneline --decorate
 
 - [中文 README](../../../README.zh-CN.md)
 - [架构文档](../../ARCHITECTURE.md)
-- [当前综合审查报告](../../CODE_REVIEW_REPORT_2026-08-11.md)
+- [当前综合审查报告](../../archive/CODE_REVIEW_REPORT_2026-08-11.md)
 - [任务 Agent 定义](../../../src/data/taskAgents.js)
 - [社交角色定义](../../../src/data/personas.js)
 - [AIPipeline](../../../src/core/chat/AIPipeline.js)

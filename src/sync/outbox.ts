@@ -1,11 +1,10 @@
 /**
  * Offline outbox. The Web client never trusts the network round-trip
  * alone: every client-initiated mutation goes through here with a stable
- * client idempotency key (DOMAIN_ARCHITECTURE §13). On reconnect, the
- * outbox replays pending entries exactly once.
+ * client idempotency key. On reconnect, the outbox replays pending entries
+ * once per idempotency key.
  */
 import {
-  putEntity,
   readSyncCursor,
   openDatabase,
 } from './idb.js';
@@ -32,6 +31,28 @@ export interface OutboxResult {
   accepted: number;
   failed: number;
   conflicted: number;
+  exhausted: number;
+}
+
+const inFlightFlushes = new Map<string, Promise<OutboxResult>>();
+const pendingRerunAccounts = new Set<string>();
+const accountQueues = new Map<string, Promise<void>>();
+const MAX_RETRY_ATTEMPTS = 5;
+
+function serializeAccountOp<T>(accountId: string, op: () => Promise<T>): Promise<T> {
+  const prev = accountQueues.get(accountId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(op);
+  const marker = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  accountQueues.set(accountId, marker);
+  void marker.finally(() => {
+    if (accountQueues.get(accountId) === marker) {
+      accountQueues.delete(accountId);
+    }
+  });
+  return next;
 }
 
 /**
@@ -46,6 +67,7 @@ export function enqueueMutation(args: {
   path: string;
   body: unknown;
   idempotencyKey: string;
+  onPersistError?: (err: unknown) => void;
 }): OutboxEntry {
   const now = new Date().toISOString();
   const entry: OutboxEntry = {
@@ -61,11 +83,15 @@ export function enqueueMutation(args: {
     createdAt: now,
     updatedAt: now,
   };
-  // Best-effort enqueue; if IndexedDB is unavailable, callers must surface.
-  void persistEntry(entry);
+  void serializeAccountOp(args.accountId, () => persistEntry(entry)).catch((err) => {
+    console.warn('[outbox] failed to persist queued entry', err);
+    args.onPersistError?.(err);
+  });
   // Kick a flush on the next tick.
   setTimeout(() => {
-    void flushOutbox(args.client, args.accountId);
+    void flushOutbox(args.client, args.accountId).catch((err) => {
+      console.warn('[outbox] background flush failed', err);
+    });
   }, 0);
   return entry;
 }
@@ -79,11 +105,58 @@ export async function flushOutbox(
   client: CloudClient,
   accountId: string,
 ): Promise<OutboxResult> {
+  const existing = inFlightFlushes.get(accountId);
+  if (existing) {
+    pendingRerunAccounts.add(accountId);
+    return existing;
+  }
+
+  const run = (async (): Promise<OutboxResult> => {
+    let totals: OutboxResult = { accepted: 0, failed: 0, conflicted: 0, exhausted: 0 };
+    try {
+      do {
+        pendingRerunAccounts.delete(accountId);
+        const batch = await flushOutboxOnce(client, accountId);
+        totals = {
+          accepted: totals.accepted + batch.accepted,
+          failed: totals.failed + batch.failed,
+          conflicted: totals.conflicted + batch.conflicted,
+          exhausted: totals.exhausted + batch.exhausted,
+        };
+      } while (pendingRerunAccounts.has(accountId));
+      return totals;
+    } finally {
+      inFlightFlushes.delete(accountId);
+      pendingRerunAccounts.delete(accountId);
+    }
+  })();
+
+  inFlightFlushes.set(accountId, run);
+  return run;
+}
+
+async function flushOutboxOnce(
+  client: CloudClient,
+  accountId: string,
+): Promise<OutboxResult> {
   const queued = await loadEntries(accountId, ['queued', 'failed']);
   let accepted = 0;
   let failed = 0;
   let conflicted = 0;
+  let exhausted = 0;
   for (const entry of queued) {
+    if (entry.attempts >= MAX_RETRY_ATTEMPTS) {
+      if (entry.state !== 'failed') {
+        await persistEntry({
+          ...entry,
+          state: 'failed',
+          lastError: entry.lastError ?? `Exceeded max retry attempts (${MAX_RETRY_ATTEMPTS})`,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      exhausted += 1;
+      continue;
+    }
     const updated: OutboxEntry = {
       ...entry,
       state: 'sending',
@@ -121,7 +194,7 @@ export async function flushOutbox(
       }
     }
   }
-  return { accepted, failed, conflicted };
+  return { accepted, failed, conflicted, exhausted };
 }
 
 /* ---------------------------- internal helpers --------------------------- */
@@ -179,9 +252,9 @@ async function loadAllEntries(accountId: string): Promise<OutboxEntry[]> {
     const store = transaction.objectStore('outbox');
     const r = store.getAll();
     r.onsuccess = () => {
-      const rows = (r.result as OutboxEntry[]).filter(
-        (e) => e.accountId === accountId,
-      );
+      const rows = (r.result as OutboxEntry[])
+        .filter((e) => e.accountId === accountId)
+        .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
       resolve(rows);
     };
     r.onerror = () => reject(r.error);
@@ -189,11 +262,15 @@ async function loadAllEntries(accountId: string): Promise<OutboxEntry[]> {
 }
 
 async function persistEntry(entry: OutboxEntry): Promise<void> {
-  await putEntity({
-    table: 'outbox',
-    id: entry.id,
-    payload: entry,
-    updatedAt: entry.updatedAt,
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('outbox', 'readwrite');
+    const store = transaction.objectStore('outbox');
+    const req = store.put(entry);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB outbox write failed'));
+    transaction.onabort = () =>
+      reject(transaction.error ?? new Error('IndexedDB outbox tx aborted'));
   });
 }
 
@@ -201,7 +278,15 @@ function cryptoRandomId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID();
   }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  throw new Error('Secure random UUID generator is unavailable');
 }
 
 // Read cursor is re-exported for callers that want to integrate sync.

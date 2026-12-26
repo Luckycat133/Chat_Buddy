@@ -96,7 +96,15 @@ const ChatListItem = memo(function ChatListItem({
                             {t('is_typing')}
                         </span>
                     ) : (chat.lastMessage ? (() => {
-                        const content = chat.lastMessage.content;
+                        const last = chat.lastMessage;
+                        // Older saves can hold a stale pre-recall copy in lastMessage.
+                        const messages = chat.messages || [];
+                        const tail = messages[messages.length - 1];
+                        const source = last.id && (tail?.id === last.id
+                            ? tail
+                            : messages.find(message => message.id === last.id));
+                        if (last.recalled || source?.recalled) return t('message_recalled');
+                        const content = last.content;
                         if (!content) return '';
                         if (content.startsWith('[IMG:')) return `[${t('photo') || 'Photo'}]`;
                         if (content.startsWith('[STICKER:')) return `[${t('sticker') || 'Sticker'}]`;

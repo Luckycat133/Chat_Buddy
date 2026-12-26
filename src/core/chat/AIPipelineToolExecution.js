@@ -2,6 +2,24 @@ import { executeTool } from '../../features/chat/services/toolService';
 import { assertToolAuthorized } from '../../features/chat/services/toolAuthorization';
 import { assertPostModelToolBudget } from './AIToolRouter';
 
+const TOOL_CREDENTIAL_REDACT_RE =
+    /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|sk-[A-Za-z0-9_-]{12,}|tvly-[A-Za-z0-9_-]{10,})\b/gi;
+
+function sanitizeToolErrorMessage(raw) {
+    const text = typeof raw === 'string' ? raw : String(raw ?? 'Tool execution failed');
+    return text.replace(TOOL_CREDENTIAL_REDACT_RE, (match) =>
+        /^bearer\s+/i.test(match) ? 'Bearer [REDACTED]' : '[REDACTED]'
+    );
+}
+
+function defaultIsTurnAborted(signal, error) {
+    return Boolean(
+        signal?.aborted ||
+            error?.name === 'AbortError' ||
+            error?.code === 'ABORT_ERR'
+    );
+}
+
 export async function executeAuthorizedToolCall(
     pipeline,
     chatId,
@@ -14,7 +32,7 @@ export async function executeAuthorizedToolCall(
         turnContext = {},
         checkModelBudget = false,
         emitToolEvents = true,
-        isTurnAborted,
+        isTurnAborted = defaultIsTurnAborted,
     } = {}
 ) {
     const signal = turnContext.signal;
@@ -44,7 +62,7 @@ export async function executeAuthorizedToolCall(
         return { ok: true, output };
     } catch (error) {
         if (isTurnAborted(signal, error)) throw error;
-        const errorMessage = error?.message || String(error);
+        const errorMessage = sanitizeToolErrorMessage(error?.message || String(error));
         if (emitToolEvents) {
             pipeline.callbacks.onToolEnd?.(chatId, toolMsgId, null, errorMessage);
         }
@@ -53,6 +71,9 @@ export async function executeAuthorizedToolCall(
 }
 
 export async function runPreflightToolCall(pipeline, chatId, ai, plan, personas, turnContext, maxToolResultChars) {
+    const safeLimit = Number.isFinite(maxToolResultChars) && maxToolResultChars > 0
+        ? maxToolResultChars
+        : 4000;
     const execution = await pipeline._executeAuthorizedTool(chatId, ai, plan.name, plan.args, {
         personas,
         delegationDepth: 0,
@@ -66,7 +87,7 @@ export async function runPreflightToolCall(pipeline, chatId, ai, plan, personas,
         turnContext.lastToolName = plan.name;
         return {
             role: 'user',
-            content: `[PRECOMPUTED TOOL RESULT: ${plan.name}]\n${turnContext.lastToolOutput.slice(0, maxToolResultChars)}\n\nUse this result directly. Do not call another tool.`,
+            content: `[PRECOMPUTED TOOL RESULT: ${plan.name}]\n${turnContext.lastToolOutput.slice(0, safeLimit)}\n\nUse this result directly. Do not call another tool.`,
         };
     }
     return {

@@ -71,9 +71,9 @@
 
 | 文档 | 位置 | 内容 |
 |------|------|------|
-| 综合审查报告 | `docs/CODE_REVIEW_AND_FIX_REPORT_2026-05-15.md` | 143+问题详情、26项修复详解 |
-| 测试验证报告 | `docs/TEST_VERIFICATION_REPORT_2026-05-15.md` | 单元测试、浏览器测试详细结果 |
-| 本报告 | `docs/DELIVERY_REPORT.md` | 最终交付总结 |
+| 综合审查报告 | `docs/archive/CODE_REVIEW_AND_FIX_REPORT_2026-05-15.md` | 143+问题详情、26项修复详解 |
+| 测试验证报告 | `docs/archive/TEST_VERIFICATION_REPORT_2026-05-15.md` | 单元测试、浏览器测试详细结果 |
+| 本报告 | `docs/archive/DELIVERY_REPORT.md` | 最终交付总结 |
 
 ---
 

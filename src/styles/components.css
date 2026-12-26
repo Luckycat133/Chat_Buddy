@@ -1,0 +1,8 @@
+/* Component styles entry — feature-scoped partials */
+@import "./components/controls.css";
+@import "./components/cards.css";
+@import "./components/overlays.css";
+@import "./components/presence.css";
+@import "./components/page-settings.css";
+@import "./components/chat.css";
+@import "./components/rich-media.css";

@@ -1,42 +1,67 @@
 import { getDirectPeerId, getChatActivityTimestamp, isTaskParticipant } from './ChatNormalizer';
 import { deriveChatTitle } from './ChatAIOperator';
 
+function buildCompositeTurnKey(chatId, aiId) {
+    const chatPart = String(chatId ?? '');
+    const aiPart = String(aiId ?? '');
+    return `${chatPart.length}:${chatPart}:${aiPart}`;
+}
+
 /**
- * Tracks active per-(chatId, aiId) AbortControllers so clearing, deleting, or
- * destroying a session cancels in-flight AI turns immediately and prevents
- * stale callbacks from mutating indicator state or appending orphan messages.
+ * Tracks active per-(chatId, aiId) AbortControllers and monotonic turn epochs
+ * with length-prefixed composite keys so colon-containing IDs never collide
+ * across chats and stale callbacks cannot mutate indicator or message state.
  */
 export class ChatTurnControllerRegistry {
     constructor() {
-        this._controllers = new Map();
+        this._entries = new Map();
+        this._nextEpoch = 0;
     }
 
     beginTurn(chatId, aiId) {
-        const key = `${chatId}:${aiId}`;
-        const existing = this._controllers.get(key);
+        const key = buildCompositeTurnKey(chatId, aiId);
+        const existing = this._entries.get(key);
         if (existing) {
-            existing.abort('superseded_turn');
+            existing.controller.abort('superseded_turn');
         }
         const controller = new AbortController();
-        this._controllers.set(key, controller);
-        return { controller, signal: controller.signal };
+        this._nextEpoch += 1;
+        const epoch = this._nextEpoch;
+        this._entries.set(key, {
+            chatId: String(chatId ?? ''),
+            aiId: String(aiId ?? ''),
+            controller,
+            epoch,
+        });
+        return { controller, signal: controller.signal, epoch };
+    }
+
+    isCurrentTurn(chatId, aiId, controllerOrEpoch) {
+        const entry = this._entries.get(buildCompositeTurnKey(chatId, aiId));
+        if (!entry || entry.controller.signal.aborted) return false;
+        if (typeof controllerOrEpoch === 'number') {
+            return entry.epoch === controllerOrEpoch;
+        }
+        return entry.controller === controllerOrEpoch;
     }
 
     finishTurn(chatId, aiId, controller) {
-        const key = `${chatId}:${aiId}`;
-        if (this._controllers.get(key) !== controller) {
+        const key = buildCompositeTurnKey(chatId, aiId);
+        const entry = this._entries.get(key);
+        if (!entry || entry.controller !== controller) {
             return false;
         }
-        this._controllers.delete(key);
+        this._entries.delete(key);
         return !controller.signal.aborted;
     }
 
     abortChatTurns(chatId) {
+        const targetChatId = String(chatId ?? '');
         let count = 0;
-        for (const [key, controller] of this._controllers.entries()) {
-            if (key.startsWith(`${chatId}:`)) {
-                this._controllers.delete(key);
-                controller.abort('chat_reset');
+        for (const [key, entry] of this._entries.entries()) {
+            if (entry.chatId === targetChatId) {
+                this._entries.delete(key);
+                entry.controller.abort('chat_reset');
                 count += 1;
             }
         }
@@ -44,20 +69,21 @@ export class ChatTurnControllerRegistry {
     }
 
     abortAllTurns() {
-        for (const controller of this._controllers.values()) {
-            controller.abort('engine_destroyed');
+        for (const entry of this._entries.values()) {
+            entry.controller.abort('engine_destroyed');
         }
-        this._controllers.clear();
+        this._entries.clear();
     }
 
     get size() {
-        return this._controllers.size;
+        return this._entries.size;
     }
 }
 
 export function cancelSchedulesForChat(scheduledMessages, chatId) {
+    const prefix = `${chatId}:`;
     for (const [key, timeoutId] of scheduledMessages.entries()) {
-        if (key.startsWith(`${chatId}:`)) {
+        if (key.startsWith(prefix)) {
             clearTimeout(timeoutId);
             scheduledMessages.delete(key);
         }
@@ -79,7 +105,11 @@ export function scheduleProactiveChatMessage({
     getChat,
     onSendProactive,
 }) {
-    const parsedMinutes = Math.max(1, Math.min(Number(minutes) || 1, 24 * 60));
+    if (!ai?.id || !scheduledMessages) return;
+    const numericMinutes = Number(minutes);
+    const parsedMinutes = Number.isFinite(numericMinutes)
+        ? Math.max(1, Math.min(numericMinutes, 24 * 60))
+        : 1;
     const scheduleKey = `${chatId}:${ai.id}`;
     const existing = scheduledMessages.get(scheduleKey);
     if (existing) clearTimeout(existing);
@@ -89,10 +119,12 @@ export function scheduleProactiveChatMessage({
     const timeoutId = setTimeout(() => {
         scheduledMessages.delete(scheduleKey);
         const chat = getChat(chatId);
-        if (!chat) return;
+        if (!chat || !Array.isArray(chat.messages) || chat.messages.length === 0) return;
         const lastMsg = chat.messages[chat.messages.length - 1];
         if (!lastMsg) return;
-        const timeDiff = Date.now() - new Date(lastMsg.timestamp).getTime();
+        const lastTimestampMs = new Date(lastMsg.timestamp).getTime();
+        if (!Number.isFinite(lastTimestampMs)) return;
+        const timeDiff = Date.now() - lastTimestampMs;
         if (timeDiff > parsedMinutes * 60 * 1000 * 0.8) {
             onSendProactive(chatId, '回来时跟我说一声，我还在这里。', ai.id);
         }
@@ -140,7 +172,7 @@ export function resolveOrCreateChatRecord(
         name,
         avatar,
         participants: [currentUserId, ...normalizedParticipantIds],
-        admins: ['user-me'],
+        admins: [currentUserId],
         messages: [],
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -152,13 +184,17 @@ export function resolveOrCreateChatRecord(
 }
 
 export function buildDeletedMessageChatUpdate(chat, messageId) {
-    const updatedMessages = chat.messages.filter((m) => m.id !== messageId);
+    const existingMessages = Array.isArray(chat.messages) ? chat.messages : [];
+    const updatedMessages = existingMessages.filter((m) => m.id !== messageId);
+    const removedMessage = updatedMessages.length !== existingMessages.length;
     const lastMessage = updatedMessages[updatedMessages.length - 1] || null;
     return {
         ...chat,
         messages: updatedMessages,
         lastMessage,
-        updatedAt: lastMessage?.timestamp || chat.createdAt || chat.updatedAt,
+        updatedAt: removedMessage
+            ? (lastMessage?.timestamp || chat.createdAt || chat.updatedAt)
+            : chat.updatedAt,
         pinnedMessages: (chat.pinnedMessages || []).filter((id) => id !== messageId),
     };
 }
@@ -203,9 +239,9 @@ export function readChatMessageStatus(chats, messageId, chatId) {
     };
 }
 
-export function deriveTaskAutoTitle(chat, personas) {
+export function deriveTaskAutoTitle(chat, personas, currentUserId = 'user-me') {
     if (chat.messages.length !== 1 || chat.participants.length !== 2) return null;
-    const aiId = chat.participants.find((p) => p !== 'user-me');
+    const aiId = chat.participants.find((p) => p !== currentUserId);
     const ai = personas.find((p) => p.id === aiId);
     if (!ai || ai.agentType !== 'task-specialist') return null;
 
@@ -218,13 +254,15 @@ export function prepareAppendedMessageChatUpdate({
     chat,
     content,
     senderId = 'user-me',
+    currentUserId = 'user-me',
     quotedMessageId = null,
     personas = [],
     cleanMessageContent,
     cleanPersonaMessageContent,
     isAIResponding = false,
 }) {
-    const cleaned = senderId === 'user-me'
+    const isSelfSender = senderId === currentUserId;
+    const cleaned = isSelfSender
         ? (typeof content === 'string' ? content.trim() : '')
         : cleanPersonaMessageContent(
             content,
@@ -234,7 +272,7 @@ export function prepareAppendedMessageChatUpdate({
     if (!cleaned) return { status: 'empty' };
 
     const isDirectChat = chat.participants?.length === 2;
-    if (senderId === 'user-me' && isDirectChat && isAIResponding) {
+    if (isSelfSender && isDirectChat && isAIResponding) {
         return { status: 'busy', response: { success: false, error: 'ai_busy' } };
     }
 
@@ -247,7 +285,7 @@ export function prepareAppendedMessageChatUpdate({
         quotedMessageId,
         readBy: [],
     };
-    const messagesBeforeAppend = senderId === 'user-me'
+    const messagesBeforeAppend = isSelfSender
         ? chat.messages.filter((message) => message.type !== 'ai_error')
         : chat.messages;
     const updatedChat = {
@@ -259,7 +297,13 @@ export function prepareAppendedMessageChatUpdate({
     return { status: 'appended', updatedChat, newMessage };
 }
 
-export function resolveBookmarkRecord(chats, personas, chatId, messageId) {
+export function resolveBookmarkRecord(
+    chats,
+    personas,
+    chatId,
+    messageId,
+    currentUserId = 'user-me'
+) {
     const chat = chats.find((c) => c.id === chatId);
     if (!chat) return { ok: false, error: 'Chat not found' };
 
@@ -267,7 +311,7 @@ export function resolveBookmarkRecord(chats, personas, chatId, messageId) {
     if (!message) return { ok: false, error: 'Message not found' };
 
     const sender = personas.find((p) => p.id === message.senderId);
-    const senderName = message.senderId === 'user-me' ? 'You' : (sender?.name || 'Unknown');
+    const senderName = message.senderId === currentUserId ? 'You' : (sender?.name || 'Unknown');
     return {
         ok: true,
         payload: {

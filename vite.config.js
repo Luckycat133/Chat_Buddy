@@ -165,7 +165,7 @@ export default defineConfig(({ mode }) => ({
     include: ['react', 'react-dom', 'react-router-dom', 'lucide-react', 'elkjs/lib/elk-api.js'],
   },
   define: {
-    __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.4.1'),
+    __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.5.12'),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
   },
 }));

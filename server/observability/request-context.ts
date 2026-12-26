@@ -30,10 +30,13 @@ export function attachRequestContext(
   _reply: FastifyReply,
   done: (err?: Error) => void,
 ): void {
-  // Honour client-supplied request id if it parses as a UUID; otherwise mint one.
-  const headerId = request.headers['x-request-id'];
+  // Honour client-supplied request id if it parses as a UUID or valid token; otherwise mint one.
+  const rawHeader = request.headers['x-request-id'];
+  const headerId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
   const requestId =
-    typeof headerId === 'string' && isUuid(headerId) ? headerId : newRequestId();
+    typeof headerId === 'string' && (isUuid(headerId) || isValidRequestIdHeader(headerId))
+      ? headerId
+      : newRequestId();
   request.requestContext = {
     requestId,
     accountId: null,
@@ -51,4 +54,10 @@ const UUID_RE =
 
 function isUuid(value: string): boolean {
   return UUID_RE.test(value);
+}
+
+const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function isValidRequestIdHeader(value: unknown): value is string {
+  return typeof value === 'string' && REQUEST_ID_RE.test(value);
 }

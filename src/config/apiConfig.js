@@ -5,83 +5,47 @@
  * Supports multiple saved provider profiles.
  */
 import { storage } from '../services/storage/StorageService';
-import { isBrowserIndexedDBAvailable, mainStoreSchema, openDatabase } from '../services/storage/indexedDB.js';
 import APIClient from '../services/api/APIClient';
-import { importPortablePreferences } from './portablePreferences';
 import { normalizeBaseUrlForDevProxy } from '../utils/apiUtils';
+import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
+import {
+    BACKUP_CONSTANTS,
+    assertSafeBaseUrl,
+    buildWebV2Backup,
+    clearAllAppData as clearAllAppDataStorage,
+    exportAllData,
+    importData as importDataStorage,
+} from './backupStorage.js';
+
+export { INDEXED_DB_SCHEMAS, BACKUP_CONSTANTS, buildWebV2Backup, exportAllData };
 
 const CONFIG_KEY = 'api-config';
 const PROFILES_KEY = 'api-profiles';
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
 const SESSION_API_KEY_KEY = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
 const BLOCK_ENV_API_KEY_SENTINEL = '__CHAT_BUDDY_BLOCK_ENV_API_KEY__';
-const CURRENT_BACKUP_VERSION = 2;
-const MAX_BACKUP_SIZE_BYTES = 50 * 1024 * 1024;
-const MAX_BACKUP_RECORDS_PER_STORE = 100000;
 const PERSISTED_CONFIG_KEYS = ['baseUrl', 'model', 'temperature', 'maxTokens', 'timeout', 'maxRetries'];
 
-const INDEXED_DB_SCHEMAS = [
-    mainStoreSchema,
-    {
-        dbName: 'chat-buddy-images',
-        version: 1,
-        storeName: 'images',
-        ensureSchema: (db) => {
-            if (!db.objectStoreNames.contains('images')) {
-                db.createObjectStore('images', { keyPath: 'id' });
-            }
-        }
-    },
-    {
-        dbName: 'chat-buddy-memories',
-        version: 1,
-        storeName: 'memories',
-        ensureSchema: (db) => {
-            if (!db.objectStoreNames.contains('memories')) {
-                const store = db.createObjectStore('memories', { keyPath: 'id' });
-                store.createIndex('byCharacter', 'characterId', { unique: false });
-                store.createIndex('byCharacterAndImportance', ['characterId', 'importance'], { unique: false });
-            }
-        }
-    },
-    {
-        dbName: 'chat-buddy-agents',
-        version: 1,
-        storeName: 'custom-agents',
-        ensureSchema: (db) => {
-            if (!db.objectStoreNames.contains('custom-agents')) {
-                const store = db.createObjectStore('custom-agents', { keyPath: 'id' });
-                store.createIndex('byCreatedAt', 'createdAt', { unique: false });
-            }
-        }
-    },
-    {
-        dbName: 'chat-buddy-trivia',
-        version: 1,
-        storeName: 'quiz_history',
-        ensureSchema: (db) => {
-            if (!db.objectStoreNames.contains('quiz_history')) {
-                const store = db.createObjectStore('quiz_history', { keyPath: 'id' });
-                store.createIndex('chatId', 'chatId', { unique: false });
-                store.createIndex('personaId', 'personaId', { unique: false });
-                store.createIndex('generatedAt', 'generatedAt', { unique: false });
-            }
-        }
-    }
-];
+function hasOwnApiKey(config) {
+    return Boolean(config && typeof config === 'object' && Object.hasOwn(config, 'apiKey'));
+}
 
 /** Sensible defaults — chat works out-of-the-box with just URL + key + model */
-const DEFAULT_CONFIG = {
-    baseUrl: '',
-    apiKey: '',
-    model: '',
+export const PROVIDER_DEFAULTS = Object.freeze({
     temperature: 0.8,
     maxTokens: null,      // null = let provider decide
     timeout: 60000,       // 60 s
     // A failed chat request is surfaced with an explicit retry button. Hidden
     // automatic retries would spend another provider request without consent.
     maxRetries: 0,
-};
+});
+
+export const DEFAULT_CONFIG = Object.freeze({
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    ...PROVIDER_DEFAULTS,
+});
 
 let sessionApiKeyCache = null;
 
@@ -150,7 +114,7 @@ function getSavedConfig() {
     }
 
     const sanitized = stripApiKey(saved);
-    if (JSON.stringify(saved) !== JSON.stringify(sanitized)) {
+    if (hasOwnApiKey(saved)) {
         storage.set(CONFIG_KEY, sanitized);
     }
     return sanitized;
@@ -267,13 +231,29 @@ export function loadProfile(name) {
 
 // ─── Validation ─────────────────────────────────────────────
 
+export function validateConfigInput(config) {
+    if (!config || typeof config !== 'object') {
+        return { valid: false, error: 'missing_fields' };
+    }
+    if (!config.baseUrl || !config.apiKey || !config.model) {
+        return { valid: false, error: 'missing_fields' };
+    }
+    try {
+        assertSafeBaseUrl(config.baseUrl);
+    } catch (err) {
+        return { valid: false, error: err?.message || 'invalid_backup_base_url' };
+    }
+    return { valid: true };
+}
+
 /**
  * Test API connectivity with a minimal chat completion.
  * Returns { valid: boolean, error?: string, latency?: number }
  */
 export async function validateConfig(config) {
-    if (!config.baseUrl || !config.apiKey || !config.model) {
-        return { valid: false, error: 'missing_fields' };
+    const inputCheck = validateConfigInput(config);
+    if (!inputCheck.valid) {
+        return { valid: false, error: inputCheck.error };
     }
 
     // Use APIClient so relative baseUrls (e.g. /proxy/perplexity) go through
@@ -282,7 +262,7 @@ export async function validateConfig(config) {
 
     const client = new APIClient({
         baseURL: normalizedBase,
-        timeout: 15000,
+        timeout: BACKUP_CONSTANTS.validationTimeoutMs,
         maxRetries: 0,
         headers: {
             'Content-Type': 'application/json',
@@ -334,316 +314,10 @@ export async function validateConfig(config) {
 
 // ─── Data export / import ───────────────────────────────────
 
-async function getAllStoreRecords(schema) {
-    const db = await openDatabase(schema);
-    if (!db?.objectStoreNames.contains(schema.storeName)) {
-        throw new Error(`missing_backup_store:${schema.dbName}`);
-    }
-
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(schema.storeName, 'readonly');
-        const store = tx.objectStore(schema.storeName);
-        const request = store.getAll();
-        request.onsuccess = () => resolve(request.result || []);
-        request.onerror = () => reject(request.error);
-    });
-}
-
-async function clearStoreRecords(schema) {
-    const db = await openDatabase(schema);
-    if (!db || !db.objectStoreNames.contains(schema.storeName)) return;
-
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(schema.storeName, 'readwrite');
-        const store = tx.objectStore(schema.storeName);
-        const request = store.clear();
-        request.onsuccess = () => resolve();
-        request.onerror = () => reject(request.error);
-    });
-}
-
-async function replaceStoreRecords(schema, records = [], db) {
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(schema.storeName, 'readwrite');
-        const store = tx.objectStore(schema.storeName);
-        tx.oncomplete = () => resolve(records.length);
-        tx.onabort = () => reject(tx.error || new Error('backup_transaction_aborted'));
-        tx.onerror = () => reject(tx.error);
-        try {
-            store.clear();
-            for (const record of records) store.put(record);
-        } catch (error) {
-            tx.abort();
-            reject(error);
-        }
-    });
-}
-
-function isPlainObject(value) {
-    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isAllowedStorageKey(key) {
-    return typeof key === 'string' && key.length <= 200 && (
-        key.startsWith('chat-buddy:') || key.startsWith('chat-buddy-')
-    );
-}
-
-function assertSafeBaseUrl(baseUrl) {
-    if (baseUrl === undefined || baseUrl === null || baseUrl === '') return;
-    if (typeof baseUrl !== 'string' || baseUrl.length > 2048) throw new Error('invalid_backup_base_url');
-    if (baseUrl.startsWith('/') && !baseUrl.startsWith('//')) return;
-
-    let parsed;
-    try {
-        parsed = new URL(baseUrl);
-    } catch {
-        throw new Error('invalid_backup_base_url');
-    }
-    if (parsed.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) {
-        throw new Error('invalid_backup_base_url');
-    }
-    if (!['https:', 'http:'].includes(parsed.protocol)) throw new Error('invalid_backup_base_url');
-}
-
-function parseBackupValue(value) {
-    if (typeof value !== 'string') return value;
-    try {
-        return JSON.parse(value);
-    } catch {
-        return value;
-    }
-}
-
-function sanitizeBackupValue(key, value) {
-    const parsed = parseBackupValue(value);
-
-    if (key === 'chat-buddy:api-config' || key === 'chat-buddy-api-config') {
-        if (!isPlainObject(parsed)) throw new Error('invalid_backup_api_config');
-        assertSafeBaseUrl(parsed.baseUrl);
-        return stripApiKey(parsed);
-    }
-
-    if (key === 'chat-buddy:api-profiles' || key === 'chat-buddy-api-profiles') {
-        if (!Array.isArray(parsed)) throw new Error('invalid_backup_api_profiles');
-        return parsed.map((profile) => {
-            if (!isPlainObject(profile) || !isPlainObject(profile.config)) {
-                throw new Error('invalid_backup_api_profiles');
-            }
-            assertSafeBaseUrl(profile.config.baseUrl);
-            return { ...profile, config: stripApiKey(profile.config) };
-        });
-    }
-
-    return parsed;
-}
-
-function validateBackupPayload(data) {
-    if (!isPlainObject(data) || !isPlainObject(data._meta) || data._meta.app !== 'Chat Buddy') {
-        throw new Error('invalid_backup');
-    }
-
-    const isV2 = Object.hasOwn(data, 'localStorage') || Object.hasOwn(data, 'indexedDB');
-    const expectedVersion = isV2 ? CURRENT_BACKUP_VERSION : 1;
-    if (data._meta.version !== expectedVersion) throw new Error('unsupported_backup_version');
-
-    const rawLocalStorage = isV2
-        ? data.localStorage
-        : Object.fromEntries(Object.entries(data).filter(([key]) => key !== '_meta'));
-    if (!isPlainObject(rawLocalStorage)) throw new Error('invalid_backup_storage');
-
-    const localStorageData = {};
-    for (const [key, value] of Object.entries(rawLocalStorage)) {
-        if (!isAllowedStorageKey(key)) throw new Error(`invalid_backup_key:${key}`);
-        localStorageData[key] = sanitizeBackupValue(key, value);
-    }
-
-    const indexedDBData = isV2 ? (data.indexedDB || {}) : {};
-    if (!isPlainObject(indexedDBData)) throw new Error('invalid_backup_indexeddb');
-
-    const allowedDatabases = new Set(INDEXED_DB_SCHEMAS.map((schema) => schema.dbName));
-    for (const dbName of Object.keys(indexedDBData)) {
-        if (!allowedDatabases.has(dbName) || !isPlainObject(indexedDBData[dbName])) {
-            throw new Error(`invalid_backup_database:${dbName}`);
-        }
-    }
-
-    for (const schema of INDEXED_DB_SCHEMAS) {
-        const database = indexedDBData[schema.dbName];
-        if (!database) continue;
-        const storeNames = Object.keys(database);
-        if (storeNames.some((storeName) => storeName !== schema.storeName)) {
-            throw new Error(`invalid_backup_store:${schema.dbName}`);
-        }
-        const records = database[schema.storeName];
-        if (!Array.isArray(records) || records.length > MAX_BACKUP_RECORDS_PER_STORE || records.some((record) => !isPlainObject(record))) {
-            throw new Error(`invalid_backup_records:${schema.dbName}`);
-        }
-        const key = schema.storeName === 'kv' ? 'key' : 'id';
-        const seen = new Set();
-        for (const record of records) {
-            const value = record[key];
-            if (typeof value !== 'string' || !value || seen.has(value)) {
-                throw new Error(`invalid_backup_record_key:${schema.dbName}`);
-            }
-            seen.add(value);
-        }
-    }
-
-    return { localStorageData, indexedDBData };
-}
-
-function getLocalStorageBackupData() {
-    const backup = {};
-    for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (!key || !key.startsWith(LOCAL_STORAGE_PREFIX)) continue;
-        try {
-            backup[key] = JSON.parse(localStorage.getItem(key));
-        } catch (e) {
-            console.warn('[apiConfig] localStorage JSON parse failed for key:', key, e?.message);
-            backup[key] = localStorage.getItem(key);
-        }
-    }
-    return backup;
-}
-
 export async function clearAllAppData() {
-    setSessionApiKey('', { blockEnv: true });
-
-    Object.keys(localStorage).forEach((key) => {
-        if (key.startsWith('chat-buddy:') || key.startsWith('chat-buddy-')) {
-            localStorage.removeItem(key);
-        }
-    });
-    // Explicit legacy fallback key.
-    localStorage.removeItem('chat-buddy-chats');
-
-    if (!isBrowserIndexedDBAvailable()) return;
-
-    await Promise.all(
-        INDEXED_DB_SCHEMAS.map(async (schema) => {
-            try {
-                await clearStoreRecords(schema);
-            } catch (e) {
-                console.warn('[apiConfig] IndexedDB clear failed (best-effort):', schema.dbName, e?.message);
-            }
-        })
-    );
+    return clearAllAppDataStorage(() => setSessionApiKey('', { blockEnv: true }));
 }
 
-/**
- * Export all Chat Buddy data as a JSON blob (chats, settings, profiles…).
- * Triggers a browser download.
- */
-export async function buildWebV2Backup({ requireComplete = false } = {}) {
-    const indexedDBData = {};
-    if (requireComplete && !isBrowserIndexedDBAvailable()) throw new Error('indexeddb_unavailable');
-    if (isBrowserIndexedDBAvailable()) {
-        await Promise.all(INDEXED_DB_SCHEMAS.map(async (schema) => {
-            try {
-                const records = await getAllStoreRecords(schema);
-                indexedDBData[schema.dbName] = {
-                    ...(indexedDBData[schema.dbName] || {}),
-                    [schema.storeName]: records
-                };
-            } catch (e) {
-                if (requireComplete) throw e;
-                console.warn('[apiConfig] IndexedDB export failed:', schema.dbName, e?.message);
-                indexedDBData[schema.dbName] = {
-                    ...(indexedDBData[schema.dbName] || {}),
-                    [schema.storeName]: []
-                };
-            }
-        }));
-    }
-
-    return {
-        _meta: {
-            app: 'Chat Buddy',
-            exportedAt: new Date().toISOString(),
-            version: CURRENT_BACKUP_VERSION,
-            includesIndexedDB: true
-        },
-        localStorage: getLocalStorageBackupData(),
-        indexedDB: indexedDBData
-    };
-
-}
-export async function exportAllData() {
-    const data = await buildWebV2Backup();
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `chat-buddy-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    return data;
-}
-
-/**
- * Import data from a JSON file (previously exported).
- * Returns number of keys restored.
- */
 export function importData(file) {
-    return new Promise((resolve, reject) => {
-        if (!file || file.size > MAX_BACKUP_SIZE_BYTES) {
-            reject(new Error('backup_too_large'));
-            return;
-        }
-
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                const data = JSON.parse(e.target.result);
-                if (data?.format === "chat-buddy.preferences") {
-                    resolve(importPortablePreferences(data));
-                    return;
-                }
-                const { localStorageData, indexedDBData } = validateBackupPayload(data);
-
-                let count = 0;
-
-                if (isBrowserIndexedDBAvailable()) {
-                    // Resolve all stores before the first destructive action.
-                    const destinations = [];
-                    try {
-                        for (const schema of INDEXED_DB_SCHEMAS) {
-                            const records = indexedDBData?.[schema.dbName]?.[schema.storeName];
-                            if (!Array.isArray(records)) continue;
-                            const db = await openDatabase(schema);
-                            if (!db?.objectStoreNames.contains(schema.storeName)) {
-                                db?.close();
-                                throw new Error(`missing_backup_store:${schema.dbName}`);
-                            }
-                            destinations.push({ schema, records, db });
-                        }
-                        for (const { schema, records, db } of destinations) {
-                            count += await replaceStoreRecords(schema, records, db);
-                        }
-                    } finally {
-                        for (const { db } of destinations) db.close();
-                    }
-                }
-
-                // Imported endpoints must never inherit the credential from the
-                // current tab. The user must explicitly re-enter the API key.
-                setSessionApiKey('', { blockEnv: true });
-
-                for (const [key, value] of Object.entries(localStorageData)) {
-                    localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
-                    count++;
-                }
-
-                resolve(count);
-            } catch (err) {
-                reject(err);
-            }
-        };
-        reader.onerror = () => reject(reader.error);
-        reader.readAsText(file);
-    });
+    return importDataStorage(file, () => setSessionApiKey('', { blockEnv: true }));
 }

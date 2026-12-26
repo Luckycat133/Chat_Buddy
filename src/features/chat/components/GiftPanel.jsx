@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import { X, Gift, Heart, Star, Diamond, Crown, Flower2 } from 'lucide-react';
 import { useSocial } from '../../../context/SocialContext';
 import { useLanguage } from '../../../context/LanguageContext';
@@ -9,15 +9,19 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
     const { gifts, sendGift, points, getIntimacy, getIntimacyLevel } = useSocial();
     const { t, language } = useLanguage();
     const trapRef = useFocusTrap(true, onClose);
+    const submissionLocked = useRef(false);
     const [selectedGift, setSelectedGift] = useState(null);
     const [sending, setSending] = useState(false);
     const [result, setResult] = useState(null);
 
     const intimacy = getIntimacy(recipientId);
     const intimacyLevel = getIntimacyLevel(recipientId);
+    const canSubmit = Boolean(selectedGift && !sending && !result?.success);
 
     const handleSend = useCallback(async () => {
-        if (!selectedGift) return;
+        if (!selectedGift || submissionLocked.current) return;
+        // Close the same-render double-click window before writing the gift.
+        submissionLocked.current = true;
         setSending(true);
 
         const sendResult = sendGift(recipientId, selectedGift.id);
@@ -26,12 +30,11 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
             setSending(false);
             setResult(sendResult);
 
-            if (sendResult.success) {
+            if (sendResult.success === false) {
+                // A confirmed save failure permits a new attempt after showing the result.
+                submissionLocked.current = false;
+            } else if (sendResult.success === true) {
                 onGiftSent?.(selectedGift, sendResult.newIntimacy);
-                setTimeout(() => {
-                    setSelectedGift(null);
-                    setResult(null);
-                }, 1500);
             }
         }, 800);
     }, [selectedGift, recipientId, sendGift, onGiftSent]);
@@ -129,14 +132,14 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
 
                 {/* Result Message */}
                 {result && (
-                    <div className={cn(
+                    <div role={result.success ? 'status' : 'alert'} className={cn(
                         "px-4 py-2 text-center text-sm font-medium",
                         result.success ? "text-green-600 bg-green-50" : "text-red-600 bg-red-50"
                     )}>
-                        {result.success
-                            ? `🎉 ${t('gift_sent_success')}`
-                            : `❌ ${t('insufficient_points')}`
-                        }
+                        {result.success ? `🎉 ${t('gift_sent_success')}` : t(
+                            result.reason === 'gift_save_failed' || result.reason === 'gift_storage_unavailable'
+                                ? result.reason : 'insufficient_points'
+                        )}
                     </div>
                 )}
 
@@ -144,10 +147,10 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
                 <div className="p-4 border-t border-[var(--color-border)]">
                     <button
                         onClick={handleSend}
-                        disabled={!selectedGift || sending}
+                        disabled={!canSubmit}
                         className={cn(
                             "w-full py-3 rounded-lg font-medium transition-all flex items-center justify-center gap-2",
-                            selectedGift && !sending
+                            canSubmit
                                 ? "bg-[var(--color-primary)] text-[var(--color-on-primary)] hover:bg-[var(--color-primary-hover)]"
                                 : "bg-gray-200 text-gray-400 cursor-not-allowed"
                         )}

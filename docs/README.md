@@ -5,6 +5,7 @@ Navigation index for all documentation in `docs/`. For project overview, quick s
 ## Core Architecture & Guides
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Clean Architecture layers, data flow, and storage model (English & 中文)
+- [agent-reference.md](agent-reference.md) — Agent architecture, core modules, patterns, and testing guide
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Local development setup and workflow (English & 中文)
 - [API.md](API.md) — AI provider proxy architecture and client API reference
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Local and production deployment guide
@@ -20,15 +21,15 @@ Navigation index for all documentation in `docs/`. For project overview, quick s
 
 - [TEST_COVERAGE_ANALYSIS.md](TEST_COVERAGE_ANALYSIS.md) — Current test coverage strategy and layered verification results
 - [TEST_IMPLEMENTATION_GUIDE.md](TEST_IMPLEMENTATION_GUIDE.md) — Test suite implementation guide (中文)
-- [TEST_COVERAGE_REPORT.md](TEST_COVERAGE_REPORT.md) — Historical coverage baseline snapshot (2026-02-08; superseded by `TEST_COVERAGE_ANALYSIS.md`)
-- [CODE_REVIEW_REPORT_2026-08-11.md](CODE_REVIEW_REPORT_2026-08-11.md) — Comprehensive code and UI/UX review report (2026-08-11, fix verified 2026-08-13, 中文)
-- [CODE_REVIEW_AND_FIX_REPORT_2026-05-15.md](CODE_REVIEW_AND_FIX_REPORT_2026-05-15.md) — Code review and fix summary (2026-05-15, 中文)
-- [DELIVERY_REPORT.md](DELIVERY_REPORT.md) — Code review and fix final delivery report (2026-05-15, 中文)
-- [TEST_VERIFICATION_REPORT_2026-05-15.md](TEST_VERIFICATION_REPORT_2026-05-15.md) — Unit and multi-browser test verification report (2026-05-15, 中文)
-- [UX_QA_REPORT_2026-05-01.md](UX_QA_REPORT_2026-05-01.md) — Page-by-page UX QA report (2026-05-01)
+- [TEST_COVERAGE_REPORT.md](archive/TEST_COVERAGE_REPORT.md) — Historical coverage baseline snapshot (2026-02-08; superseded by `TEST_COVERAGE_ANALYSIS.md`)
+- [CODE_REVIEW_REPORT_2026-08-11.md](archive/CODE_REVIEW_REPORT_2026-08-11.md) — Comprehensive code and UI/UX review report (2026-08-11, fix verified 2026-08-13, 中文)
+- [CODE_REVIEW_AND_FIX_REPORT_2026-05-15.md](archive/CODE_REVIEW_AND_FIX_REPORT_2026-05-15.md) — Code review and fix summary (2026-05-15, 中文)
+- [DELIVERY_REPORT.md](archive/DELIVERY_REPORT.md) — Code review and fix final delivery report (2026-05-15, 中文)
+- [TEST_VERIFICATION_REPORT_2026-05-15.md](archive/TEST_VERIFICATION_REPORT_2026-05-15.md) — Unit and multi-browser test verification report (2026-05-15, 中文)
+- [UX_QA_REPORT_2026-05-01.md](archive/UX_QA_REPORT_2026-05-01.md) — Page-by-page UX QA report (2026-05-01)
 - [Chat and agent QA screenshots](qa/screenshots/)
-- [UAT-TEST-REPORT-2026-04-25.md](UAT-TEST-REPORT-2026-04-25.md) — UAT test report for v0.3.3 (2026-04-25, 中文)
-- [CODE_REVIEW_REPORT_2026-03-29.md](CODE_REVIEW_REPORT_2026-03-29.md) — Multi-agent code review report for v0.3.3 (2026-03-29, 中文)
+- [UAT-TEST-REPORT-2026-04-25.md](archive/UAT-TEST-REPORT-2026-04-25.md) — UAT test report for v0.3.3 (2026-04-25, 中文)
+- [CODE_REVIEW_REPORT_2026-03-29.md](archive/CODE_REVIEW_REPORT_2026-03-29.md) — Multi-agent code review report for v0.3.3 (2026-03-29, 中文)
 
 ## Feature Design & Planning Specs
 

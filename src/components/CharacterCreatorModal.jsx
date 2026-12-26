@@ -67,6 +67,7 @@ export default function CharacterCreatorModal({ isOpen, onClose, onCreate }) {
     const [currentStep, setCurrentStep] = useState(1);
     const [interestInput, setInterestInput] = useState('');
     const [isGenerating, setIsGenerating] = useState(false);
+    const [saveFailed, setSaveFailed] = useState(false);
 
     if (!isOpen) return null;
 
@@ -146,6 +147,7 @@ Guidelines:
     };
 
     const handleCreate = async () => {
+        setSaveFailed(false);
         setIsGenerating(true);
 
         // Simulate processing delay
@@ -179,8 +181,12 @@ Guidelines:
             createdAt: new Date().toISOString()
         };
 
-        onCreate(newPersona);
+        const accepted = onCreate(newPersona);
         setIsGenerating(false);
+        if (accepted === false) {
+            setSaveFailed(true);
+            return;
+        }
         onClose();
 
         // Reset form
@@ -514,6 +520,14 @@ Guidelines:
                 <div className="p-4 overflow-y-auto max-h-[60vh]">
                     {renderStep()}
                 </div>
+
+                {saveFailed && (
+                    <p role="alert" className="mx-4 mb-3 text-sm text-[var(--color-text-main)]">
+                        {language === 'zh'
+                            ? '角色未保存，填写内容仍在。请检查浏览器存储后重试。'
+                            : 'Character not saved. Your draft is still here. Check browser storage and try again.'}
+                    </p>
+                )}
 
                 {/* Footer */}
                 <div className="flex items-center justify-between px-4 py-3 border-t border-[var(--color-border)]">
