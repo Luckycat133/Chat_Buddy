@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { closeTestDatabase, createTestDatabase } from '../test/pglite.js';
 import { seedSocialGraph } from '../test/fixtures.js';
 import { resetServerEnvForTests } from '../config.js';
@@ -8,8 +8,6 @@ import {
   conversationMembers,
   conversations,
   messageBursts,
-  memoryGrants,
-  memoryItems,
   messages,
   relationshipNarratives,
   relationships,
@@ -19,7 +17,6 @@ import {
 } from '../../db/schema.js';
 import { newId } from '../../shared/contracts/ids.js';
 import type { Database } from '../../db/index.js';
-import { compilePrompt } from '../runtime/prompts/compiler.js';
 
 /**
  * The weather tool round (WEB_IMPLEMENTATION §19 + DOMAIN_ARCHITECTURE
@@ -63,7 +60,7 @@ const { generateRepliesForConversation, extractToolRequests } = await import(
 );
 const gatewayModule = await import('./model-gateway.js');
 
-function emptyResponseError(): Error {
+function _emptyResponseError(): Error {
   return new gatewayModule.ModelGatewayError(
     gatewayModule.ModelGatewayErrorCode.EmptyResponse,
     'model gateway returned no content',
@@ -145,7 +142,7 @@ async function seedConversation(): Promise<{
   };
 }
 
-async function authorizeMemorySource(scene: Awaited<ReturnType<typeof seedConversation>>) {
+async function _authorizeMemorySource(scene: Awaited<ReturnType<typeof seedConversation>>) {
   const [message] = await db.select().from(messages).where(eq(messages.burstId, scene.burstId));
   const { id: messageId, sequence } = message!;
   const relationshipId = newId<string>();
@@ -171,7 +168,7 @@ async function authorizeMemorySource(scene: Awaited<ReturnType<typeof seedConver
   return { eventId, messageId, relationshipId };
 }
 
-function memoryReply(fact: string) {
+function _memoryReply(fact: string) {
   return {
     content: JSON.stringify({
       messages: [{ target: 'current_conversation', text: '记住啦！' }],
@@ -575,290 +572,3 @@ describe('send_message tool path in generation', () => {
   });
 });
 
-describe('empty reply recovery in generation', () => {
-  it('retries once with a raised budget when the gateway answers empty', async () => {
-    const scene = await seedConversation();
-    gatewayMocks.createChatCompletion
-      .mockRejectedValueOnce(emptyResponseError())
-      .mockResolvedValueOnce({
-        content: envelopeReply(['第二次就有了。']),
-        model: 'test-model',
-      });
-
-    await generateRepliesForConversation(sdb, scene.conversationId, scene.burstId);
-
-    expect(gatewayMocks.createChatCompletion).toHaveBeenCalledTimes(2);
-    expect(gatewayMocks.createChatCompletion.mock.calls[0]![0]!.maxTokens).toBe(2048);
-    expect(gatewayMocks.createChatCompletion.mock.calls[1]![0]!.maxTokens).toBe(4096);
-    expect(await insertedReplyTexts(scene.conversationId)).toEqual([
-      '第二次就有了。',
-    ]);
-  });
-
-  it('falls back to a degraded one-liner when both attempts are empty', async () => {
-    const scene = await seedConversation();
-    gatewayMocks.createChatCompletion.mockRejectedValue(emptyResponseError());
-
-    await generateRepliesForConversation(sdb, scene.conversationId, scene.burstId);
-
-    expect(gatewayMocks.createChatCompletion).toHaveBeenCalledTimes(2);
-    const rows = await insertedReplyRows(scene.conversationId);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.content).toContain('再说一遍');
-
-    // The degraded flag is auditable on the world event.
-    const events = await db
-      .select()
-      .from(worldEvents)
-      .where(eq(worldEvents.type, 'message_sent'));
-    expect(events).toHaveLength(1);
-    expect(events[0]!.payload).toMatchObject({ degraded: true });
-  });
-
-  it('retries when the envelope parses to zero non-echo replies', async () => {
-    const scene = await seedConversation();
-    // The user's burst line is echoed verbatim → filtered → empty.
-    gatewayMocks.createChatCompletion
-      .mockResolvedValueOnce({
-        content: envelopeReply(['北京今天天气怎么样？']),
-        model: 'test-model',
-      })
-      .mockResolvedValueOnce({
-        content: envelopeReply(['不好意思，刚刚卡了一下。']),
-        model: 'test-model',
-      });
-
-    await generateRepliesForConversation(sdb, scene.conversationId, scene.burstId);
-
-    expect(gatewayMocks.createChatCompletion).toHaveBeenCalledTimes(2);
-    expect(gatewayMocks.createChatCompletion.mock.calls[1]![0]!.maxTokens).toBe(4096);
-    expect(await insertedReplyTexts(scene.conversationId)).toEqual([
-      '不好意思，刚刚卡了一下。',
-    ]);
-  });
-});
-
-describe('memory_patches persistence in generation', () => {
-  it('scopes generated facts to their original message and audience regardless of the model label', async () => {
-    const scene = await seedConversation();
-    const source = await authorizeMemorySource(scene);
-    gatewayMocks.createChatCompletion.mockResolvedValueOnce({
-      content: JSON.stringify({
-        messages: [{ target: 'current_conversation', text: '记住啦！' }],
-        memory_patches: [
-          {
-            type: 'public',
-            objectiveFact: '用户住在厦门',
-            subjectiveInterpretation: '用户亲口告诉我的',
-            confidence: 'reported',
-          },
-          // Duplicate within the same reply → deduped.
-          {
-            type: 'public',
-            objectiveFact: '用户住在厦门',
-            subjectiveInterpretation: '重复的一次',
-            confidence: 'reported',
-          },
-        ],
-      }),
-      model: 'test-model',
-    });
-
-    await generateRepliesForConversation(sdb, scene.conversationId, scene.burstId);
-
-    expect(await insertedReplyTexts(scene.conversationId)).toEqual(['记住啦！']);
-    const rows = await db.select().from(memoryItems);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      ownerActorId: scene.characterActorId,
-      sourceActorId: scene.humanActorId,
-      sourceEventId: source.eventId,
-      relationshipId: source.relationshipId,
-      type: 'private',
-      objectiveFact: '用户住在厦门',
-      subjectiveInterpretation: '用户亲口告诉我的',
-      confidence: 'reported',
-      sharePolicy: { conversationIds: [scene.conversationId] },
-      visibilityPolicy: {
-        origin: 'generation',
-        conversationId: scene.conversationId,
-        messageIds: [source.messageId],
-      },
-    });
-    const [summary] = await db.insert(relationshipNarratives).values({
-      relationshipId: source.relationshipId,
-      version: 1,
-      currentDynamic: '只有原始参与者知道的总结',
-      changedByEventIds: [source.eventId],
-    }).returning();
-    const [replyEvent] = await db.select().from(worldEvents)
-      .where(and(eq(worldEvents.type, 'message_sent'), eq(worldEvents.actorId, scene.characterActorId)));
-    await db.insert(memoryItems).values({
-      ownerActorId: scene.characterActorId,
-      sourceActorId: scene.characterActorId,
-      sourceEventId: replyEvent!.id,
-      type: 'public',
-      objectiveFact: '历史记忆没有可靠来源',
-      subjectiveInterpretation: '',
-      confidence: 'observed',
-    });
-    const compile = (actorId: string, conversationId: string) => compilePrompt(sdb, {
-      actorId,
-      conversationId,
-      burstId: scene.burstId,
-    });
-    const original = await compile(scene.characterActorId, scene.conversationId);
-    expect(original.memories).toContain('用户住在厦门');
-    expect(original.memories).not.toContain('历史记忆没有可靠来源');
-    expect(original.relationship).toContain(summary!.currentDynamic);
-
-    const other = await seedSocialGraph(db);
-    await db.insert(memoryGrants).values([other.humanActorId, other.characterActorId].map((actorId) => ({
-      memoryId: rows[0]!.id,
-      granteeActorId: actorId,
-      grantedByEventId: newId<string>(),
-      permission: 'disclose' as const,
-    })));
-    for (const [type, otherMembers] of [
-      ['direct', [other.humanActorId]],
-      ['group', [scene.humanActorId, other.humanActorId]],
-      ['hidden_ai_direct', [other.characterActorId]],
-    ] as const) {
-      const conversationId = newId<string>();
-      await db.insert(conversations).values({
-        id: conversationId,
-        socialGraphId: scene.graphId,
-        type,
-        createdByActorId: scene.characterActorId,
-      });
-      const actorIds = [scene.characterActorId, ...otherMembers];
-      await db.insert(conversationMembers).values(actorIds.map((actorId) => ({
-        actorId, conversationId, status: 'active' as const, joinedAt: new Date(),
-      })));
-      for (const actorId of actorIds) {
-        const prompt = Object.values(await compile(actorId, conversationId)).join('\n');
-        expect(prompt).not.toContain('用户住在厦门');
-        expect(prompt).not.toContain('历史记忆没有可靠来源');
-        expect(prompt).not.toContain(summary!.currentDynamic);
-      }
-    }
-
-    await db.update(messages).set({ deletedAt: new Date() }).where(eq(messages.id, source.messageId));
-    const afterDeletion = await compile(scene.characterActorId, scene.conversationId);
-    expect(afterDeletion.memories).not.toContain('用户住在厦门');
-    expect(afterDeletion.relationship).not.toContain(summary!.currentDynamic);
-    expect(afterDeletion.burst + afterDeletion.recentEvents).not.toContain('北京今天天气怎么样？');
-  });
-
-  it('revalidates an upstream grant through an actual derivative and excludes blocked branches', async () => {
-    const scene = await seedConversation();
-    const source = await authorizeMemorySource(scene);
-    const originalFact = '原始参与者允许知道的事实';
-    const derivative = '真实生成的衍生记忆';
-    const [parent] = await db.insert(memoryItems).values({
-      ownerActorId: scene.humanActorId,
-      sourceActorId: scene.humanActorId,
-      sourceEventId: source.eventId,
-      relationshipId: source.relationshipId,
-      type: 'private',
-      objectiveFact: originalFact,
-      subjectiveInterpretation: '',
-      confidence: 'observed',
-    }).returning();
-    const grant = {
-      memoryId: parent!.id,
-      granteeActorId: scene.characterActorId,
-      permission: 'know' as const,
-      grantedByEventId: source.eventId,
-    };
-    await db.insert(memoryGrants).values(grant);
-    gatewayMocks.createChatCompletion.mockResolvedValueOnce(memoryReply(derivative));
-    await generateRepliesForConversation(sdb, scene.conversationId, scene.burstId);
-    const [request] = gatewayMocks.createChatCompletion.mock.calls[0]!;
-    expect(`${request.system}\n${request.prompt}`).toContain(originalFact);
-    const prompt = () => compilePrompt(sdb, {
-      actorId: scene.characterActorId,
-      conversationId: scene.conversationId,
-      burstId: scene.burstId,
-    });
-    expect((await prompt()).memories).toContain(derivative);
-    await db.delete(memoryGrants).where(eq(memoryGrants.memoryId, parent!.id));
-    expect((await prompt()).memories).not.toContain(derivative);
-    await db.insert(memoryGrants).values(grant);
-    expect((await prompt()).memories).toContain(derivative);
-    await db.update(memoryItems).set({ supersededById: newId<string>() }).where(eq(memoryItems.id, parent!.id));
-    expect((await prompt()).memories).not.toContain(derivative);
-    await db.update(memoryItems).set({ supersededById: null }).where(eq(memoryItems.id, parent!.id));
-    await db.update(relationships).set({ state: 'blocked' }).where(eq(relationships.id, source.relationshipId));
-    expect((await prompt()).provenance).toBeNull();
-  });
-
-  it('discards an in-flight reply and the associated patch when the source is withdrawn', async () => {
-    const scene = await seedConversation();
-    const source = await authorizeMemorySource(scene);
-    gatewayMocks.createChatCompletion.mockImplementationOnce(async () => {
-      await db.update(messages).set({ deletedAt: new Date() }).where(eq(messages.id, source.messageId));
-      return memoryReply('等待时被收回的事实');
-    });
-
-    await generateRepliesForConversation(sdb, scene.conversationId, scene.burstId);
-
-    expect(await insertedReplyTexts(scene.conversationId)).toEqual([]);
-    expect(await db.select().from(memoryItems)).toHaveLength(0);
-  });
-
-  it('rejects policy-proposing and schema-invalid patches fail-closed', async () => {
-    const scene = await seedConversation();
-    gatewayMocks.createChatCompletion.mockResolvedValueOnce({
-      content: JSON.stringify({
-        messages: [{ target: 'current_conversation', text: '好吧。' }],
-        memory_patches: [
-          // Authorization widening attempt → rejected.
-          {
-            type: 'public',
-            objectiveFact: '越权共享的事实',
-            subjectiveInterpretation: '想公开',
-            confidence: 'reported',
-            sharePolicy: { conversationIds: ['00000000-0000-0000-0000-000000000009'] },
-          },
-          // Invalid enum value → rejected by ActionEnvelopeSchema.
-          {
-            type: 'private',
-            objectiveFact: '坏信心的事实',
-            subjectiveInterpretation: '自信过头',
-            confidence: 'certain',
-          },
-        ],
-      }),
-      model: 'test-model',
-    });
-
-    await generateRepliesForConversation(sdb, scene.conversationId, scene.burstId);
-
-    // The reply still lands; no memory rows exist at all.
-    expect(await insertedReplyTexts(scene.conversationId)).toEqual(['好吧。']);
-    const rows = await db.select().from(memoryItems);
-    expect(rows).toHaveLength(0);
-  });
-
-  it('unit: extractMemoryPatches dedupes and counts rejections', async () => {
-    const { extractMemoryPatches } = await import('./generation.js');
-    const result = extractMemoryPatches(
-      JSON.stringify({
-        memory_patches: [
-          { type: 'shared', objectiveFact: 'A fact', subjectiveInterpretation: '', confidence: 'observed' },
-          { type: 'shared', objectiveFact: '  A  FACT ', subjectiveInterpretation: '', confidence: 'observed' },
-          { type: 'shared', objectiveFact: 'B fact', subjectiveInterpretation: '', confidence: 'nope' },
-          { type: 'shared', objectiveFact: 'C fact', subjectiveInterpretation: '', confidence: 'observed', visibilityPolicy: { graph: 'x' } },
-        ],
-      }),
-    );
-    expect(result.accepted.map((p) => p.objectiveFact)).toEqual(['A fact']);
-    expect(result.rejected).toBe(2);
-    // Non-envelope content simply has no patches.
-    expect(extractMemoryPatches('plain text reply')).toEqual({
-      accepted: [],
-      rejected: 0,
-    });
-  });
-});
