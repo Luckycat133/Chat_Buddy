@@ -1,0 +1,194 @@
+/* Presence, typing indicators, bubble styles & mobile root rules */
+
+/* T05: Typing Bubble & Presence */
+.typing-bubble {
+  background: var(--color-bg-white);
+  border-radius: 20px;
+  border-top-left-radius: 4px;
+  /* rounded-tl-sm */
+  border: 1px solid var(--color-border-light);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 46px;
+  padding: var(--space-4);
+}
+
+.typing-dot {
+  width: 6px;
+  /* w-1.5 */
+  height: 6px;
+  /* h-1.5 */
+  background: var(--color-text-muted);
+  border-radius: 9999px;
+  /* rounded-full */
+  animation: beat 1.4s infinite;
+  /* animate-bounce */
+}
+
+.presence-dot {
+  width: 14px;
+  /* w-3.5 */
+  height: 14px;
+  /* h-3.5 */
+  border-radius: 9999px;
+  /* rounded-full */
+  border: 2px solid var(--color-bg-white);
+  box-shadow: var(--shadow-sm);
+}
+
+.presence-dot--online {
+  background: var(--color-success);
+  box-shadow: 0 0 6px var(--color-success);
+}
+
+.presence-dot--busy {
+  background: #ff9800;
+  box-shadow: 0 0 6px rgba(255, 152, 0, 0.5);
+}
+
+.presence-dot--offline {
+  background: #64748b;
+}
+
+.presence-dot--away {
+  background: #fbbf24;
+}
+
+.presence-dot--do-not-disturb {
+  background: #f87171;
+}
+
+.presence-status-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.presence-status-indicator--online {
+  background: rgba(78, 205, 196, 0.15);
+  color: #2dd4bf;
+}
+
+.presence-status-indicator--offline {
+  background: rgba(148, 163, 184, 0.15);
+  color: #94a3b8;
+}
+
+.presence-status-indicator--busy {
+  background: rgba(251, 146, 60, 0.15);
+  color: #fb923c;
+}
+
+.presence-status-indicator--away {
+  background: rgba(251, 191, 36, 0.15);
+  color: #fbbf24;
+}
+
+.presence-status-indicator--do-not-disturb {
+  background: rgba(248, 113, 113, 0.15);
+  color: #f87171;
+}
+
+
+/* ========================================
+   ANIMATIONS
+   ======================================== */
+
+/* Empty State */
+.empty-state-icon {
+  width: 140px;
+  height: 140px;
+  margin-bottom: var(--space-8);
+  background: var(--gradient-aurora-soft);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: floatSoft 5s ease-in-out infinite;
+}
+
+/* Pill Tabs */
+.pill-tabs {
+  padding: 0.35rem;
+  background: rgba(255, 255, 255, 0.5);
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+}
+
+.pill-tab.active {
+  background: var(--gradient-aurora);
+  box-shadow: var(--shadow-md);
+  color: white;
+}
+
+@media (max-width: 768px) {
+  :root {
+    --radius-xl: 32px;
+  }
+
+  body {
+    overflow: auto;
+  }
+
+  /* Allow standard scrolling on mobile */
+}
+
+/* ========================================
+
+
+/* Square — minimal radius */
+[data-bubble-style="square"] .bubble-msg {
+  border-radius: var(--radius-sm) !important;
+}
+
+[data-bubble-style="square"] .bubble-msg-me {
+  border-radius: var(--radius-sm) !important;
+}
+
+/* Tail — speech bubble with tail arrow */
+[data-bubble-style="tail"] .bubble-msg {
+  border-radius: 20px 20px 20px 4px !important;
+  position: relative;
+}
+
+[data-bubble-style="tail"] .bubble-msg-me {
+  border-radius: 20px 20px 4px 20px !important;
+}
+
+/* Minimal — no bubble background, accent left border only */
+[data-bubble-style="minimal"] .bubble-msg {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-left: 3px solid var(--character-primary, var(--color-primary)) !important;
+  border-radius: 0 !important;
+  padding-left: var(--space-4) !important;
+}
+
+[data-bubble-style="minimal"] .bubble-msg-me {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-right: 3px solid var(--color-primary) !important;
+  border-radius: 0 !important;
+  padding-right: var(--space-4) !important;
+  color: var(--color-text-main) !important;
+}
+
+[data-bubble-style="minimal"] .message-bubble-ai::after {
+  display: none;
+}
+
+/* ========================================
+   CHARACTER INTRO ANIMATION
+   Played when first meeting a character
+
+

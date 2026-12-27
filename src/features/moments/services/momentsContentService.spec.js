@@ -4,7 +4,9 @@ import {
     buildPersonalizedMomentRecommendations,
     createLocalWritingAssist,
     detectMomentLanguage,
+    inferMomentTopics,
     normalizeGeneratedMomentText,
+    parseMomentAssistResponse,
 } from './momentsContentService';
 
 describe('momentsContentService', () => {
@@ -51,5 +53,23 @@ describe('momentsContentService', () => {
 
         expect(suggestions.length).toBeGreaterThan(0);
         expect(suggestions.join(' ')).toMatch(/hungry|scene|moment/i);
+    });
+
+    it('infers bilingual topics and defaults to daily-life without duplicates', () => {
+        expect(inferMomentTopics('Morning COFFEE and 烘焙')).toEqual(['food']);
+        expect(inferMomentTopics('Sunset trail run')).toEqual(['travel', 'wellbeing']);
+        expect(inferMomentTopics('completely unrelated note')).toEqual(['daily-life']);
+    });
+
+    it('normalizes and deduplicates hashtags when parsing assist responses', () => {
+        const raw = JSON.stringify({
+            title: 'Cafe Note',
+            polishedContent: 'Enjoyed a quiet afternoon with espresso.',
+            hashtags: ['Cafe', '#Cafe', '##Espresso', '   ', '#'],
+            suggestions: ['Keep the lighting detail.'],
+        });
+
+        const parsed = parseMomentAssistResponse(raw, 'en');
+        expect(parsed.hashtags).toEqual(['#Cafe', '#Espresso']);
     });
 });

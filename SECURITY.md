@@ -88,10 +88,9 @@ Vite 自带 dev server proxy（`vite.config.js` `server.proxy`），生产用 Cl
 
 ### 2026-08-12 验证
 
-- Mermaid 固定为 `11.16.1`，DOMPurify 固定为 `3.4.13`。
-- `npm audit --audit-level=low`：`0 vulnerabilities`。
-- `pnpm audit --audit-level low`：`No known vulnerabilities found`。
-- CI 在 lint job 中执行完整 `npm audit`。
+- Mermaid 固定为 `12.2.0`，DOMPurify 固定为 `3.4.17`。
+- `npm audit --audit-level=low`：`0 vulnerabilities`（npm 为唯一包管理器，已移除 pnpm lockfile）。
+- CI 在 `lint-typecheck-test` 与 `web-build` 作业中执行类型检查、ESLint、覆盖率测试与 bundle 密钥扫描。
 
 ### 2026-06-10 修复
 

@@ -144,7 +144,12 @@ export async function validateFileContent(file) {
     // Only validate text-based files
     const textMimeTypes = ['text/', 'application/json', 'application/javascript',
                            'application/typescript', 'application/xml', 'application/x-yaml'];
-    const isTextFile = textMimeTypes.some(type => file.type?.startsWith(type) || file.type === type);
+    const isJson = getFileExtension(file.name) === 'json';
+    const isTextFile = isJson || textMimeTypes.some(type => file.type?.startsWith(type) || file.type === type);
+
+    if (isJson && file.size > MAX_FILE_SIZE) {
+        return { valid: false, errors: ['file_too_large'] };
+    }
 
     if (!isTextFile) {
         return { valid: true, errors: [] };
@@ -153,8 +158,8 @@ export async function validateFileContent(file) {
     const errors = [];
 
     try {
-        // Read first portion of file to check for null bytes (binary indicator)
-        const chunk = file.slice(0, 8192); // Read first 8KB
+        // Other text formats only need a prefix sniff; JSON must be parsed in full.
+        const chunk = isJson ? file : file.slice(0, 8192);
         const buffer = await chunk.arrayBuffer();
         const bytes = new Uint8Array(buffer);
 
@@ -165,7 +170,7 @@ export async function validateFileContent(file) {
         }
 
         // For JSON files, validate structure
-        if (file.name.endsWith('.json')) {
+        if (isJson) {
             try {
                 const text = new TextDecoder().decode(buffer);
                 JSON.parse(text);

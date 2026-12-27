@@ -80,11 +80,13 @@ export class MemoryStore {
             const normalizedFact = fact.trim();
             if (!normalizedFact) return null;
 
-            // Deduplicate: check if a very similar fact already exists
+            // Deduplicate: check if an identical or near-identical fact already exists
             const existing = await this.getFactsByCharacter(characterId);
-            const isDuplicate = existing.some(
-                (m) => this._similarity(m.fact, normalizedFact) > 0.78
-            );
+            const normalizedCandidate = this._normalizeFactForComparison(normalizedFact);
+            const isDuplicate = existing.some((m) => {
+                if (m.fact === normalizedFact) return true;
+                return this._similarity(m.fact, normalizedFact, normalizedCandidate) > 0.78;
+            });
             if (isDuplicate) return null;
 
             const record = {
@@ -197,41 +199,42 @@ export class MemoryStore {
      * @param {string} factId
      */
     async forgetFact(factId) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                const store = tx.objectStore(STORE_NAME);
-                const getReq = store.get(factId);
-                getReq.onsuccess = () => {
-                    const record = getReq.result;
-                    if (record) {
-                        record.isForgotten = true;
-                        const putReq = store.put(record);
-                        putReq.onsuccess = () => resolve();
-                        putReq.onerror = () => reject(putReq.error);
-                    } else {
-                        resolve();
-                    }
-                };
-                getReq.onerror = () => reject(getReq.error);
-            });
-        } catch (err) {
-            console.error('[MemoryStore] forgetFact failed:', err);
-        }
+        return this._forgetRecords((store) => store.get(factId));
     }
 
     /**
-     * Hard-delete all memories for a character (used by "Clear all memory" button).
+     * Soft-delete the active memories of one character as a single change.
      * @param {string} characterId
      */
     async forgetAllFacts(characterId) {
-        try {
-            const facts = await this.getFactsByCharacter(characterId);
-            await Promise.all(facts.map((f) => this.forgetFact(f.id)));
-        } catch (err) {
-            console.error('[MemoryStore] forgetAllFacts failed:', err);
-        }
+        // Passing an absent key directly to getAll would select every character.
+        const key = IDBKeyRange.only(characterId);
+        return this._forgetRecords((store) => store.index('byCharacter').getAll(key));
+    }
+
+    async _forgetRecords(read) {
+        const db = await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            let failure;
+            // A request can succeed and still be rolled back before commit.
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(failure || tx.error || new Error('Memory update aborted'));
+            const store = tx.objectStore(STORE_NAME);
+            const request = read(store);
+            request.onsuccess = () => {
+                const records = Array.isArray(request.result) ? request.result : [request.result];
+                try {
+                    for (const record of records) {
+                        if (record && !record.isForgotten) store.put({ ...record, isForgotten: true });
+                    }
+                } catch (error) {
+                    // A synchronous put failure must roll back earlier requests, too.
+                    failure = error;
+                    tx.abort();
+                }
+            };
+        });
     }
 
     // ─── Decay ─────────────────────────────────────────────────────────────────
@@ -245,31 +248,33 @@ export class MemoryStore {
             const db = await this.init();
             const now = Date.now();
 
-            const allRecords = await new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readonly');
+            const forgottenCount = await new Promise((resolve, reject) => {
+                // Decide and persist against one snapshot. A restore or user clear
+                // must not be followed by writes from an earlier read transaction.
+                const tx = db.transaction(STORE_NAME, 'readwrite');
                 const store = tx.objectStore(STORE_NAME);
+                let count = 0;
+                let failure;
+                tx.oncomplete = () => resolve(count);
+                tx.onabort = () => reject(failure || tx.error || new Error('Memory decay aborted'));
                 const req = store.getAll();
-                req.onsuccess = () => resolve(req.result || []);
-                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                    try {
+                        for (const record of req.result || []) {
+                            if (record.isForgotten) continue;
+                            const daysSinceRecalled = (now - record.lastRecalledAt) / (1000 * 60 * 60 * 24);
+                            if (daysSinceRecalled > record.importance * DAYS_PER_IMPORTANCE) {
+                                store.put({ ...record, isForgotten: true });
+                                count++;
+                            }
+                        }
+                    } catch (error) {
+                        failure = error;
+                        tx.abort();
+                    }
+                };
             });
-
-            const toForget = allRecords.filter((m) => {
-                if (m.isForgotten) return false;
-                const daysSinceRecalled = (now - m.lastRecalledAt) / (1000 * 60 * 60 * 24);
-                const survivalDays = m.importance * DAYS_PER_IMPORTANCE;
-                return daysSinceRecalled > survivalDays;
-            });
-
-            if (toForget.length === 0) return;
-
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            for (const m of toForget) {
-                m.isForgotten = true;
-                store.put(m);
-            }
-
-            console.log(`[MemoryStore] Decay applied: ${toForget.length} memories forgotten.`);
+            if (forgottenCount) console.log(`[MemoryStore] Decay applied: ${forgottenCount} memories forgotten.`);
         } catch (err) {
             console.error('[MemoryStore] applyDecay failed:', err);
         }
@@ -282,13 +287,37 @@ export class MemoryStore {
         const now = Date.now();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        for (const m of facts) {
-            store.put({ ...m, lastRecalledAt: now });
-        }
+        return new Promise((resolve, reject) => {
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error || new Error('Memory recall update aborted'));
+            for (const { id, characterId } of facts) {
+                // The earlier read may predate a committed forget. Never write its snapshot back.
+                const request = store.get(id);
+                request.onsuccess = () => {
+                    const current = request.result;
+                    if (!current || current.isForgotten || current.characterId !== characterId) return;
+                    try {
+                        store.put({ ...current, lastRecalledAt: now });
+                    } catch (error) {
+                        tx.abort();
+                        reject(error);
+                    }
+                };
+            }
+        });
     }
 
     _uuid() {
-        return 'mem-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9);
+        if (typeof globalThis.crypto?.randomUUID === 'function') {
+            return 'mem-' + globalThis.crypto.randomUUID();
+        }
+        if (typeof globalThis.crypto?.getRandomValues === 'function') {
+            const bytes = new Uint8Array(8);
+            globalThis.crypto.getRandomValues(bytes);
+            const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+            return 'mem-' + Date.now().toString(36) + '-' + hex;
+        }
+        throw new Error('Secure random UUID generator is unavailable');
     }
 
     /**

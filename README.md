@@ -13,7 +13,7 @@
 > key at runtime.
 >
 > **Historical review (2026-08-13):** the security, data-integrity, CI, and UI/UX remediation was
-> verified through a real OpenRouter Agent/persona conversation on 2026-08-13 in the [comprehensive review](docs/CODE_REVIEW_REPORT_2026-08-11.md).
+> verified through a real OpenRouter Agent/persona conversation on 2026-08-13 in the [comprehensive review](docs/archive/CODE_REVIEW_REPORT_2026-08-11.md).
 
 
 <div align="center">
@@ -156,7 +156,7 @@ npm run dev
 | `npm run build:server` | Compile cloud server TypeScript into `dist/server` |
 | `npm run lint` | Run ESLint across the repository |
 | `npm run typecheck` | Run TypeScript type checks (`tsc --noEmit`) |
-| `npm test` | Run Vitest unit & server test suite |
+| `npm test` | Run Vitest unit & server test suite (`vitest run`; CI uses `npm run test:coverage`) |
 | `npm run test:e2e` | Run Playwright E2E suite |
 | `npm run prompt:bench` | Run prompt regression benchmark |
 
@@ -164,9 +164,9 @@ npm run dev
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `VITE_AI_API_URL` | Yes | API Base URL (e.g., `https://api.deepseek.com`) |
-| `VITE_AI_API_KEY` | Yes | Your API key for AI responses |
-| `VITE_AI_MODEL` | Yes | Model name (default: `nvidia/nemotron-3-ultra-550b-a55b:free`) |
+| `VITE_AI_API_URL` | Optional (proxy/Settings) | API Base URL (e.g., `https://api.deepseek.com`) |
+| `VITE_AI_API_KEY` | Optional (proxy/Settings) | Client build-time API key (prefer server proxy or runtime `sessionStorage`) |
+| `VITE_AI_MODEL` | Optional | Model name (default: `nvidia/nemotron-3-ultra-550b-a55b:free`) |
 
 > **Provider setup**: the default preset uses OpenRouter with one fixed free model. Other OpenAI-compatible endpoints can be configured manually. Runtime keys entered in Settings live in `sessionStorage` only; build-time `VITE_*` secrets are still embedded in the client bundle, so production deployments should use a server-side proxy.
 
@@ -292,7 +292,7 @@ We welcome contributions! Please follow these guidelines:
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for full version history (latest documented milestone: **v0.5.2**; `package.json` stays at `0.4.1`).
+See [CHANGELOG.md](CHANGELOG.md) for full version history (latest documented milestone: **v0.5.12**; `package.json` is at `0.5.12`).
 
 ### Recent Updates
 - ☁️ **Cloud Runtime & Session Management (`v0.5.0`–`v0.5.2`)**: Fastify 5 + Postgres/Drizzle backend skeleton, shared Zod contracts, Moments cloud sync, device/session revocation, bundle secret scanning, and `llms.txt` GEO docs

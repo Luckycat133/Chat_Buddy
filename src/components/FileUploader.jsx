@@ -12,6 +12,7 @@ export default function FileUploader({ onFileSelect, onClose }) {
     const [isProcessing, setIsProcessing] = useState(false);
 
     const processFile = useCallback(async (file) => {
+        if (isProcessing) return;
         setIsProcessing(true);
         try {
             const validation = validateFile(file);
@@ -22,14 +23,14 @@ export default function FileUploader({ onFileSelect, onClose }) {
             }
 
             const fileData = await processFileForChat(file);
-            onFileSelect?.(fileData);
+            await onFileSelect?.(fileData);
             onClose?.();
         } catch (err) {
             setError(t(err.message) || t('error'));
         } finally {
             setIsProcessing(false);
         }
-    }, [t, onFileSelect, onClose]);
+    }, [t, onFileSelect, onClose, isProcessing]);
 
     const handleDragOver = useCallback((e) => {
         e.preventDefault();
@@ -56,7 +57,9 @@ export default function FileUploader({ onFileSelect, onClose }) {
         setError(null);
         const files = Array.from(e.target.files);
         if (files.length > 0) {
-            await processFile(files[0]);
+            const file = files[0];
+            e.target.value = '';
+            await processFile(file);
         }
     }, [processFile]);
 
@@ -90,6 +93,7 @@ export default function FileUploader({ onFileSelect, onClose }) {
                     ref={fileInputRef}
                     type="file"
                     onChange={handleFileSelect}
+                    disabled={isProcessing}
                     className="hidden"
                     accept=".txt,.md,.json,.js,.ts,.py,.html,.css,.xml,.csv,.yaml,.yml"
                 />
@@ -110,7 +114,7 @@ export default function FileUploader({ onFileSelect, onClose }) {
 
             {/* Error message */}
             {error && (
-                <div className="mx-3 mb-3 p-2 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2 text-red-600 text-sm">
+                <div role="alert" className="mx-3 mb-3 p-2 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2 text-red-600 text-sm">
                     <AlertCircle size={16} />
                     {error}
                 </div>

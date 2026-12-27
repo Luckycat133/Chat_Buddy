@@ -6,6 +6,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, Link } from 'react-router-dom';
 import {
     MessageSquare,
@@ -38,9 +39,12 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { BentoCard } from '../components/BentoGrid';
+import CheckInPanel from '../components/CheckInPanel';
 
 import { useChat } from '../features/chat/context/ChatContext';
+import { getDirectPeerId } from '../core/chat/ChatNormalizer';
 import { useLanguage } from '../context/LanguageContext';
+import { useSocial } from '../context/SocialContext';
 import { cn } from '../utils/cn';
 
 // Default widget order - Balanced for 3-column layout
@@ -194,14 +198,20 @@ export default function Dashboard() {
         'recent-chats': (
             <BentoCard
                 size="lg"
-                title={t('recent_chats')}
+                title={<Link to="/chats">{t('recent_chats')}</Link>}
                 subtitle={t('conversations_count', { count: recentChats.length })}
                 icon={MessageSquare}
-                onClick={() => navigate('/')}
+                className="cursor-pointer"
+                onClickCapture={(event) => {
+                    // Keep rows and title as independent links, not children of a button.
+                    if (!event.target.closest('a')) navigate('/chats');
+                }}
             >
                 <div className="space-y-2 mt-2">
                     {recentChats.slice(0, 4).map((chat) => {
-                        const persona = getPersona(chat.participants?.find(p => p !== 'user-me'));
+                        const peerId = getDirectPeerId(chat);
+                        const persona = peerId ? getPersona(peerId) : null;
+                        const avatar = peerId ? persona?.avatar : chat.avatar;
                         const lastMsg = chat.messages?.[chat.messages.length - 1];
 
                         return (
@@ -211,8 +221,8 @@ export default function Dashboard() {
                                 className="flex items-center gap-3 p-2 rounded-[var(--radius-md)] hover:bg-[var(--color-bg-hover)] transition-colors group"
                             >
                                 <div className="w-8 h-8 rounded-full overflow-hidden flex-shrink-0">
-                                    {persona?.avatar ? (
-                                        <img src={persona.avatar} alt="" className="w-full h-full object-cover" />
+                                    {avatar ? (
+                                        <img src={avatar} alt="" className="w-full h-full object-cover" />
                                     ) : (
                                         <div className="w-full h-full bg-[var(--gradient-aurora)] flex items-center justify-center text-[var(--color-on-primary)] text-xs font-bold">
                                             {chat.name?.charAt(0)}
@@ -224,7 +234,9 @@ export default function Dashboard() {
                                         {language === 'zh' ? (persona?.name_zh || chat.name) : chat.name}
                                     </p>
                                     <p className="text-xs text-[var(--color-text-muted)] truncate">
-                                        {lastMsg?.content?.slice(0, 30)}...
+                                        {lastMsg?.recalled
+                                            ? t('message_recalled')
+                                            : <>{lastMsg?.content?.slice(0, 30)}...</>}
                                     </p>
                                 </div>
                                 <ChevronRight size={16} className="text-[var(--color-text-muted)] opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -234,23 +246,7 @@ export default function Dashboard() {
                 </div>
             </BentoCard>
         ),
-        'checkin': (
-            <BentoCard
-                size="sm"
-                title={t('daily_checkin')}
-                icon={CalendarCheck}
-                onClick={() => navigate('/achievements')}
-            >
-                <div className="text-center mt-2 flex flex-col items-center">
-                    <div className="mb-2 p-3 bg-[var(--color-primary-glow)] rounded-full text-[var(--color-primary)]">
-                        <Gift size={24} />
-                    </div>
-                    <p className="text-xs text-[var(--color-text-muted)]">
-                        {t('tap_to_checkin')}
-                    </p>
-                </div>
-            </BentoCard>
-        ),
+        'checkin': <DailyCheckInCard />,
         'agents': (
             <BentoCard
                 size="sm"
@@ -326,22 +322,7 @@ export default function Dashboard() {
                 icon={Trophy}
                 onClick={() => navigate('/achievements')}
             >
-                <div className="mt-2">
-                    <div className="flex items-center justify-between text-xs mb-1">
-                        <span className="text-[var(--color-text-muted)]">
-                            {t('progress')}
-                        </span>
-                        <span className="font-medium text-[var(--color-primary)]">
-                            45%
-                        </span>
-                    </div>
-                    <div className="h-1.5 bg-[var(--color-bg-active)] rounded-full overflow-hidden">
-                        <div
-                            className="h-full rounded-full"
-                            style={{ width: '45%', background: 'var(--gradient-aurora)' }}
-                        />
-                    </div>
-                </div>
+                <AchievementProgress label={t('progress')} />
             </BentoCard>
         ),
         'todays-pick': (
@@ -353,7 +334,7 @@ export default function Dashboard() {
             >
                 {personas[0] && (
                     <Link
-                        to={`/chat/${chats.find(c => c.participants?.includes(personas[0].id))?.id || ''}`}
+                        to={`/chat/${chats.find(c => getDirectPeerId(c) === personas[0].id)?.id || ''}`}
                         className="flex items-center gap-3 mt-2 p-2 rounded-[var(--radius-md)] bg-white/50 dark:bg-black/20 hover:bg-white/80 dark:hover:bg-black/30 transition-colors"
                     >
                         <div className="w-12 h-12 rounded-xl overflow-hidden shadow-md">
@@ -394,7 +375,7 @@ export default function Dashboard() {
                     />
                     <StatItem
                         label={t('streak_stat')}
-                        value="7"
+                        value={<StreakDays />}
                         suffix={t('days_unit')}
                         icon={Clock}
                     />
@@ -469,6 +450,77 @@ export default function Dashboard() {
                         </div>
                     </SortableContext>
                 </DndContext>
+            </div>
+        </div>
+    );
+}
+
+function DailyCheckInCard() {
+    const { t } = useLanguage();
+    const { getCheckInStatus } = useSocial();
+    const [showCheckIn, setShowCheckIn] = useState(false);
+    const status = getCheckInStatus();
+    const ready = status !== 'unavailable';
+    const label = status === 'complete' ? 'already_checked_in'
+        : ready ? 'tap_to_checkin' : 'checkin_unavailable';
+
+    return (
+        <>
+            <BentoCard
+                size="sm"
+                title={t('daily_checkin')}
+                icon={CalendarCheck}
+                type="button"
+                className="disabled:cursor-default"
+                disabled={!ready}
+                aria-haspopup={ready ? 'dialog' : undefined}
+                aria-expanded={ready ? showCheckIn : undefined}
+                onClick={() => setShowCheckIn(true)}
+            >
+                <div className="text-center mt-2 flex flex-col items-center">
+                    <div className="mb-2 p-3 bg-[var(--color-primary-glow)] rounded-full text-[var(--color-primary)]">
+                        <Gift size={24} />
+                    </div>
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                        {t(label)}
+                    </p>
+                </div>
+            </BentoCard>
+            {ready && showCheckIn && createPortal(
+                <CheckInPanel onClose={() => setShowCheckIn(false)} />,
+                document.body
+            )}
+        </>
+    );
+}
+
+
+function StreakDays() {
+    const { streakDays } = useSocial();
+    return Number.isSafeInteger(streakDays) && streakDays >= 0 ? streakDays : '—';
+}
+
+function AchievementProgress({ label }) {
+    const { socialData, getAchievements } = useSocial();
+    // A legacy record missing its list is not the same as an empty account.
+    const saved = socialData?.achievements;
+    const achievements = Array.isArray(saved) && saved.every(Boolean) ? getAchievements() : [];
+    const unlocked = achievements.filter(a => a.unlocked).length;
+    const progress = achievements.length ? Math.round(100 * unlocked / achievements.length) + '%' : null;
+
+    return (
+        <div className="mt-2">
+            <div className="flex items-center justify-between text-xs mb-1">
+                <span className="text-[var(--color-text-muted)]">{label}</span>
+                <span className="font-medium text-[var(--color-primary)]">{progress ?? '—'}</span>
+            </div>
+            <div className="h-1.5 bg-[var(--color-bg-active)] rounded-full overflow-hidden">
+                {progress && (
+                    <div
+                        className="h-full rounded-full"
+                        style={{ width: progress, background: 'var(--gradient-aurora)' }}
+                    />
+                )}
             </div>
         </div>
     );

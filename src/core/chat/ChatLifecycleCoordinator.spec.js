@@ -27,10 +27,13 @@ vi.mock('../memory/MemoryStore', () => ({
 
 import {
     ChatTurnControllerRegistry,
+    buildDeletedMessageChatUpdate,
     prepareAppendedMessageChatUpdate,
     resolveBookmarkRecord,
     resolveOrCreateChatRecord,
 } from './ChatLifecycleCoordinator';
+import { deliverFinalResponse } from './AIPipelineResponseSender';
+import { executeAuthorizedToolCall } from './AIPipelineToolExecution';
 import { hydrateChatsFromIndexedDB } from './ChatPersistenceStore';
 import { ChatEngine } from './ChatEngine';
 import { callAI } from '../../features/chat/services/chatService';
@@ -40,26 +43,31 @@ describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () =>
         vi.clearAllMocks();
     });
 
-    it('supersedes overlapping turns per (chatId, aiId) and aborts chat or engine scopes cleanly', () => {
+    it('supersedes overlapping turns per (chatId, aiId), tracks monotonic epochs, and avoids colon-prefix collisions', () => {
         const registry = new ChatTurnControllerRegistry();
-        const first = registry.beginTurn('chat-1', 'ai-1');
-        const second = registry.beginTurn('chat-1', 'ai-1');
-        const other = registry.beginTurn('chat-2', 'ai-2');
+        const first = registry.beginTurn('room:1', 'ai-1');
+        const second = registry.beginTurn('room:1', 'ai-1');
+        const prefixedSibling = registry.beginTurn('room:1:sub', 'ai-1');
 
+        expect(second.epoch).toBeGreaterThan(first.epoch);
+        expect(registry.isCurrentTurn('room:1', 'ai-1', first.epoch)).toBe(false);
+        expect(registry.isCurrentTurn('room:1', 'ai-1', second.epoch)).toBe(true);
         expect(first.signal.aborted).toBe(true);
         expect(first.signal.reason).toBe('superseded_turn');
-        expect(registry.finishTurn('chat-1', 'ai-1', first.controller)).toBe(false);
+        expect(registry.finishTurn('room:1', 'ai-1', first.controller)).toBe(false);
         expect(second.signal.aborted).toBe(false);
         expect(registry.size).toBe(2);
 
-        expect(registry.abortChatTurns('chat-1')).toBe(1);
+        // Aborting 'room' or 'room:1' must never collide with 'room:1:sub'.
+        expect(registry.abortChatTurns('room')).toBe(0);
+        expect(registry.abortChatTurns('room:1')).toBe(1);
         expect(second.signal.aborted).toBe(true);
         expect(second.signal.reason).toBe('chat_reset');
-        expect(registry.finishTurn('chat-1', 'ai-1', second.controller)).toBe(false);
+        expect(prefixedSibling.signal.aborted).toBe(false);
 
         registry.abortAllTurns();
-        expect(other.signal.aborted).toBe(true);
-        expect(other.signal.reason).toBe('engine_destroyed');
+        expect(prefixedSibling.signal.aborted).toBe(true);
+        expect(prefixedSibling.signal.reason).toBe('engine_destroyed');
         expect(registry.size).toBe(0);
     });
 
@@ -73,7 +81,6 @@ describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () =>
         aiClientMocks.post.mockImplementation(async (_endpoint, body, opts) => {
             expect(opts?.signal).toBeInstanceOf(AbortSignal);
             if (!body?.stream) {
-                // Memory extraction request also receives the turn AbortSignal!
                 return {
                     ok: true,
                     status: 200,
@@ -130,11 +137,9 @@ describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () =>
         const sendResult = engine.sendMessage('chat-1', 'I live in Singapore and please stream an answer');
         expect(sendResult?.success).toBe(true);
 
-        // Allow processTurn to complete memory extraction and reach SSE reader.read()
         await new Promise((resolve) => setTimeout(resolve, 25));
         expect(aiClientMocks.post).toHaveBeenCalledTimes(2);
 
-        // Clearing messages mid-stream must abort the turn, cancel the SSE reader, and leave zero messages/errors.
         engine.clearChatMessages('chat-1');
         await new Promise((resolve) => setTimeout(resolve, 25));
 
@@ -193,15 +198,58 @@ describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () =>
         expect(outcome).toEqual({ status: 'aborted', chats: null });
     });
 
-    it('builds pure message appends, bookmark records, and reused direct chats deterministically', () => {
+    it('suppresses blank bubbles on schedule-only replies and redacts tool error credentials with default abort predicates', async () => {
+        const sentMessages = [];
+        const schedules = [];
+        const typingEvents = [];
+        const fakePipeline = {
+            callbacks: {
+                onMessage: (_c, text) => sentMessages.push(text),
+                onSchedule: (_c, _ai, mins) => schedules.push(mins),
+                onTyping: (_c, _id, active) => typingEvents.push(active),
+                onToolStart: () => 'tool-msg-1',
+                onToolEnd: vi.fn(),
+            },
+            _sleep: async () => {},
+            _random: () => 0,
+        };
+        await deliverFinalResponse(fakePipeline, 'chat-1', { id: 'ai-1' }, '[SCHEDULE:10] [SCHEDULE:25]');
+        expect(schedules).toEqual([25]);
+        expect(sentMessages).toEqual([]);
+        expect(typingEvents.at(-1)).toBe(false);
+
+        const unauthorizedOutcome = await executeAuthorizedToolCall(
+            fakePipeline,
+            'chat-1',
+            { id: 'ai-1', tools: [] },
+            'web_search',
+            { query: 'Bearer secret_token_123456789' }
+        );
+        expect(unauthorizedOutcome.ok).toBe(false);
+        expect(fakePipeline.callbacks.onToolEnd).toHaveBeenCalledOnce();
+    });
+
+    it('builds pure message appends, custom currentUserId admins, no-op deletes, and reused direct chats deterministically', () => {
         const baseChat = {
             id: 'chat-1',
             name: 'Luna',
+            updatedAt: '2026-12-20T00:00:00.000Z',
             participants: ['user-me', 'ai-1'],
             messages: [
-                { id: 'err-1', type: 'ai_error', senderId: 'ai-1', content: 'err' },
+                { id: 'err-1', type: 'ai_error', senderId: 'ai-1', content: 'err', timestamp: '2026-12-19T00:00:00.000Z' },
             ],
         };
+        const unchangedDelete = buildDeletedMessageChatUpdate(baseChat, 'non-existent');
+        expect(unchangedDelete.updatedAt).toBe('2026-12-20T00:00:00.000Z');
+
+        const createdCustom = resolveOrCreateChatRecord([], {
+            name: 'Group',
+            participantIds: ['ai-1', 'ai-2'],
+            currentUserId: 'actor-custom',
+        });
+        expect(createdCustom.mode).toBe('create');
+        expect(createdCustom.chat.admins).toEqual(['actor-custom']);
+
         const busy = prepareAppendedMessageChatUpdate({
             chat: baseChat,
             content: 'Hi',

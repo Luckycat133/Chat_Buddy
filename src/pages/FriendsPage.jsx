@@ -63,14 +63,9 @@ export default function FriendsPage() {
     const filteredFriends = getFilteredFriends();
     const starredCount = getStarredFriends(personas).length;
     const handleCreatePersona = (persona) => {
-        saveCustomPersona({
-            ...persona,
-            agentType: 'social-companion'
-        });
-        addPersona?.({
-            ...persona,
-            agentType: 'social-companion'
-        });
+        const custom = { ...persona, agentType: 'social-companion' };
+        if (!saveCustomPersona(custom)) return false;
+        addPersona?.(custom);
         setShowCreator(false);
     };
 

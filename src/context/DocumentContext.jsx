@@ -1,9 +1,8 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import {
     buildRAGContext,
-    addDocumentToIndex,
-    removeDocumentFromIndex
+    addDocumentToIndex
 } from '../utils/ragUtils';
 import documentStorage from '../services/storage/DocumentStorageService';
 
@@ -26,6 +25,7 @@ export const DocumentProvider = ({ children }) => {
     // Indexed chunks now primarily stored in IndexedDB.
     const [indexedChunks, setIndexedChunks] = useState([]);
 
+    const hydration = useRef(null);
     useEffect(() => {
         let disposed = false;
 
@@ -40,12 +40,19 @@ export const DocumentProvider = ({ children }) => {
             setIndexedChunks(Array.isArray(storedIndex) ? storedIndex : []);
         }
 
-        hydrate();
+        hydration.current = hydrate();
         return () => { disposed = true; };
     }, []);
 
+    const commit = useCallback(async (edit) => {
+        await hydration.current;
+        const next = await documentStorage.updateDocuments(edit);
+        setDocuments(next.documents);
+        setIndexedChunks(next.indexedChunks);
+    }, []);
+
     // Add a new document
-    const addDocument = useCallback((fileData) => {
+    const addDocument = useCallback(async (fileData) => {
         const newDoc = {
             id: crypto.randomUUID(),
             name: fileData.name,
@@ -56,38 +63,22 @@ export const DocumentProvider = ({ children }) => {
             addedAt: new Date().toISOString()
         };
 
-        // Add to documents list
-        setDocuments(prev => {
-            const next = [newDoc, ...prev];
-            documentStorage.saveDocuments(next);
-            return next;
-        });
-
-        // Index for RAG
-        setIndexedChunks(prev => {
-            const updatedIndex = addDocumentToIndex(newDoc, prev, { persist: false });
-            documentStorage.saveIndex(updatedIndex);
-            return updatedIndex;
-        });
-
+        await commit((docs, chunks) => ({
+            documents: [newDoc, ...docs],
+            indexedChunks: addDocumentToIndex(newDoc, chunks, { persist: false })
+        }));
         return newDoc;
-    }, []);
+    }, [commit]);
 
-    // Remove a document
-    const removeDocument = useCallback((documentId) => {
-        setDocuments(prev => {
-            const next = prev.filter(d => d.id !== documentId);
-            documentStorage.saveDocuments(next);
-            return next;
-        });
-
-        // Remove from index
-        setIndexedChunks(prev => {
-            const updatedIndex = removeDocumentFromIndex(documentId, prev, { persist: false });
-            documentStorage.saveIndex(updatedIndex);
-            return updatedIndex;
-        });
-    }, []);
+    // Clear only the displayed IDs; keep additions made in another tab.
+    const removeDocuments = useCallback((ids) => {
+        const removed = new Set(ids);
+        return commit((docs, chunks) => ({
+            documents: docs.filter(d => !removed.has(d.id)),
+            indexedChunks: chunks.filter(c => !removed.has(c.documentId))
+        }));
+    }, [commit]);
+    const removeDocument = useCallback(id => removeDocuments([id]), [removeDocuments]);
 
     // Search documents for RAG context
     const searchForContext = useCallback((query) => {
@@ -113,6 +104,7 @@ export const DocumentProvider = ({ children }) => {
         indexedChunks,
         addDocument,
         removeDocument,
+        removeDocuments,
         searchForContext,
         getDocument,
         toggleRAG,

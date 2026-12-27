@@ -8,6 +8,7 @@
  *   the server-side audit token (never by a user session) and is
  *   hard-disabled when no audit token is configured.
  */
+import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -99,7 +100,12 @@ export function registerHiddenAiRoutes(app: FastifyInstance): void {
           'Missing audit token',
         );
       }
-      if (header !== env.SERVER_AUDIT_TOKEN) {
+      const headerBuf = Buffer.from(header, 'utf8');
+      const expectedBuf = Buffer.from(env.SERVER_AUDIT_TOKEN, 'utf8');
+      if (
+        headerBuf.length !== expectedBuf.length ||
+        !timingSafeEqual(headerBuf, expectedBuf)
+      ) {
         throw new ApiError(ApiErrorCodes.Forbidden, 'Invalid audit token');
       }
 

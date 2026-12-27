@@ -22,9 +22,9 @@ export function normalizeChat(chat) {
     ? chat.messages.map(msg => normalizeMessage(msg)).filter(Boolean)
     : [];
 
-  const lastMessage = chat.lastMessage && typeof chat.lastMessage === 'object'
-    ? normalizeMessage(chat.lastMessage)
-    : messages[messages.length - 1] || null;
+  const lastMessage = normalizeMessage(chat.lastMessage)
+    ?? messages[messages.length - 1]
+    ?? null;
 
   const createdAt = chat.createdAt || chat.updatedAt || new Date().toISOString();
   const updatedAt = chat.updatedAt || lastMessage?.timestamp || createdAt;

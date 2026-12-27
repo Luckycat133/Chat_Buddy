@@ -39,30 +39,7 @@ Load only what the task requires:
 
 When behavior changes, update both the Web and iOS project skills to the same contract version. The November 2026 audit changes delivery evidence, not the product contract; it does not certify the iOS repository.
 
-## Settled product decisions
-
-Treat these as requirements, not questions to reopen:
-
-1. Web is the fastest product-development client and owns the cloud companion runtime.
-2. iOS and Web call the same hosted runtime; do not maintain a second AI pipeline.
-3. TestFlight/Web demo uses hosted model and cloud data; testers do not bring keys.
-4. Future free mode may use BYOK plus local storage; future paid mode adds hosted models, sync, and professional agents.
-5. AI and humans can send friend requests, DM, create groups, invite, accept, decline, leave, post Moments, delete, and block.
-6. Every human and AI invitee confirms group membership.
-7. Group participation has no visible fixed AI reply count; each AI independently waits, ignores, replies, or acts.
-8. Consecutive user messages are aggregated into one expression burst for AI attention.
-9. Group and visible Moment memories may influence private chat; unrelated private branches may not.
-10. AI-to-AI private chats are hidden from human clients. Characters may disclose, conceal, or socially lie when asked.
-11. Tool, permission, account, payment, and external-action facts must remain truthful.
-12. Relationships are narrative and implicit. Do not display or rely primarily on affinity numbers.
-13. Characters live in their original settings; Chat Buddy is only the communication medium. Do not build game-world traversal.
-14. Character public identity is fixed. Users may set a private remark only.
-15. Same-template actors partially link in shared contexts: one public identity, separate private relationships, shared future events, no private-history merge.
-16. Characters continue through sparse event-driven simulation while users are offline.
-17. Moments is mandatory and shares the same event/memory system as chat.
-18. Mira / 米拉 is the warm, reliable first official friend and conversational guide.
-19. Companion tools are weather, calendar, and bounded web search; deep professional work is out of demo scope.
-20. Human friends and mixed human/AI groups are in the demo.
+Before choosing product behavior or scope, apply the [settled decisions](references/product-decisions.md). Keep one hosted Web/iOS runtime, independent consent, private memories and truthful external actions.
 
 ## Locate the implemented path
 
@@ -70,17 +47,7 @@ For a cloud/runtime fix, read [references/DELIVERY_STATUS.md](references/DELIVER
 
 The reviewed baseline is `remake@be4d237eeeaf80b7116b0445b01bfcc4c0933fcb` (2026-11-12). It has substantive cloud APIs and domain regressions, but independent attention, complete social-event-to-memory continuity, and release acceptance remain incomplete. Never import the legacy 15-theme roadmap's Done labels into the hosted-demo status.
 
-## Delivery evidence protocol
-
-Keep these evidence levels separate: **implemented**, **tested at a named layer**, **full scenario accepted**, and **deployed/live verified**. A stub, schema, source comment, mocked response, successful HTTP status, or green job title cannot promote a feature to the next level.
-
-For every status change, record the commit, source entrypoint and callers, assertion/fixture, command or CI run URL, environment/model mode, result including skips, and remaining gap. Distinguish a historical Actions run from a check executed in the current session. Update DELIVERY_STATUS and ROADMAP together; do not copy old counts to a new commit.
-
-The reviewed CI has 67 passing Vitest files / 863 tests. Its P0 Playwright artifact has 96 passes and 4 skips: 24 API-level tests repeated across four configured projects, with A01 skipped in all four. Several named scenarios only assert dev-signin success. This is not A01-A25 product acceptance or cross-browser UI proof. Coverage was not generated in that run. See the ledger for exact scope and evidence.
-
-For a release gate, missing runtime infrastructure must fail rather than silently skip required scenarios. Assert the social consequence, not just a token, 2xx response, or test name. Preserve useful domain tests while replacing shallow acceptance checks. Do not weaken ACCEPTANCE.md to fit current code.
-
-Use `npm ci` and `package-lock.json`; do not restore a second package-manager lock incidentally. Report scoped CI lint separately from `npm run lint`. Treat `npm run db:migrate`, all-SQL CI bootstrapping, and PGlite setup as different paths until their schema equivalence and upgrade behavior are proven.
+For status, testing, CI or release, apply the [evidence protocol](references/delivery-evidence.md). Keep implementation, tests, acceptance and deployment separate. Use npm ci and package-lock.json only.
 
 ## Working method
 

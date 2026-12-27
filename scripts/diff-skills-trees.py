@@ -197,11 +197,11 @@ def _compare_skill(name: str) -> SkillReport:
     content_mismatch: list[str] = []
     for rel in sorted(canon_set):
         c = rep.canonical_hashes[rel]
-        l = rep.claude_hashes[rel]
-        x = rep.codex_hashes[rel]
-        if c == l == x:
+        claude_hash = rep.claude_hashes[rel]
+        codex_hash = rep.codex_hashes[rel]
+        if c == claude_hash == codex_hash:
             continue
-        if c != l and l == x:
+        if c != claude_hash and claude_hash == codex_hash:
             # Mirrors agree with each other but not with canonical.
             content_mismatch.append(f"{rel}: .agents differs (.claude == .codex)")
         else:

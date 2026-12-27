@@ -19,17 +19,20 @@ import {
  * exact same code paths it uses for direct provider responses.
  */
 
+const MAX_MESSAGE_CONTENT_CHARS = 200_000;
+const MAX_UPSTREAM_RESPONSE_BYTES = 4 * 1024 * 1024;
+
 const completionBodySchema = z.object({
   messages: z
-    .array(
-      z.object({
-        role: z.enum(['system', 'user', 'assistant', 'tool']),
-        content: z.union([z.string(), z.null()]).optional(),
-        tool_calls: z.array(z.unknown()).optional(),
-        tool_call_id: z.string().optional(),
-        name: z.string().optional(),
-      }),
-    )
+    .array(z.object({
+      role: z.enum(['system', 'user', 'assistant', 'tool']),
+      content: z
+        .union([z.string().max(MAX_MESSAGE_CONTENT_CHARS), z.null()])
+        .optional(),
+      tool_calls: z.array(z.unknown()).optional(),
+      tool_call_id: z.string().optional(),
+      name: z.string().optional(),
+    }))
     .min(1)
     .max(64),
   maxTokens: z.number().int().min(16).max(8192).optional(),
@@ -73,6 +76,72 @@ export async function forwardChatCompletion(
     }),
     signal: AbortSignal.timeout(60_000),
   });
+}
+
+function scrubSecret(value: string, secret: string): string {
+  if (!secret) return value;
+  return value.split(secret).join('[REDACTED]');
+}
+
+function scrubPayload(value: unknown, secret: string): unknown {
+  if (!secret) return value;
+  if (typeof value === 'string') return scrubSecret(value, secret);
+  if (Array.isArray(value)) return value.map((item) => scrubPayload(item, secret));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = scrubPayload(v, secret);
+    }
+    return out;
+  }
+  return value;
+}
+
+async function readBoundedText(
+  res: Response,
+  maxBytes: number,
+): Promise<{ text: string; truncated: boolean }> {
+  if (!res.body) {
+    const text = await res.text().catch(() => '');
+    const buf = Buffer.from(text, 'utf8');
+    if (buf.byteLength > maxBytes) {
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+      return { text: decoder.decode(buf.subarray(0, maxBytes)), truncated: true };
+    }
+    return { text, truncated: false };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const parts: string[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const remaining = maxBytes - total;
+      if (value.byteLength <= remaining) {
+        parts.push(decoder.decode(value, { stream: true }));
+        total += value.byteLength;
+      } else {
+        if (remaining > 0) {
+          parts.push(decoder.decode(value.subarray(0, remaining), { stream: true }));
+          total += remaining;
+        }
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+    parts.push(decoder.decode());
+  } finally {
+    reader.releaseLock();
+  }
+  return {
+    text: parts.join(''),
+    truncated,
+  };
 }
 
 export function registerAiRoutes(app: FastifyInstance): void {
@@ -120,13 +189,40 @@ export function registerAiRoutes(app: FastifyInstance): void {
         );
       }
 
-      const data: unknown = await res.json().catch(() => null);
+      const { text, truncated } = await readBoundedText(
+        res,
+        MAX_UPSTREAM_RESPONSE_BYTES,
+      );
+      if (truncated && res.ok) {
+        throw new ApiError(
+          ApiErrorCodes.ModelFailure,
+          'upstream response exceeded size limit',
+        );
+      }
+
+      let data: unknown = null;
+      if (text.length > 0) {
+        try {
+          data = JSON.parse(text) as unknown;
+        } catch {
+          data = null;
+        }
+      }
+
       if (!res.ok) {
         // Pass provider error shape through with the upstream status so the
         // client's existing error parsing (choices[0].error / data.error)
-        // keeps working unchanged.
+        // keeps working unchanged, while scrubbing MODEL_GATEWAY_KEY.
         reply.code(res.status);
-        return data ?? { error: { message: `gateway HTTP ${res.status}` } };
+        if (data !== null) {
+          return scrubPayload(data, env.MODEL_GATEWAY_KEY);
+        }
+        const scrubbedText = scrubSecret(text, env.MODEL_GATEWAY_KEY).slice(0, 1024);
+        return {
+          error: {
+            message: scrubbedText || `gateway HTTP ${res.status}`,
+          },
+        };
       }
       return data;
     },

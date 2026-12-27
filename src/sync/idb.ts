@@ -1,7 +1,7 @@
 /**
  * IndexedDB cache foundation for the Web cloud client.
  *
- * Per WEB_IMPLEMENTATION §8 the local cache stores:
+ * Stores:
  *   - normalized entities (by id)
  *   - sync cursor
  *   - outbound outbox (queued messages)
@@ -54,13 +54,31 @@ export function openDatabase(): Promise<IDBDatabase> {
         }
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () =>
+    req.onsuccess = () => {
+      const db = req.result;
+      const resetCache = () => {
+        if (dbPromise === promise) {
+          dbPromise = null;
+        }
+      };
+      db.onclose = resetCache;
+      db.onversionchange = () => {
+        db.close();
+        resetCache();
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
       reject(req.error ?? new Error('IndexedDB open failed'));
-    req.onblocked = () =>
+    };
+    req.onblocked = () => {
+      dbPromise = null;
       reject(new Error('IndexedDB open blocked by another connection'));
+    };
   });
-  return dbPromise;
+  const promise = dbPromise;
+  return promise;
 }
 
 function primaryKeyOf(store: CacheStore): string {
@@ -133,8 +151,38 @@ export async function putEntity(record: EntityRecord): Promise<void> {
 export async function putEntities(records: EntityRecord[]): Promise<void> {
   if (records.length === 0) return;
   await tx('entities', 'readwrite', (s) => {
-    for (const r of records) s.put(r);
-    return s.transaction as unknown as IDBRequest<void>;
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      const txObj = s.transaction;
+      if (txObj) {
+        txObj.addEventListener('complete', () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        });
+        txObj.addEventListener('abort', () => {
+          fail(txObj.error ?? new Error('IndexedDB batch tx aborted'));
+        });
+        txObj.addEventListener('error', () => {
+          fail(txObj.error ?? new Error('IndexedDB batch tx error'));
+        });
+      }
+      for (const r of records) {
+        const req = s.put(r);
+        req.onerror = () => {
+          fail(req.error ?? new Error('IndexedDB batch put failed'));
+        };
+      }
+      if (!txObj) {
+        resolve();
+      }
+    });
   });
 }
 
@@ -201,7 +249,7 @@ export async function clearAccountState(accountId: string): Promise<void> {
   await Promise.all([
     tx('syncCursor', 'readwrite', (s) => s.delete(accountId)),
     tx('outbox', 'readwrite', (s) => {
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
         const r = s.openCursor();
         r.onsuccess = () => {
           const cursor = r.result;
@@ -213,6 +261,7 @@ export async function clearAccountState(accountId: string): Promise<void> {
             resolve();
           }
         };
+        r.onerror = () => reject(r.error ?? new Error('IndexedDB cursor failed'));
       });
     }),
   ]);
@@ -232,8 +281,11 @@ export async function purgeAllCachesForAccount(accountId: string): Promise<void>
         const cursor = r.result;
         if (cursor) {
           const v = cursor.value as EntityRecord;
-          const payload = v.payload as { accountId?: unknown } | null;
-          if (payload && payload.accountId === accountId) cursor.delete();
+          const payload = v.payload as { accountId?: unknown; userId?: unknown } | null;
+          const matchesAccount =
+            (payload && (payload.accountId === accountId || payload.userId === accountId)) ||
+            (v.table === 'accounts' && v.id === accountId);
+          if (matchesAccount) cursor.delete();
           cursor.continue();
         } else {
           resolve();

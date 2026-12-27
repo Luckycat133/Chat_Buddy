@@ -16,8 +16,12 @@ function _mergeDirectChatCluster(cluster, currentUserId = 'user-me') {
     (chat.messages || []).forEach((message) => {
       const normalized = normalizeMessage(message);
       if (!normalized) return;
-      if (!messageMap.has(normalized.id)) {
+      const current = messageMap.get(normalized.id);
+      if (!current) {
         messageMap.set(normalized.id, normalized);
+      } else if (normalized.recalled === true && !current.recalled && current.senderId === normalized.senderId) {
+        // A recall is final. A later conversation activity does not undo an earlier recall.
+        messageMap.set(normalized.id, { ...current, recalled: true });
       }
     });
   });
@@ -39,10 +43,10 @@ function _mergeDirectChatCluster(cluster, currentUserId = 'user-me') {
     new Set(sorted.flatMap(chat => Array.isArray(chat.pinnedMessages) ? chat.pinnedMessages : []))
   );
 
-  const mergedMuteValues = {};
-  sorted.forEach((chat) => {
-    Object.assign(mergedMuteValues, chat?.settings?.muteValues || {});
-  });
+  // Take explicit values from the canonical chat before falling back to older records.
+  const mergedMuteValues = sorted.reduceRight((values, chat) => {
+    return Object.assign(values, chat?.settings?.muteValues || {});
+  }, {});
 
   const createdAt = sorted.reduce((earliest, chat) => {
     const value = chat?.createdAt || chat?.updatedAt;

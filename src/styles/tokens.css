@@ -1,0 +1,270 @@
+@theme {
+  /* ========================================
+     CONTEMPORARY AI SAAS DESIGN SYSTEM
+     Concept: warm light + OLED-capable dark glassmorphism
+     ======================================== */
+
+  /* Primary Brand - accessible burnt orange */
+  --color-primary: #C2410C;
+  --color-primary-hover: #9A3412;
+  --color-primary-active: #7C2D12;
+  --color-primary-light: #FED7AA;
+  --color-primary-softer: rgba(194, 65, 12, 0.1);
+  --color-primary-glow: rgba(194, 65, 12, 0.25);
+
+  /* Accent Colors - Vibrant on Dark */
+  --color-accent-coral: #FF6B6B;
+  --color-accent-lavender: #9D88FF;
+  --color-accent-mint: #4DDEBA;
+  --color-accent-sky: #4FBFFF;
+  --color-accent-gold: #A16207;
+
+  /* Modern Neutral Palette (Zinc/Stone) */
+  --color-gray-50: #fafafa;
+  --color-gray-100: #f4f4f5;
+  --color-gray-200: #e4e4e7;
+  --color-gray-300: #d4d4d8;
+  --color-gray-400: #a1a1aa;
+  --color-gray-500: #71717a;
+  --color-gray-600: #52525b;
+  --color-gray-700: #3f3f46;
+  --color-gray-800: #27272a;
+  --color-gray-900: #18181b;
+  --color-gray-950: #09090b;
+
+  /* Semantic Colors - accessible light mode */
+  --color-text-main: #1C1917;
+  --color-text-primary: #0C0A09;
+  --color-text-secondary: #44403C;
+  --color-text-muted: #57534E;
+  --color-text-light: #6B625C;
+  --color-danger: #B91C1C;
+  --color-success: #047857;
+  --color-warning: #92400E;
+
+  /* Premium Backgrounds - warm light */
+  --color-bg-app: #F8F7F5;
+  --color-bg-white: #FFFFFF;
+  --color-bg-hover: #F1EFEC;
+  --color-bg-active: #E7E3DE;
+  --color-bg-chat: #FCFBFA;
+  --color-bg-glass: rgba(255, 255, 255, 0.78);
+  --color-bg-glass-strong: rgba(255, 255, 255, 0.92);
+
+  /* Modern Gradients - Subtle & Deep */
+  --gradient-aurora: linear-gradient(135deg, #C2410C 0%, #9A3412 100%);
+  --gradient-user-bubble: #C2410C;
+  --gradient-aurora-soft: linear-gradient(135deg, #FFF2E8 0%, #FFE3CF 100%);
+  --gradient-sidebar: rgba(255, 255, 255, 0.86);
+  --gradient-header: rgba(255, 255, 255, 0.92);
+  --gradient-card: linear-gradient(180deg, #FFFFFF 0%, #FAF8F5 100%);
+
+  /* Border Layering */
+  --color-border: #D6D1CB;
+  --color-border-light: #E8E4DF;
+  --color-border-aurora: rgba(202, 138, 4, 0.24);
+
+  /* Subtle Layer Shadows */
+  --shadow-xs: 0 1px 2px rgba(28, 25, 23, 0.06);
+  --shadow-sm: 0 2px 6px rgba(28, 25, 23, 0.08);
+  --shadow-md: 0 8px 20px rgba(28, 25, 23, 0.10);
+  --shadow-lg: 0 16px 30px rgba(28, 25, 23, 0.12);
+  --shadow-xl: 0 24px 48px rgba(28, 25, 23, 0.15);
+
+  --shadow-floating: 0 14px 40px rgba(28, 25, 23, 0.12); /* Minimal elevated layer */
+  --shadow-glow: 0 0 15px rgba(255, 155, 84, 0.15);
+  --shadow-glow-strong: 0 4px 20px 0 rgba(255, 155, 84, 0.3);
+  --shadow-inner: inset 0 2px 4px rgba(28, 25, 23, 0.08);
+  --shadow-card: 0 1px 3px rgba(28, 25, 23, 0.08);
+  --shadow-card-hover: 0 12px 30px rgba(28, 25, 23, 0.14);
+
+  /* Flat / Soft Radius System */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-bubble: 12px;
+  --radius-full: 9999px;
+
+
+  /* ========================================
+     TYPOGRAPHY SCALE (modular, 1.25 ratio)
+     ======================================== */
+  --font-size-xs: 0.75rem;      /* 12px */
+  --font-size-sm: 0.875rem;     /* 14px */
+  --font-size-base: 1rem;       /* 16px — standard body */
+  --font-size-md: 1.125rem;     /* 18px */
+  --font-size-lg: 1.25rem;      /* 20px */
+  --font-size-xl: 1.5rem;       /* 24px */
+  --font-size-2xl: 2rem;        /* 32px */
+  --font-size-3xl: 2.5rem;      /* 40px */
+  --font-size-4xl: 3rem;        /* 48px */
+
+  --line-height-tight: 1.25;
+  --line-height-snug: 1.375;
+  --line-height-normal: 1.5;
+  --line-height-relaxed: 1.625;
+  --line-height-loose: 1.8;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --font-weight-extrabold: 800;
+
+  --letter-spacing-tight: -0.02em;
+  --letter-spacing-normal: -0.01em;
+  --letter-spacing-wide: 0.02em;
+
+  /* ========================================
+     SPACING SCALE (4px base grid)
+     ======================================== */
+  --space-0: 0;
+  --space-px: 1px;
+  --space-0_5: 0.125rem;
+  /* 2px */
+  --space-1: 0.25rem;
+  /* 4px */
+  --space-1_5: 0.375rem;
+  /* 6px */
+  --space-2: 0.5rem;
+  /* 8px */
+  --space-3: 0.75rem;
+  /* 12px */
+  --space-4: 1rem;
+  /* 16px */
+  --space-5: 1.25rem;
+  /* 20px */
+  --space-6: 1.5rem;
+  /* 24px */
+  --space-8: 2rem;
+  /* 32px */
+  --space-10: 2.5rem;
+  /* 40px */
+  --space-12: 3rem;
+  /* 48px */
+  --space-16: 4rem;
+  /* 64px */
+  --space-20: 5rem;
+  /* 80px */
+  --space-24: 6rem;
+  /* 96px */
+
+  /* ========================================
+     ANIMATION TOKENS
+     ======================================== */
+  --duration-instant: 100ms;
+  --duration-fast: 200ms;
+  --duration-normal: 300ms;
+  --duration-slow: 500ms;
+  --duration-slower: 700ms;
+
+  --ease-default: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-bounce: cubic-bezier(0.68, -0.55, 0.27, 1.55);
+
+  /* ========================================
+     Z-INDEX SCALE
+     ======================================== */
+  --z-base: 0;
+  --z-dropdown: 10;
+  --z-sticky: 20;
+  --z-overlay: 30;
+  --z-modal: 40;
+  --z-toast: 50;
+  --z-tooltip: 60;
+  --z-max: 9999;
+
+  /* ========================================
+     ADDITIONAL SEMANTIC COLORS
+     ======================================== */
+  --color-info: #3b82f6;
+  --color-surface: var(--color-bg-white);
+  --color-surface-elevated: var(--color-bg-hover);
+  --color-surface-sunken: var(--color-bg-app);
+  --color-on-primary: #FFFFFF;
+
+  /* ========================================
+     ICON SEMANTIC COLORS
+     Unified monochrome & desaturated palette
+     ======================================== */
+  --color-icon-blue: #64748b;
+  --color-icon-green: #71717a;
+  --color-icon-purple: #71717a;
+  --color-icon-indigo: #52525b;
+  --color-icon-teal: #64748b;
+  --color-icon-orange: #52525b;
+  --color-icon-pink: #71717a;
+  --color-icon-gray: #a1a1aa;
+  --color-icon-brown: #71717a;
+
+  /* ========================================
+     BLUR TOKENS (Liquid Glass levels)
+     ======================================== */
+  --blur-none: 0;
+  --blur-light: 8px;
+  --blur-medium: 16px;
+  --blur-heavy: 24px;
+  --blur-crystal: 32px;
+  --blur-ultra: 48px;
+
+  /* ========================================
+     CHARACTER THEME COLORS (Immersive Mode)
+     Each AI character has a unique color palette
+     ======================================== */
+
+  /* Rem - Ice Blue & Pink */
+  --character-rem-primary: #7dbed8;
+  --character-rem-accent: #ffb6c1;
+  --character-rem-glow: rgba(125, 190, 216, 0.35);
+
+  /* Zero Two - Coral Red & Gold */
+  --character-zerotwo-primary: #ff6b8a;
+  --character-zerotwo-accent: #ffd700;
+  --character-zerotwo-glow: rgba(255, 107, 138, 0.35);
+
+  /* Hatsune Miku - Teal & Silver */
+  --character-miku-primary: #39c5bb;
+  --character-miku-accent: #e8f8f5;
+  --character-miku-glow: rgba(57, 197, 187, 0.35);
+
+  /* Gojo Satoru - Royal Blue & Lavender */
+  --character-gojo-primary: #4169e1;
+  --character-gojo-accent: #e6e6fa;
+  --character-gojo-glow: rgba(65, 105, 225, 0.35);
+
+  /* Rin Tohsaka - Crimson Red & Black */
+  --character-rin-primary: #dc143c;
+  --character-rin-accent: #2d2d2d;
+  --character-rin-glow: rgba(220, 20, 60, 0.35);
+
+  /* Naruto - Orange & Blue */
+  --character-naruto-primary: #ff8c00;
+  --character-naruto-accent: #4682b4;
+  --character-naruto-glow: rgba(255, 140, 0, 0.35);
+
+  /* L - Dark Gray & White */
+  --character-l-primary: #2f4f4f;
+  --character-l-accent: #f5f5f5;
+  --character-l-glow: rgba(47, 79, 79, 0.35);
+
+  /* Asuna - White & Orange-Red */
+  --character-asuna-primary: #ff6347;
+  --character-asuna-accent: #fffaf0;
+  --character-asuna-glow: rgba(255, 99, 71, 0.35);
+
+  /* Default/Fallback Character Theme */
+  --character-default-primary: var(--color-primary);
+  --character-default-accent: var(--color-accent-lavender);
+  --character-default-glow: var(--color-primary-glow);
+}
+
+* {
+  box-sizing: border-box;
+}
+

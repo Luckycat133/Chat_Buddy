@@ -44,7 +44,7 @@ export default function ChatWindow({ chatId: propChatId }) {
     const location = useLocation();
     const navigate = useNavigate();
     const id = propChatId || paramChatId;
-    const { chats, personas, currentUser, sendMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead } = useChat();
+    const { chats, personas, currentUser, sendMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
     const { t, language } = useLanguage();
     const { addDocument } = useDocuments();
     const { updateTaskProgress } = useSocial();
@@ -81,7 +81,7 @@ export default function ChatWindow({ chatId: propChatId }) {
 
     // --- Handlers (defined before early return to maintain hook order) ---
 
-    const showToast = useCallback((msg) => {
+    const showToast = useCallback((msg, duration = 2000) => {
         if (toastTimerRef.current) {
             clearTimeout(toastTimerRef.current);
         }
@@ -89,7 +89,7 @@ export default function ChatWindow({ chatId: propChatId }) {
         toastTimerRef.current = setTimeout(() => {
             setToast(null);
             toastTimerRef.current = null;
-        }, 2000);
+        }, duration);
     }, []);
 
     const handleMessageContextMenu = useCallback((e, msg) => {
@@ -100,8 +100,12 @@ export default function ChatWindow({ chatId: propChatId }) {
         setCanRecallMessage(elapsed < 2 * 60 * 1000);
     }, []);
 
-    const handleFileSelect = useCallback((fileData) => {
-        addDocument(fileData);
+    const handleFileSelect = useCallback(async (fileData) => {
+        try {
+            await addDocument(fileData);
+        } catch (cause) {
+            throw new Error('kb_save_failed', { cause });
+        }
         if (chat?.id) {
             sendMessage(chat.id, `[FILE] ${fileData.name} (${formatFileSize(fileData.size)})`);
             showToast(t('file_uploaded'));
@@ -109,12 +113,17 @@ export default function ChatWindow({ chatId: propChatId }) {
     }, [chat, sendMessage, showToast, t, addDocument]);
 
     const handleGiftSent = useCallback((gift) => {
-        if (!chat?.id) return;
-        sendMessage(chat.id, `[GIFT:${gift.emoji}:${gift.name}:${gift.name_en}]`);
-        updateTaskProgress('task_gift', 1);
+        let notice = 'gift_notice_unknown';
+        try {
+            const result = chat?.id && sendMessage(chat.id, `[GIFT:${gift.emoji}:${gift.name}:${gift.name_en}]`);
+            if (result?.success === true) notice = 'gift_sent';
+            else if (result?.success === false && result.error === 'ai_busy') notice = 'gift_notice_busy';
+        } catch {
+            // The gift is already charged. A callback can throw even after the chat save was queued.
+        }
         setShowGiftPanel(false);
-        showToast(t('gift_sent'));
-    }, [chat, sendMessage, showToast, t, updateTaskProgress]);
+        showToast(t(notice), 4500);
+    }, [chat, sendMessage, showToast, t]);
 
     const handleRedPacketSent = useCallback(({ amount, message }) => {
         if (!chat?.id) return;
@@ -146,27 +155,15 @@ export default function ChatWindow({ chatId: propChatId }) {
         setShowPoll(false);
     }, [chat, updateChat, sendMessage]);
 
-    const confirmForward = useCallback((message, targetChatIds) => {
-        targetChatIds.forEach(targetId => sendMessage(targetId, message.content));
-        showToast(t('message_forwarded') || 'Forwarded');
-        setMessageToForward(null);
-        setShowForwardModal(false);
-    }, [sendMessage, showToast, t]);
-
     const handleBookmark = useCallback((messageId, shouldBookmark) => {
         if (!chat?.id) return;
-        if (shouldBookmark) {
-            const result = bookmarkMessage(chat.id, messageId);
-            if (result.success) {
-                showToast(t('message_bookmarked') || 'Message bookmarked');
-            } else {
-                showToast(t('already_bookmarked') || 'Already bookmarked');
-            }
-        } else {
-            const result = unbookmarkMessage(messageId);
-            if (result.success) {
-                showToast(t('bookmark_removed') || 'Bookmark removed');
-            }
+        const result = shouldBookmark ? bookmarkMessage(chat.id, messageId) : unbookmarkMessage(messageId);
+        if (result.error) {
+            showToast(t('bookmark_update_failed'));
+        } else if (shouldBookmark) {
+            showToast(result.success ? t('message_bookmarked') : t('already_bookmarked'));
+        } else if (result.success) {
+            showToast(t('bookmark_removed'));
         }
     }, [chat, bookmarkMessage, unbookmarkMessage, showToast, t]);
 
@@ -221,12 +218,12 @@ export default function ChatWindow({ chatId: propChatId }) {
         }
     }, []);
 
-    // T07: Mark messages as read when chat is opened
+    // Opening a stale local preview must not write it over the primary history.
     useEffect(() => {
-        if (chat?.id) {
+        if (chatsHydrated && chat?.id) {
             markMessagesAsRead(chat.id, 'user-me');
         }
-    }, [chat?.id, chat?.messages?.length, markMessagesAsRead]);
+    }, [chatsHydrated, chat?.id, chat?.messages?.length, markMessagesAsRead]);
 
     // Keep bookmarked IDs in sync with bookmark storage for current chat.
     // Derived state: recompute when chat changes (avoids setState-in-effect pattern).
@@ -333,7 +330,7 @@ export default function ChatWindow({ chatId: propChatId }) {
                         onCopy={() => showToast(t('message_copied'))}
                         onQuote={setQuotedMessage}
                         onDelete={(id) => { deleteMessage(chat.id, id); showToast(t('message_deleted')); }}
-                        onForward={(msg) => { setMessageToForward(msg); setShowForwardModal(true); }}
+                        onForward={(msg) => { setToast(null); setMessageToForward(msg); setShowForwardModal(true); }}
                         onPin={(msgId, pin) => {
                             pinMessage(chat.id, msgId, pin);
                             showToast(pin ? t('message_pinned') : t('message_unpinned'));
@@ -347,8 +344,8 @@ export default function ChatWindow({ chatId: propChatId }) {
                 <Suspense fallback={<ModalLoadingFallback />}>
                     <ForwardModal
                         message={messageToForward}
-                        onClose={() => setShowForwardModal(false)}
-                        onForward={confirmForward}
+                        onClose={() => { setMessageToForward(null); setShowForwardModal(false); }}
+                        onQueued={() => showToast(t('forward_queued'))}
                     />
                 </Suspense>
             )}

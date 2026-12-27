@@ -1,0 +1,77 @@
+
+.hover-lift {
+  transition:
+    transform var(--duration-slow) var(--ease-spring),
+    box-shadow var(--duration-slow) ease;
+}
+
+.hover-lift:hover {
+  transform: translateY(-4px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.hover-scale:hover {
+  transform: scale(1.02);
+}
+
+.hover-glow:hover {
+  box-shadow: var(--shadow-glow);
+}
+
+.active-press:active {
+  transform: scale(0.98);
+}
+
+/* ========================================
+   MODERN SURFACE UTILITIES
+   ======================================== */
+
+/* Base container surface */
+.glass {
+  background: var(--color-bg-white);
+  border: 1px solid var(--color-border-light);
+}
+
+/* Strong container surface */
+.glass-strong {
+  background: var(--color-bg-white);
+  border: 1px solid var(--color-border);
+}
+
+.dark .glass-strong {
+  background: var(--color-bg-active);
+  border: 1px solid var(--color-border);
+}
+
+/* Elevated/crystal */
+.glass-crystal {
+  background: var(--color-bg-glass);
+  backdrop-filter: blur(var(--blur-medium)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--blur-medium)) saturate(160%);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-floating);
+}
+
+.dark .glass-crystal {
+  background: var(--color-bg-glass);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  box-shadow: var(--shadow-floating);
+}
+
+/* Aurora background */
+.glass-aurora {
+  background: var(--color-bg-white);
+  border: 1px solid var(--color-border);
+}
+
+.dark .glass-aurora {
+  background: var(--color-bg-hover);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+/* ========================================
+   BUTTON SYSTEM
+   Base + variants (primary/secondary/ghost/danger)
+   Sizes: sm / (default) / lg
+   ======================================== */
+

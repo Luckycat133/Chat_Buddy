@@ -1,19 +1,24 @@
 import React from 'react';
 import { X, Bookmark, MessageSquare, ArrowRight } from 'lucide-react';
 import { useLanguage } from '../../../context/LanguageContext';
-import { getBookmarks, removeBookmark } from '../services/BookmarkService';
+import { readBookmarkCollection, removeBookmark } from '../services/BookmarkService';
 import { formatTimeSeparator } from '../../../utils/formatTime';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
 export default function BookmarkPanel({ isOpen, onClose, onNavigateToMessage, personas }) {
     const { t, language } = useLanguage();
-    const [bookmarks, setBookmarks] = React.useState(() => getBookmarks());
+    const [bookmarks, setBookmarks] = React.useState(readBookmarkCollection);
+    const [removeFailed, setRemoveFailed] = React.useState(false);
     const trapRef = useFocusTrap(isOpen, onClose);
 
     const handleRemove = (e, messageId) => {
         e.stopPropagation();
-        removeBookmark(messageId);
-        setBookmarks(getBookmarks());
+        if (removeBookmark(messageId) === null) {
+            setRemoveFailed(true);
+            return;
+        }
+        setRemoveFailed(false);
+        setBookmarks(readBookmarkCollection());
     };
 
     const handleNavigate = (bookmark) => {
@@ -64,9 +69,11 @@ export default function BookmarkPanel({ isOpen, onClose, onNavigateToMessage, pe
                             <h2 id="bookmarks-title" className="font-semibold text-[var(--color-text-main)]">
                                 {t('bookmarks_title') || 'Bookmarks'}
                             </h2>
-                            <p className="text-xs text-[var(--color-text-muted)]">
-                                {bookmarks.length} {bookmarks.length === 1 ? (t('bookmark_count') || 'bookmark') : (t('bookmarks_count') || 'bookmarks')}
-                            </p>
+                            {bookmarks !== null && (
+                                <p className="text-xs text-[var(--color-text-muted)]">
+                                    {bookmarks.length} {bookmarks.length === 1 ? (t('bookmark_count') || 'bookmark') : (t('bookmarks_count') || 'bookmarks')}
+                                </p>
+                            )}
                         </div>
                     </div>
                     <button
@@ -81,7 +88,12 @@ export default function BookmarkPanel({ isOpen, onClose, onNavigateToMessage, pe
 
                 {/* Content */}
                 <div className="flex-1 overflow-y-auto p-4">
-                    {bookmarks.length === 0 ? (
+                    {removeFailed && (
+                        <p role="alert" className="mb-3 text-sm text-[var(--color-danger)]">{t('bookmark_update_failed')}</p>
+                    )}
+                    {bookmarks === null ? (
+                        <p role="alert" className="text-sm text-[var(--color-danger)]">{t('bookmark_read_failed')}</p>
+                    ) : bookmarks.length === 0 ? (
                         <div className="flex flex-col items-center justify-center h-full text-center py-12">
                             <div className="w-20 h-20 rounded-full bg-[var(--color-bg-active)] flex items-center justify-center mb-4">
                                 <Bookmark size={32} className="text-[var(--color-text-muted)]" />

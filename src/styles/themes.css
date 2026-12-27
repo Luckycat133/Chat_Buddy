@@ -1,0 +1,369 @@
+   DARK MODE OVERRIDES
+   ======================================== */
+.dark {
+  /* Primary Aurora Palette - slightly muted for dark mode */
+  --color-primary: #CA8A04;
+  --color-primary-hover: #EAB308;
+  --color-primary-active: #A16207;
+  --color-on-primary: #0C0A09;
+  /* Keep branding */
+  --color-primary-light: #2a1f1c;
+  --color-primary-softer: #1f1512;
+  --color-primary-glow: rgba(255, 155, 122, 0.25);
+
+  /* Modern Neutral Palette - Inverse */
+  --color-gray-50: #121212;
+  --color-gray-100: #1b1b1b;
+  --color-gray-200: #232323;
+  --color-gray-300: #2e2e2e;
+  --color-gray-400: #464646;
+  --color-gray-500: #757575;
+  --color-gray-600: #9e9e9e;
+  --color-gray-700: #bdbdbd;
+  --color-gray-800: #e0e0e0;
+  --color-gray-900: #f5f5f5;
+
+  /* Semantic Colors */
+  --color-text-main: #f3f6ff;
+  --color-text-primary: var(--color-text-main);
+  --color-text-secondary: #c7cede;
+  --color-text-muted: #9ea8bd;
+  --color-text-light: #717d95;
+  --color-danger: #FCA5A5;
+  --color-success: #6EE7B7;
+  --color-warning: #FCD34D;
+  --color-accent-gold: #FCD34D;
+
+  /* Premium Backgrounds */
+  --color-bg-app: #0f0f13;
+  --color-bg-white: #1a1a22;
+  --color-bg-hover: rgba(255, 155, 122, 0.15);
+  --color-bg-active: rgba(255, 155, 122, 0.25);
+  --color-bg-chat: #13131a;
+  --color-bg-glass: rgba(20, 20, 28, 0.72);
+  --color-bg-glass-strong: rgba(20, 20, 28, 0.88);
+
+  /* Gradients */
+  --gradient-sidebar: linear-gradient(180deg,
+      #1a1a22 0%,
+      #15151c 50%,
+      #13131a 100%);
+  --gradient-header: linear-gradient(135deg,
+      rgba(26, 26, 34, 0.85) 0%,
+      rgba(20, 20, 28, 0.8) 100%);
+  --gradient-card: linear-gradient(145deg, #1e1e28 0%, #1a1a22 100%);
+
+  /* Borders */
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-light: rgba(255, 255, 255, 0.05);
+  --color-border-aurora: rgba(255, 155, 122, 0.15);
+
+  /* Semantic surfaces for dark */
+  --color-info: #93c5fd;
+  --color-surface: #1a1a22;
+  --color-surface-elevated: #222230;
+  --color-surface-sunken: #13131a;
+
+  /* Shadows - Enhanced depth for dark mode */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.6);
+  --shadow-lg: 0 16px 32px rgba(0, 0, 0, 0.6);
+  --shadow-xl: 0 24px 48px rgba(0, 0, 0, 0.7);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.4);
+  --shadow-floating:
+    0 20px 60px -12px rgba(0, 0, 0, 0.4), 0 8px 16px -4px rgba(0, 0, 0, 0.3);
+
+  /* Character glow adjustments for dark mode - more visible */
+  --character-rem-glow: rgba(125, 190, 216, 0.45);
+  --character-zerotwo-glow: rgba(255, 107, 138, 0.45);
+  --character-miku-glow: rgba(57, 197, 187, 0.45);
+  --character-gojo-glow: rgba(65, 105, 225, 0.45);
+  --character-rin-glow: rgba(220, 20, 60, 0.45);
+  --character-naruto-glow: rgba(255, 140, 0, 0.45);
+  --character-l-glow: rgba(100, 140, 140, 0.45);
+  --character-asuna-glow: rgba(255, 99, 71, 0.45);
+  --character-default-glow: rgba(255, 155, 122, 0.4);
+
+  /* Icon semantic colors - lighter for dark mode */
+  --color-icon-blue: #7EB3D6;
+  --color-icon-green: #7BBFAA;
+  --color-icon-purple: #B09CCF;
+  --color-icon-indigo: #96AADC;
+  --color-icon-teal: #7AC4C4;
+  --color-icon-orange: var(--color-primary);
+  --color-icon-pink: #D4A0B5;
+  --color-icon-gray: #9BAAB8;
+  --color-icon-brown: #BFA090;
+}
+
+/* ========================================
+   G-002 FIX: Light-mode sidebar icon contrast
+   The sidebar uses glass-crystal (semi-transparent white), so the
+   --color-text-muted (#6f7488) falls below WCAG AA at small icon sizes.
+   We override with a darker tone only inside the sidebar aside element.
+   ======================================== */
+
+html:not(.dark) aside nav a:not(.active) {
+  color: #4a4e6a;
+}
+
+html:not(.dark) aside nav a:not(.active):hover {
+  color: var(--color-primary);
+}
+
+/* ========================================
+   R-001 FIX: Tablet 800-900px sidebar layout
+   At this breakpoint the sidebar (88px) + content can cause overflow.
+   Collapse sidebar to icon-only 56px island with hidden tooltips.
+   ======================================== */
+
+@media (min-width: 768px) and (max-width: 900px) {
+  aside {
+    width: 3.5rem !important;
+    /* 56px, tighter than default 88px */
+    padding-left: 0.25rem;
+    padding-right: 0.25rem;
+  }
+
+  aside nav a {
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 14px;
+  }
+
+  /* Hide hover tooltips at this breakpoint to prevent overflow */
+  aside nav a span.absolute {
+    display: none !important;
+  }
+
+  /* Logo shrinks proportionally */
+  aside>div:first-child div.relative>div.relative {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+/* OLED Pure Black Mode - Maximum battery saving */
+.dark.oled {
+  --color-bg-app: #000000;
+  --color-bg-white: #0a0a0a;
+  --color-bg-chat: #000000;
+  --color-bg-glass: rgba(0, 0, 0, 0.85);
+  --color-bg-glass-strong: rgba(0, 0, 0, 0.95);
+  --color-surface: #0a0a0a;
+  --color-surface-elevated: #141414;
+  --color-surface-sunken: #000000;
+
+  /* Subtle borders for element separation */
+  --color-border: rgba(255, 255, 255, 0.1);
+  --color-border-light: rgba(255, 255, 255, 0.06);
+}
+
+/* Dark mode glass component refinements */
+.dark .glass {
+  background: rgba(18, 18, 26, 0.75);
+  backdrop-filter: blur(var(--blur-medium)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--blur-medium)) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dark .glass-strong {
+  background: rgba(22, 22, 32, 0.9);
+  backdrop-filter: blur(var(--blur-heavy)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--blur-heavy)) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.dark .glass-crystal {
+  background: rgba(18, 18, 28, 0.85);
+  backdrop-filter: blur(var(--blur-crystal)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--blur-crystal)) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    var(--shadow-floating),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.dark .glass-aurora {
+  background: linear-gradient(135deg,
+      rgba(255, 155, 122, 0.08) 0%,
+      rgba(255, 126, 157, 0.06) 50%,
+      rgba(184, 164, 227, 0.05) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* Dark mode card refinements */
+.dark .card,
+.dark .card-static {
+  background: var(--gradient-card);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dark .card:hover {
+  border-color: rgba(255, 155, 122, 0.2);
+}
+
+.dark .card-glass {
+  background: rgba(18, 18, 26, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Dark mode input refinements */
+.dark .input-modern {
+  background: rgba(26, 26, 38, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dark .input-modern:focus {
+  background: rgba(30, 30, 44, 1);
+  border-color: rgba(255, 155, 122, 0.4);
+}
+
+/* Dark mode button refinements */
+.dark .btn-primary {
+  box-shadow:
+    var(--shadow-md),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.dark .btn-primary:hover {
+  box-shadow: var(--shadow-glow-strong), var(--shadow-lg);
+}
+
+.dark .btn-secondary {
+  background: rgba(30, 30, 44, 0.8);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .btn-secondary:hover {
+  background: var(--color-bg-hover);
+  border-color: rgba(255, 155, 122, 0.2);
+}
+
+.dark .btn-ghost:hover {
+  background: var(--color-bg-hover);
+}
+
+/* Dark mode scrollbar */
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 155, 122, 0.5);
+}
+
+/* Dark mode selection */
+.dark ::selection {
+  background: rgba(255, 155, 122, 0.3);
+  color: #ffffff;
+}
+
+/* ========================================
+   ENHANCED MESSAGE ANIMATIONS (Immersive)
+   ======================================== */
+
+
+.dark .control-card {
+  background: var(--color-surface-sunken);
+}
+
+.dark .control-card.active {
+  background: var(--color-surface);
+  border-color: var(--color-primary-softer);
+}
+
+.dark .settings-group {
+  background: var(--color-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .bento-card {
+  background: var(--gradient-card);
+  border-color: var(--color-border);
+  box-shadow: var(--shadow-md);
+}
+
+.dark .bento-card:hover {
+  border-color: var(--color-primary-softer);
+  box-shadow: var(--shadow-glow);
+}
+
+.dark .badge {
+  background: var(--color-surface);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .profile-id {
+  background: var(--color-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .stat-card {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.06);
+}
+
+.dark .stat-card:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.dark .import-msg-success {
+  background: rgba(76, 175, 80, 0.15);
+  color: #81c784;
+  border-color: rgba(76, 175, 80, 0.3);
+}
+
+.dark .import-msg-error {
+  background: rgba(244, 67, 54, 0.15);
+  color: #ef9a9a;
+  border-color: rgba(244, 67, 54, 0.3);
+}
+
+.dark .lang-badge {
+  background: var(--color-surface-sunken);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .page-header-icon {
+  background: var(--color-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/* ========================================
+   ANIMATION INTENSITY: NEW COMPONENTS
+   ======================================== */
+
+.anim-none .control-card:hover,
+.anim-none .bento-card:hover,
+.anim-none .profile-card:hover {
+  transform: none !important;
+}
+
+.anim-none .toast {
+  animation: none !important;
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.anim-subtle .control-card:hover {
+  transform: scale(1.01) !important;
+}
+
+.anim-subtle .bento-card:hover {
+  transform: translateY(-1px) !important;
+}
+
+.anim-intense .control-card:hover {
+  transform: scale(1.04) !important;
+}
+
+.anim-intense .bento-card:hover {
+  transform: translateY(-4px) scale(1.01) !important;
+}
+
+/* ========================================
+   DASHBOARD STAT ITEM
+   Stats display rows in Dashboard
+   ======================================== */

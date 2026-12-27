@@ -427,19 +427,30 @@ async function audienceAllows(
 
 /* ------------------------------ SQL fragments ----------------------------- */
 
+const SQL_ALIAS_ALLOWLIST = /^[a-z_][a-z0-9_]*$/;
+
+function assertSqlAlias(alias: string): string {
+  if (!SQL_ALIAS_ALLOWLIST.test(alias)) {
+    throw new Error(`Invalid SQL alias: ${alias}`);
+  }
+  return alias;
+}
+
 /**
  * SQL: exclude moments whose author has a `blocked` relationship with the
  * viewer — block wins even over `public_within_graph`.
  */
 function blockedPairExcludes(viewerId: string): SQL {
-  const pairBlocked = (alias: string): SQL =>
-    sql`EXISTS (
-      SELECT 1 FROM relationships ${sql.raw(alias)}
-      WHERE ${sql.raw(alias)}.social_graph_id = ${moments.socialGraphId}
-        AND ((${sql.raw(alias)}.actor_a_id = ${moments.actorId} AND ${sql.raw(alias)}.actor_b_id = ${viewerId}::uuid)
-          OR (${sql.raw(alias)}.actor_a_id = ${viewerId}::uuid AND ${sql.raw(alias)}.actor_b_id = ${moments.actorId}))
-        AND ${sql.raw(alias)}.state = 'blocked'
+  const pairBlocked = (alias: string): SQL => {
+    const safeAlias = assertSqlAlias(alias);
+    return sql`EXISTS (
+      SELECT 1 FROM relationships ${sql.raw(safeAlias)}
+      WHERE ${sql.raw(safeAlias)}.social_graph_id = ${moments.socialGraphId}
+        AND ((${sql.raw(safeAlias)}.actor_a_id = ${moments.actorId} AND ${sql.raw(safeAlias)}.actor_b_id = ${viewerId}::uuid)
+          OR (${sql.raw(safeAlias)}.actor_a_id = ${viewerId}::uuid AND ${sql.raw(safeAlias)}.actor_b_id = ${moments.actorId}))
+        AND ${sql.raw(safeAlias)}.state = 'blocked'
     )`;
+  };
   return sql`NOT ${pairBlocked('rel_blocked')}`;
 }
 
@@ -448,14 +459,16 @@ function blockedPairExcludes(viewerId: string): SQL {
  * public-within-graph, or familiar with an accepted relationship.
  */
 function audienceVisibleTo(viewerId: string): SQL {
-  const pairAccepted = (alias: string): SQL =>
-    sql`EXISTS (
-      SELECT 1 FROM relationships ${sql.raw(alias)}
-      WHERE ${sql.raw(alias)}.social_graph_id = ${moments.socialGraphId}
-        AND ((${sql.raw(alias)}.actor_a_id = ${moments.actorId} AND ${sql.raw(alias)}.actor_b_id = ${viewerId}::uuid)
-          OR (${sql.raw(alias)}.actor_a_id = ${viewerId}::uuid AND ${sql.raw(alias)}.actor_b_id = ${moments.actorId}))
-        AND ${sql.raw(alias)}.state = 'accepted'
+  const pairAccepted = (alias: string): SQL => {
+    const safeAlias = assertSqlAlias(alias);
+    return sql`EXISTS (
+      SELECT 1 FROM relationships ${sql.raw(safeAlias)}
+      WHERE ${sql.raw(safeAlias)}.social_graph_id = ${moments.socialGraphId}
+        AND ((${sql.raw(safeAlias)}.actor_a_id = ${moments.actorId} AND ${sql.raw(safeAlias)}.actor_b_id = ${viewerId}::uuid)
+          OR (${sql.raw(safeAlias)}.actor_a_id = ${viewerId}::uuid AND ${sql.raw(safeAlias)}.actor_b_id = ${moments.actorId}))
+        AND ${sql.raw(safeAlias)}.state = 'accepted'
     )`;
+  };
   return sql`(
     ${moments.actorId} = ${viewerId}::uuid
     OR (${moments.audiencePolicy}->>'class' = 'restricted'

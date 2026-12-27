@@ -186,4 +186,32 @@ describe('account deletion request', () => {
     expect((await remove(current.accessToken)).statusCode).toBe(401);
     await expect(issueTokens(db, accountId)).rejects.toMatchObject({ status: 401 });
   });
+
+  it('exports account data scoped to actorId while redacting email and apple subject', async () => {
+    const current = await issueTokens(db, accountId, 'Export fixture');
+    const reply = await app.inject({
+      method: 'GET',
+      url: '/v1/account/export',
+      headers: bearer(current.accessToken),
+    });
+    expect(reply.statusCode).toBe(200);
+    const body = reply.json() as {
+      account: { id: string; primaryEmail: string | null; appleSubject: string | null };
+      conversations: unknown[];
+      conversationsMeta: unknown[];
+      friendRequests: unknown[];
+      relationships: unknown[];
+      moments: unknown[];
+      memories: unknown[];
+    };
+    expect(body.account.id).toBe(accountId);
+    expect(body.account.primaryEmail).toBeNull();
+    expect(body.account.appleSubject).toBeNull();
+    expect(Array.isArray(body.conversations)).toBe(true);
+    expect(Array.isArray(body.conversationsMeta)).toBe(true);
+    expect(Array.isArray(body.friendRequests)).toBe(true);
+    expect(Array.isArray(body.relationships)).toBe(true);
+    expect(Array.isArray(body.moments)).toBe(true);
+    expect(Array.isArray(body.memories)).toBe(true);
+  });
 });

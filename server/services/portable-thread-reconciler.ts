@@ -8,6 +8,11 @@ import {
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import type { ConversationWriteTransaction } from './conversation-writes.js';
 import { portableMessagePayload } from './portable-message.js';
+import {
+  addProjectedMergeBytes,
+  type ArchiveManifestIndex,
+  type MergeAccumulator,
+} from './portable-merge-plan.js';
 import { attachmentHash, canonical, digest, proveRetainedArchive } from './portable-merge-proof.js';
 import {
   scopedAttachmentId,
@@ -21,37 +26,6 @@ type Cloud = NonNullable<PortableBackup['cloudAccount']>;
 type PortableThread = Cloud['conversations'][number];
 type Attachment = NonNullable<PortableBackup['attachments']>[number];
 type StoredMessage = typeof messages.$inferSelect;
-
-export interface MergeAccumulator {
-  projectionBytes: number;
-  counts: {
-    conversations: { insert: number; skip: number; conflict: number };
-    messages: { insert: number; skip: number; conflict: number };
-    attachments: { insert: number; skip: number; conflict: number };
-  };
-  inserts: Array<typeof messages.$inferInsert>;
-  restored: Map<string, number>;
-  restoredRows: number;
-  restoredBytes: number;
-  fingerprints: unknown[];
-  recordConflict: (kind: 'conversations' | 'messages' | 'attachments', id: string) => void;
-  markAsset: (id: string, status: 'insert' | 'skip' | 'conflict') => void;
-}
-
-export interface ArchiveManifestIndex {
-  manifest: Map<string, Attachment>;
-  manifestHashes: Map<string, string>;
-  unsafeAssets: Set<string>;
-  assetBytes: Map<string, number>;
-  occurrence: Map<string, number>;
-}
-
-export function addProjectedMergeBytes(state: MergeAccumulator, delta: number): void {
-  state.projectionBytes += delta;
-  if (state.projectionBytes > MAX_PORTABLE_BACKUP_BYTES * 2) {
-    throw new ApiError(ApiErrorCodes.ValidationFailed, 'Expanded merge would exceed 8 MiB.');
-  }
-}
 
 export async function reconcileDeletedPrivateThread(
   tx: ConversationWriteTransaction,

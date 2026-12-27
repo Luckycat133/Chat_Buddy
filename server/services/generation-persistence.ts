@@ -14,6 +14,11 @@ import {
   type ConversationWriteTransaction,
 } from './conversation-writes.js';
 import type { MemoryPatchInput, ResolvedCompletionReply } from './generation-capabilities.js';
+import { createLogger } from '../logger.js';
+
+function logger() {
+  return createLogger();
+}
 
 type StoredConversation = typeof conversations.$inferSelect;
 
@@ -51,13 +56,9 @@ export async function persistMemoryPatches(
       relevanceTags: [],
     });
   }
-  console.log(
-    JSON.stringify({
-      level: 'info',
-      msg: 'ai_memory_patches_persisted',
-      conversationId: input.conversationId,
-      count: input.patches.length,
-    }),
+  logger().info(
+    { conversationId: input.conversationId, count: input.patches.length },
+    'ai_memory_patches_persisted',
   );
 }
 
@@ -126,13 +127,9 @@ export async function persistGeneratedCharacterTurn(
 
     // §7.4 step 7: persist approved memory patches atomically with the reply.
     if (resolved.memoryPatches.rejected > 0) {
-      console.warn(
-        JSON.stringify({
-          level: 'warn',
-          msg: 'ai_memory_patches_rejected',
-          conversationId,
-          count: resolved.memoryPatches.rejected,
-        }),
+      logger().warn(
+        { conversationId, count: resolved.memoryPatches.rejected },
+        'ai_memory_patches_rejected',
       );
     }
     if (

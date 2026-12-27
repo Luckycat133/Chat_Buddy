@@ -67,8 +67,8 @@ export default function Settings() {
     const handleExport = async () => {
         try {
             await exportAllData();
-        } catch (err) {
-            setImportMsg({ type: 'error', text: t('import_failed', { error: err.message }) });
+        } catch {
+            setImportMsg({ type: 'error', text: t('export_failed') });
         }
     };
 
@@ -84,28 +84,32 @@ export default function Settings() {
         e.target.value = '';
     };
 
-    const handleLogout = () => {
-        if (window.confirm(t('confirm_logout'))) {
-            clearAllAppData()
-                .finally(() => {
-                    resetProfile();
-                    alert(t('logout_success'));
-                    navigate('/');
-                    window.location.reload();
-                });
+    const handleLogout = async () => {
+        if (!window.confirm(t('confirm_logout'))) return;
+        try {
+            await clearAllAppData();
+        } catch {
+            alert(t('data_clear_failed'));
+            return;
         }
+        resetProfile();
+        alert(t('logout_success'));
+        navigate('/');
+        window.location.reload();
     };
 
-    const handleClearAllData = () => {
-        if (window.confirm(t('privacy_clear_confirm'))) {
-            clearAllAppData()
-                .finally(() => {
-                    resetProfile();
-                    setShowPrivacyModal(false);
-                    alert(t('data_cleared'));
-                    window.location.reload();
-                });
+    const handleClearAllData = async () => {
+        if (!window.confirm(t('privacy_clear_confirm'))) return;
+        try {
+            await clearAllAppData();
+        } catch {
+            alert(t('data_clear_failed'));
+            return;
         }
+        resetProfile();
+        setShowPrivacyModal(false);
+        alert(t('data_cleared'));
+        window.location.reload();
     };
 
     return (

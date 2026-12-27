@@ -1,16 +1,20 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { X, Send, Search, Check } from 'lucide-react';
 import { useChat } from '../context/ChatContext';
 import { useLanguage } from '../../../context/LanguageContext';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { cn } from '../../../utils/cn';
 
-export default function ForwardModal({ message, onClose, onForward }) {
-    const { chats, personas } = useChat();
+export default function ForwardModal({ message, onClose, onQueued }) {
+    const { chats, personas, forwardMessage } = useChat();
     const { t, language } = useLanguage();
     const trapRef = useFocusTrap(true, onClose);
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedChats, setSelectedChats] = useState([]);
+    const [outcomes, setOutcomes] = useState(new Map());
+    const sending = useRef(false);
+    const canSelect = id => !outcomes.has(id) || outcomes.get(id) === 'busy';
+    const states = [...outcomes.values()];
 
     // Filter chats based on search
     const filteredChats = chats.filter(chat => {
@@ -38,9 +42,24 @@ export default function ForwardModal({ message, onClose, onForward }) {
     };
 
     const handleForward = () => {
-        if (selectedChats.length === 0) return;
-        onForward?.(message, selectedChats);
-        onClose?.();
+        if (sending.current || selectedChats.length === 0) return;
+        sending.current = true;
+        try {
+            const next = new Map(outcomes);
+            for (const id of selectedChats) {
+                if (!canSelect(id)) continue;
+                next.set(id, forwardMessage(id, message.content));
+            }
+            setOutcomes(next);
+            // Only an explicit busy refusal is safe to retry in this dialog.
+            setSelectedChats(selectedChats.filter(id => next.get(id) === 'busy'));
+            if ([...next.values()].every(state => state === 'queued')) {
+                onQueued?.();
+                onClose?.();
+            }
+        } finally {
+            sending.current = false;
+        }
     };
 
     const getChatName = (chat) => {
@@ -76,6 +95,7 @@ export default function ForwardModal({ message, onClose, onForward }) {
                     <h3 id="forward-modal-title" className="font-medium text-[17px]">{t('forward_to') || 'Forward to'}</h3>
                     <button
                         onClick={handleForward}
+                        aria-label={t('forward')}
                         disabled={selectedChats.length === 0}
                         className={cn(
                             "p-2 rounded-full transition-colors",
@@ -116,12 +136,14 @@ export default function ForwardModal({ message, onClose, onForward }) {
                 <div className="flex-1 overflow-y-auto">
                     {filteredChats.length === 0 ? (
                         <div className="p-8 text-center text-[var(--color-text-muted)]">
-                            {t('no_chats_found') || 'No chats found'}
+                            {t('search_no_chats_found')}
                         </div>
                     ) : (
                         filteredChats.map(chat => (
                             <button
                                 key={chat.id}
+                                disabled={!canSelect(chat.id)}
+                                aria-pressed={selectedChats.includes(chat.id)}
                                 onClick={() => toggleChat(chat.id)}
                                 className="w-full px-4 py-3 flex items-center gap-3 hover:bg-[var(--color-bg-app)] transition-colors"
                             >
@@ -141,6 +163,11 @@ export default function ForwardModal({ message, onClose, onForward }) {
                                     <p className="font-medium text-[var(--color-text-main)]">
                                         {getChatName(chat)}
                                     </p>
+                                    {outcomes.has(chat.id) && (
+                                        <p className="text-xs text-[var(--color-text-muted)]">
+                                            {t('forward_' + outcomes.get(chat.id))}
+                                        </p>
+                                    )}
                                     {chat.participants.length > 2 && (
                                         <p className="text-xs text-[var(--color-text-muted)]">
                                             {chat.participants.length} {t('members') || 'members'}
@@ -163,6 +190,14 @@ export default function ForwardModal({ message, onClose, onForward }) {
                         ))
                     )}
                 </div>
+
+                {outcomes.size > 0 && (
+                    <p role="status" className="px-4 py-2 text-sm text-[var(--color-text-main)]">
+                        {states.includes('unknown') && t('forward_check')}
+                        {' '}
+                        {states.includes('busy') && t('forward_busy')}
+                    </p>
+                )}
 
                 {/* Footer */}
                 {selectedChats.length > 0 && (

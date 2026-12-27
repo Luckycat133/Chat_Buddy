@@ -4,10 +4,14 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import websocket from '@fastify/websocket';
 import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import { allowedOrigins, loadServerEnv, serverEnv } from './config.js';
 import { createLogger } from './logger.js';
-import { attachRequestContext } from './observability/request-context.js';
+import {
+  attachRequestContext,
+  isValidRequestIdHeader,
+} from './observability/request-context.js';
 import { ApiError, isApiError } from './errors.js';
 import { ApiErrorCodes } from '../shared/contracts/errors.js';
 import type { Database } from '../db/index.js';
@@ -56,8 +60,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const app = Fastify({
     loggerInstance: logger,
     genReqId: (req) => {
-      const headerId = req.headers['x-request-id'];
-      if (typeof headerId === 'string' && headerId.length > 0) return headerId;
+      const rawHeader = req.headers['x-request-id'];
+      const headerId = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+      if (isValidRequestIdHeader(headerId)) return headerId;
       return randomUuidString();
     },
     bodyLimit: 1_048_576, // 1 MiB; raise per-route for media uploads later.
@@ -82,12 +87,32 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     crossOriginEmbedderPolicy: false,
   });
 
+  const loopbackOriginRe =
+    /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i;
+  let publicWebOrigin: string | null = null;
+  try {
+    publicWebOrigin = new URL(env.PUBLIC_WEB_URL).origin;
+  } catch {
+    publicWebOrigin = null;
+  }
+
   await app.register(cors, {
     origin: (origin, cb) => {
       const allow = allowedOrigins();
       if (!origin) return cb(null, true);
-      if (allow.length === 0) return cb(null, true);
-      cb(null, allow.includes(origin));
+      if (origin === 'null') {
+        return cb(null, allow.includes('null'));
+      }
+      if (allow.length > 0) {
+        return cb(null, allow.includes(origin));
+      }
+      if (publicWebOrigin && origin === publicWebOrigin) {
+        return cb(null, true);
+      }
+      if (env.NODE_ENV !== 'production' && loopbackOriginRe.test(origin)) {
+        return cb(null, true);
+      }
+      cb(null, false);
     },
     credentials: true,
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -203,9 +228,7 @@ registerRealtimeGateway(app);
 }
 
 function randomUuidString(): string {
-  // Lightweight fallback; Fastify requires a string here and the request
-  // hook replaces it with a v4 UUID once we are inside a route.
-  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return randomUUID();
 }
 
 function isMainEntry(): boolean {

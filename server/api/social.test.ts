@@ -231,6 +231,270 @@ describe('invite links', () => {
     });
     expect(res.statusCode).toBe(403);
   });
+
+  it('expired invite codes are rejected and reported as expired on list', async () => {
+    const inviteId = newId<string>();
+    const code = 'EXPIRED1';
+    await db.insert(contactInvites).values({
+      id: inviteId,
+      socialGraphId: graphId,
+      code,
+      createdByActorId: actorAId,
+      status: 'pending',
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+    });
+    expect(listed.statusCode).toBe(200);
+    const listedRow = (listed.json().items as Array<{ id: string; expired: boolean }>).find(
+      (row) => row.id === inviteId,
+    );
+    expect(listedRow?.expired).toBe(true);
+
+    const redeem = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(redeem.statusCode).toBe(409);
+    expect(redeem.json().error.code).toBe('CONFLICT');
+  });
+
+  it('non-human character actors cannot create or redeem invites or block peers', async () => {
+    const charActor = await seedCharacter('机器人助手');
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(charActor.token),
+      payload: {},
+    });
+    expect(createRes.statusCode).toBe(403);
+
+    const blockRes = await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(charActor.token),
+      payload: {},
+    });
+    expect(blockRes.statusCode).toBe(403);
+  });
+
+  it('redeeming an invite reactivates a previously deleted relationship without duplicate error', async () => {
+    const existingId = await seedRelationship('deleted');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { code } = created.json();
+
+    const redeemed = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(redeemed.statusCode).toBe(200);
+    expect(redeemed.json()).toEqual({ relationshipId: existingId, idempotent: false });
+    expect(await relationshipState()).toBe('accepted');
+
+    const rows = await db
+      .select({ id: relationships.id })
+      .from(relationships)
+      .where(eq(relationships.id, existingId));
+    expect(rows).toHaveLength(1);
+  });
+
+  it('concurrent redemption attempts on a pending invite resolve deterministically via CAS', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    const { code } = created.json();
+    const third = await seedHuman('人类丙');
+
+    const [resB, resC] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(tokenB),
+        payload: { code },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(third.token),
+        payload: { code },
+      }),
+    ]);
+
+    const statuses = [resB.statusCode, resC.statusCode].sort();
+    expect(statuses).toEqual([200, 409]);
+  });
+
+  it('rejects self-redemption with 422 and does not mutate invite state', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { id, code } = created.json();
+
+    const selfRes = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenA),
+      payload: { code },
+    });
+    expect(selfRes.statusCode).toBe(422);
+
+    const [row] = await db
+      .select({ status: contactInvites.status, acceptedByActorId: contactInvites.acceptedByActorId })
+      .from(contactInvites)
+      .where(eq(contactInvites.id, id));
+    expect(row?.status).toBe('pending');
+    expect(row?.acceptedByActorId).toBeNull();
+  });
+
+  it('enforces block-after-invite without mutating accepted invite rows', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    const { id, code } = created.json();
+
+    const redeemed = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(redeemed.statusCode).toBe(200);
+
+    const blocked = await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(blocked.statusCode).toBe(200);
+
+    // Deleting an already-accepted invite must not mutate it to revoked.
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/v1/invites/${id}`,
+      headers: auth(tokenA),
+    });
+    expect(delRes.statusCode).toBe(404);
+
+    const [inviteRow] = await db
+      .select({ status: contactInvites.status })
+      .from(contactInvites)
+      .where(eq(contactInvites.id, id));
+    expect(inviteRow?.status).toBe('accepted');
+  });
+
+  it('redeeming an invite against an already-accepted relationship emits idempotent audit events', async () => {
+    const existingRelId = await seedRelationship('accepted');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { id: inviteId, code } = created.json();
+
+    const first = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ relationshipId: existingRelId, idempotent: true });
+
+    const eventsAfterFirst = await db
+      .select({ type: worldEvents.type, idempotencyKey: worldEvents.idempotencyKey })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_accepted:invite:${inviteId}`));
+    expect(eventsAfterFirst).toHaveLength(1);
+    expect(eventsAfterFirst[0]?.type).toBe('friendship_accepted');
+
+    const reqEvents = await db
+      .select({ type: worldEvents.type })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_requested:invite:${inviteId}`));
+    expect(reqEvents).toHaveLength(1);
+    expect(reqEvents[0]?.type).toBe('friendship_requested');
+
+    const second = await app.inject({
+      method: 'POST',
+      url: '/v1/invites/redeem',
+      headers: auth(tokenB),
+      payload: { code },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toEqual({ relationshipId: existingRelId, idempotent: true });
+
+    const eventsAfterSecond = await db
+      .select({ id: worldEvents.id })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_accepted:invite:${inviteId}`));
+    expect(eventsAfterSecond).toHaveLength(1);
+  });
+
+  it('concurrent redemption against an already-accepted relationship leaves single invite claim and events', async () => {
+    const existingRelId = await seedRelationship('accepted');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/invites',
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const { id: inviteId, code } = created.json();
+    const third = await seedHuman('人类丙');
+
+    const [resB, resC] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(tokenB),
+        payload: { code },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/v1/invites/redeem',
+        headers: auth(third.token),
+        payload: { code },
+      }),
+    ]);
+
+    const statuses = [resB.statusCode, resC.statusCode].sort();
+    expect(statuses).toEqual([200, 409]);
+    expect(resB.json().relationshipId).toBe(existingRelId);
+
+    const acceptedEvents = await db
+      .select({ id: worldEvents.id })
+      .from(worldEvents)
+      .where(eq(worldEvents.idempotencyKey, `friend_accepted:invite:${inviteId}`));
+    expect(acceptedEvents).toHaveLength(1);
+  });
 });
 
 describe('block, report, and unfriend are distinct', () => {
@@ -337,6 +601,57 @@ describe('block, report, and unfriend are distinct', () => {
       .where(eq(worldEvents.type, 'actor_reported'));
     expect(events.length).toBe(0);
     expect(await relationshipState()).toBe('accepted');
+  });
+
+  it('unfriend followed by block isolates re-contact until unblocked', async () => {
+    const unfriendRes = await app.inject({
+      method: 'DELETE',
+      url: `/v1/actors/${actorBId}/friend`,
+      headers: auth(tokenA),
+    });
+    expect(unfriendRes.statusCode).toBe(200);
+    expect(await relationshipState()).toBe('deleted');
+
+    const blockRes = await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+      payload: {},
+    });
+    expect(blockRes.statusCode).toBe(200);
+    expect(await relationshipState()).toBe('blocked');
+
+    const reqWhileBlocked = await app.inject({
+      method: 'POST',
+      url: '/v1/friend-requests',
+      headers: auth(tokenB),
+      payload: { recipientActorId: actorAId },
+    });
+    expect(reqWhileBlocked.statusCode).toBe(403);
+    expect(reqWhileBlocked.json().error.code).toBe('ACTOR_BLOCKED');
+  });
+
+  it('DELETE /v1/actors/:actorId/block atomically severs relationship and records unblock event', async () => {
+    await app.inject({
+      method: 'POST',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+      payload: {},
+    });
+    const unblock = await app.inject({
+      method: 'DELETE',
+      url: `/v1/actors/${actorBId}/block`,
+      headers: auth(tokenA),
+    });
+    expect(unblock.statusCode).toBe(200);
+    expect(unblock.json()).toEqual({ ok: true, idempotent: false });
+    expect(await relationshipState()).toBe('deleted');
+
+    const events = await db
+      .select({ type: worldEvents.type, payload: worldEvents.payload })
+      .from(worldEvents)
+      .where(eq(worldEvents.type, 'relationship_changed'));
+    expect(events.some((e) => (e.payload as { to?: string } | null)?.to === 'deleted')).toBe(true);
   });
 });
 
@@ -475,6 +790,37 @@ describe('same-template identity link in shared groups', () => {
     expect(rel[0]?.state).toBe('accepted');
 
     // Exactly one identity_linked event.
+    const events = await db
+      .select({ id: worldEvents.id })
+      .from(worldEvents)
+      .where(eq(worldEvents.type, 'identity_linked'));
+    expect(events).toHaveLength(1);
+  });
+
+  it('concurrent and repeated ensureSameTemplateIdentityLink calls are idempotent and emit one event', async () => {
+    const { ensureSameTemplateIdentityLink } = await import('./social-identity.js');
+    const charA = await seedCharacter('米拉（并发甲）', { createdAt: new Date(Date.now() - 10_000) });
+    const charB = await seedCharacter('米拉（并发乙）');
+
+    const [first, second] = await Promise.all([
+      ensureSameTemplateIdentityLink(db as unknown as Database, graphId, charA.actorId, charB.actorId),
+      ensureSameTemplateIdentityLink(db as unknown as Database, graphId, charB.actorId, charA.actorId),
+    ]);
+    const third = await ensureSameTemplateIdentityLink(
+      db as unknown as Database,
+      graphId,
+      charA.actorId,
+      charB.actorId,
+    );
+
+    const linkedCount = [first.linked, second.linked, third.linked].filter(Boolean).length;
+    expect(linkedCount).toBe(1);
+    expect(first.canonicalActorId).toBe(charA.actorId);
+    expect(first.linkedActorId).toBe(charB.actorId);
+    expect(third.linked).toBe(false);
+
+    const links = await db.select().from(actorIdentityLinks);
+    expect(links).toHaveLength(1);
     const events = await db
       .select({ id: worldEvents.id })
       .from(worldEvents)

@@ -8,6 +8,8 @@ export const DEFAULT_CHAT_STORAGE_CANDIDATES = [
 ];
 export const DEFAULT_MIGRATION_META_KEY = 'migrations';
 export const DEFAULT_CHAT_MIGRATION_FLAG = 'chatStorageV2';
+const MISSING = Symbol('missing chat snapshot');
+const UNREADABLE = Symbol('unreadable chat snapshot');
 
 /**
  * Pure domain persistence coordinator for ChatEngine:
@@ -26,14 +28,16 @@ export function loadChatsWithMigration({
     let loadedChats = [];
 
     for (const key of storageKeyCandidates) {
-        const value = storage.get(key, null);
-        if (Array.isArray(value)) {
-            selectedKey = key;
-            loadedChats = value;
-            break;
-        }
+        const value = storage.get(key, MISSING, UNREADABLE);
+        if (value === MISSING) continue;
+        // Only absence permits fallback to an older alias.
+        if (!Array.isArray(value)) return [];
+        selectedKey = key;
+        loadedChats = value;
+        break;
     }
 
+    if (selectedKey === null) return [];
     const normalized = loadedChats.map(normalizeChat).filter(Boolean);
 
     // Canonical write-back keeps storage source consistent.
@@ -54,6 +58,21 @@ export function loadChatsWithMigration({
     return normalized;
 }
 
+async function persistLocalMutationIfCurrent({
+    isCurrentGeneration,
+    getCurrentChats,
+    storage,
+    chatStorage,
+    storageKey,
+}) {
+    if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
+    const latestChats = getCurrentChats();
+    storage.set(storageKey, latestChats);
+    await chatStorage.saveChats(latestChats);
+    if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
+    return { status: 'preserved_local_mutation', chats: latestChats };
+}
+
 export async function hydrateChatsFromIndexedDB({
     chatStorage,
     storage,
@@ -68,7 +87,7 @@ export async function hydrateChatsFromIndexedDB({
     await chatStorage.migrateFromLocalStorage(storageKeyCandidates);
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
 
-    const hydrated = await chatStorage.loadChats();
+    const hydrated = await chatStorage.loadChats({ strict: true });
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
     if (!Array.isArray(hydrated)) return { status: 'empty', chats: null };
 
@@ -81,25 +100,31 @@ export async function hydrateChatsFromIndexedDB({
     // A user mutation that occurred while IndexedDB was loading is newer than
     // the persisted snapshot. Persist the in-memory state instead of clobbering it.
     if (hasConcurrentMutation()) {
-        if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
-        const latestChats = getCurrentChats();
-        storage.set(storageKey, latestChats);
-        await chatStorage.saveChats(latestChats);
-        if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
-        return { status: 'preserved_local_mutation', chats: latestChats };
+        return persistLocalMutationIfCurrent({
+            isCurrentGeneration,
+            getCurrentChats,
+            storage,
+            chatStorage,
+            storageKey,
+        });
     }
 
     const dedupedChats = dedupeDirectSocialChats(normalized, personas, currentUserId).chats;
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
     if (hasConcurrentMutation()) {
-        const latestChats = getCurrentChats();
-        storage.set(storageKey, latestChats);
-        await chatStorage.saveChats(latestChats);
-        if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
-        return { status: 'preserved_local_mutation', chats: latestChats };
+        return persistLocalMutationIfCurrent({
+            isCurrentGeneration,
+            getCurrentChats,
+            storage,
+            chatStorage,
+            storageKey,
+        });
     }
 
-    storage.set(storageKey, dedupedChats);
+    // Successful IDB recovery may populate memory. Preserve unreadable local bytes
+    // for recovery instead of overwriting them as a side effect of app startup.
+    const mirror = storage.get(storageKey, MISSING, UNREADABLE);
+    if (mirror === MISSING || Array.isArray(mirror)) storage.set(storageKey, dedupedChats);
     return { status: 'replaced', chats: dedupedChats };
 }
 
@@ -121,11 +146,13 @@ export function scheduleDebouncedChatSave({
 export function flushPendingChatSave({
     pendingTimer,
     storage,
+    chatStorage,
     storageKey,
     chats,
 }) {
     if (!pendingTimer) return false;
     clearTimeout(pendingTimer);
     storage.set(storageKey, chats);
+    void chatStorage.saveChats(chats);
     return true;
 }

@@ -12,7 +12,7 @@ The repository has real cloud APIs, persistence and substantial regression tests
 
 Use separate fields for implementation, test evidence, scenario acceptance and deployment. Here, **partial** means some implemented behavior has evidence but the complete contract does not. **Scaffold** means a contract/helper/stub exists without the required runtime behavior. **Unverified** is not a claim that a feature is absent.
 
-Source paths below are relative to the repository root and refer to this pinned commit. Reinspect callers and tests after code changes. The 2026-10-03 source map in WEB_IMPLEMENTATION.md remains useful navigation, but its earlier sections describe targets. The former root roadmap's 15 Done labels are preserved verbatim in `ROADMAP.legacy.md` as historical claims, not cloud acceptance.
+Source paths below are relative to the repository root and refer to this pinned commit. Reinspect callers and tests after code changes. The 2026-10-03 source map in WEB_IMPLEMENTATION.md remains useful navigation, but its earlier sections describe targets. The former root roadmap's 15 Done labels are preserved verbatim in `docs/archive/roadmap-legacy-v0.1-v0.3.md` as historical claims, not cloud acceptance.
 
 ## 2. Verified historical CI
 

@@ -32,7 +32,7 @@ function formatDate(iso, language) {
         : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-function DocumentCard({ doc, chunksForDoc, language, t, onDelete }) {
+function DocumentCard({ doc, chunksForDoc, language, t, onDelete, busy }) {
     const [showPreview, setShowPreview] = useState(false);
     const chunkCount = chunksForDoc.length;
 
@@ -58,6 +58,7 @@ function DocumentCard({ doc, chunksForDoc, language, t, onDelete }) {
                     </button>
                     <button
                         onClick={() => onDelete(doc.id)}
+                        disabled={busy}
                         className="p-1.5 rounded-[var(--radius-sm)] hover:bg-red-50 dark:hover:bg-red-900/20 text-[var(--color-text-muted)] hover:text-red-500 transition-colors"
                         aria-label={t('delete')}
                     >
@@ -78,37 +79,53 @@ function DocumentCard({ doc, chunksForDoc, language, t, onDelete }) {
 
 export default function KnowledgeBasePanel({ onClose }) {
     const { t, language } = useLanguage();
-    const { documents, ragEnabled, indexedChunks, addDocument, removeDocument, toggleRAG } = useDocuments();
+    const { documents, ragEnabled, indexedChunks, addDocument, removeDocuments, toggleRAG } = useDocuments();
     const fileInputRef = useRef(null);
-    const [uploading, setUploading] = useState(false);
-    const [uploadError, setUploadError] = useState(null);
+    const [pending, setPending] = useState(null);
+    const [error, setError] = useState(null);
+    const busy = pending !== null;
     const [confirmClear, setConfirmClear] = useState(false);
 
-    const handleFileUpload = async (e) => {
+    const update = async (kind, save) => {
+        setError(null);
+        setConfirmClear(false);
+        setPending(kind);
+        try {
+            await save();
+        } catch {
+            setError(t('kb_save_failed'));
+        } finally {
+            setPending(null);
+        }
+    };
+
+    const handleFileUpload = (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        setUploading(true);
-        setUploadError(null);
-        try {
-            const content = await file.text();
-            addDocument({
+        e.target.value = '';
+        return update('upload', async () => {
+            let content;
+            try {
+                content = await file.text();
+            } catch {
+                setError(t('kb_upload_failed'));
+                return;
+            }
+            await addDocument({
                 name: file.name,
                 size: file.size,
                 type: file.type || 'text/plain',
                 icon: '📄',
                 content
             });
-        } catch {
-            setUploadError(t('kb_upload_failed'));
-        }
-        setUploading(false);
-        e.target.value = '';
+        });
     };
+
+    const handleDelete = ids => update('delete', () => removeDocuments(ids));
 
     const handleClearAll = () => {
         if (confirmClear) {
-            documents.forEach(doc => removeDocument(doc.id));
-            setConfirmClear(false);
+            return handleDelete(documents.map(doc => doc.id));
         } else {
             setConfirmClear(true);
             setTimeout(() => setConfirmClear(false), 3000);
@@ -188,7 +205,8 @@ export default function KnowledgeBasePanel({ onClose }) {
                                 chunksForDoc={chunksByDoc[doc.id] || []}
                                 language={language}
                                 t={t}
-                                onDelete={removeDocument}
+                                onDelete={id => handleDelete([id])}
+                                busy={busy}
                             />
                         ))
                     )}
@@ -205,15 +223,16 @@ export default function KnowledgeBasePanel({ onClose }) {
                     />
                     <button
                         onClick={() => fileInputRef.current?.click()}
-                        disabled={uploading}
+                        disabled={busy}
                         className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-[var(--radius-xl)] bg-gradient-to-r from-[var(--color-primary)] to-[var(--color-accent-coral)] text-white font-semibold text-sm shadow-sm hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
                     >
                         <Upload size={15} />
-                        {uploading ? t('kb_uploading') : t('kb_upload')}
+                        {pending === 'upload' ? t('kb_uploading') : t('kb_upload')}
                     </button>
                     {documents.length > 0 && (
                         <button
                             onClick={handleClearAll}
+                            disabled={busy}
                             className={cn(
                                 'px-4 py-2.5 rounded-[var(--radius-xl)] font-semibold text-sm transition-all border',
                                 confirmClear
@@ -225,8 +244,8 @@ export default function KnowledgeBasePanel({ onClose }) {
                         </button>
                     )}
                 </div>
-                {uploadError && (
-                    <p className="px-5 pb-3 text-xs text-[var(--color-danger)]">{uploadError}</p>
+                {error && (
+                    <p role="alert" className="px-5 pb-3 text-xs text-[var(--color-danger)]">{error}</p>
                 )}
             </div>
         </div>

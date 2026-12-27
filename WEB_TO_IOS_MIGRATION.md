@@ -73,7 +73,7 @@ Archive this repository only after all of the following are true:
 - [ ] README points users to a tested iOS release
 - [ ] a final web tag is published
 
-Suggested final tag: `v0.3.3-web-final`.
+Suggested final tag: `v0.5.x-web-final` (replaces historical `v0.3.3-web-final` draft note).
 
 ## Maintenance rules
 

@@ -39,16 +39,37 @@ export function buildPortablePreferences() {
         animationIntensity: oneOf(appearance.animationIntensity, ['none', 'subtle', 'intense'], 'standard'),
     };
 }
+// The portable format does not replace local-only settings such as the chat background.
+function themeForImport(raw) {
+    if (raw === null) return {};
+    let value;
+    try { value = JSON.parse(raw); } catch { throw new Error('invalid_local_theme'); }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_local_theme');
+    return value;
+}
+
 export function importPortablePreferences(value) {
     validatePortablePreferences(value);
-    const previous = [themeKey, uiKey, aiKey].map(key => [key, localStorage.getItem(key)]);
+    const previous = new Map([themeKey, uiKey, aiKey].map(key => [key, localStorage.getItem(key)]));
+    const appearance = themeForImport(previous.get(themeKey));
+    const writes = [
+        [uiKey, JSON.stringify(value.uiLanguage === 'system' ? '__not_set__' : value.uiLanguage)],
+        [aiKey, JSON.stringify(value.aiLanguage)],
+        [themeKey, JSON.stringify({ ...appearance, mode: value.themeMode,
+            oledEnabled: value.oledEnabled, animationIntensity: value.animationIntensity })],
+    ];
+    const applied = [];
     try {
-        localStorage.setItem(uiKey, JSON.stringify(value.uiLanguage === 'system' ? '__not_set__' : value.uiLanguage));
-        localStorage.setItem(aiKey, JSON.stringify(value.aiLanguage));
-        localStorage.setItem(themeKey, JSON.stringify({ ...theme(), mode: value.themeMode,
-            oledEnabled: value.oledEnabled, animationIntensity: value.animationIntensity }));
+        for (const [key, next] of writes) {
+            if (previous.get(key) === next) continue;
+            localStorage.setItem(key, next);
+            applied.push(key);
+        }
     } catch (error) {
-        for (const [key, oldValue] of previous) {
+        // Revisit only successful writes, in reverse: each intermediate state
+        // fit the shared quota on the way in, so it fits on the way out.
+        for (const key of applied.reverse()) {
+            const oldValue = previous.get(key);
             if (oldValue === null) localStorage.removeItem(key);
             else localStorage.setItem(key, oldValue);
         }

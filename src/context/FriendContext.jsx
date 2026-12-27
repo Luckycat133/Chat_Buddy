@@ -75,7 +75,7 @@ export const FriendProvider = ({ children }) => {
         };
         setFriendData(prev => ({
             ...prev,
-            groups: [...(prev.groups || []), newGroup]
+            groups: [...(prev.groups || DEFAULT_GROUPS), newGroup]
         }));
         return newGroup.id;
     }, [setFriendData]);
@@ -84,7 +84,7 @@ export const FriendProvider = ({ children }) => {
     const updateGroup = useCallback((groupId, updates) => {
         setFriendData(prev => ({
             ...prev,
-            groups: (prev.groups || []).map(g =>
+            groups: (prev.groups || DEFAULT_GROUPS).map(g =>
                 g.id === groupId ? { ...g, ...updates } : g
             )
         }));
@@ -94,7 +94,7 @@ export const FriendProvider = ({ children }) => {
     const deleteGroup = useCallback((groupId) => {
         setFriendData(prev => {
             // Remove group
-            const newGroups = (prev.groups || []).filter(g => g.id !== groupId);
+            const newGroups = (prev.groups || DEFAULT_GROUPS).filter(g => g.id !== groupId);
 
             // Unassign friends from this group
             const newFriendMeta = { ...prev.friendMeta };

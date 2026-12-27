@@ -40,6 +40,10 @@ export class NoopPushPort implements PushPort {
 
   async send(_input: PushSendInput): Promise<PushResult> {
     void _input;
+    const nodeEnv = globalThis.process?.env?.NODE_ENV;
+    if (nodeEnv === 'production') {
+      return { ok: false, detail: 'noop_disabled_in_production' };
+    }
     return { ok: true, detail: 'noop: P0 push contract stub' };
   }
 }

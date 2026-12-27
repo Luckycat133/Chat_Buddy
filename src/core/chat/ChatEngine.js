@@ -119,7 +119,7 @@ export class ChatEngine {
         this._mutationRevision = 0;
         this.personas = personas;
         this.chats = this._loadChatsWithMigration();
-        void this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
+        const hydration = this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
         const { chats: dedupedChats, changed } = dedupeDirectSocialChats(
             this.chats,
             this.personas,
@@ -134,6 +134,7 @@ export class ChatEngine {
         this._startPresenceUpdates(personas);
         this._startGreetingChecker();
         this._notify();
+        return hydration.then(() => hydrationGeneration === this._hydrationGeneration);
     }
 
     async _hydrateFromIndexedDB(
@@ -223,11 +224,31 @@ export class ChatEngine {
             storage,
             chatStorage,
             storageKey: this.storageKey,
-            getChats: () => this.chats,
+            getChats: () => {
+                this._saveTimer = null;
+                return this.chats;
+            },
         });
     }
 
     sendMessage(chatId, content, senderId = 'user-me', quotedMessageId = null) {
+        return this._sendMessage(chatId, content, senderId, quotedMessageId);
+    }
+
+    // A forward is confirmed only after the append and the local save queue.
+    // A later observer failure must not make an already queued target retryable.
+    forwardMessage(chatId, content) {
+        let queued = false;
+        try {
+            const result = this._sendMessage(chatId, content, 'user-me', null, () => { queued = true; });
+            if (result?.success === false && result.error === 'ai_busy') return 'busy';
+        } catch {
+            console.warn(queued ? '[Chat] Forward follow-up failed' : '[Chat] Forward not confirmed');
+        }
+        return queued ? 'queued' : 'unknown';
+    }
+
+    _sendMessage(chatId, content, senderId, quotedMessageId, onQueued) {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
@@ -250,6 +271,7 @@ export class ChatEngine {
         const { updatedChat, newMessage } = prepared;
         this._replaceChatAt(chatIndex, updatedChat);
         this.save();
+        onQueued?.();
 
         if (senderId === 'user-me') {
             const aiIds = updatedChat.participants.filter((id) => id !== 'user-me');
@@ -370,11 +392,15 @@ export class ChatEngine {
     bookmarkMessage(chatId, messageId) {
         const resolved = resolveBookmarkRecord(this.chats, this.personas, chatId, messageId);
         if (!resolved.ok) return { success: false, error: resolved.error };
-        return { success: addBookmark(resolved.payload), isBookmarked: true };
+        const success = addBookmark(resolved.payload);
+        if (success === null) return { success: false, error: 'bookmark_storage_error' };
+        return { success, isBookmarked: true };
     }
 
     unbookmarkMessage(messageId) {
-        return { success: removeBookmark(messageId), isBookmarked: false };
+        const success = removeBookmark(messageId);
+        if (success === null) return { success: false, error: 'bookmark_storage_error' };
+        return { success, isBookmarked: false };
     }
 
     getBookmarkedMessages() {
@@ -443,6 +469,7 @@ export class ChatEngine {
             flushPendingChatSave({
                 pendingTimer: this._saveTimer,
                 storage,
+                chatStorage,
                 storageKey: this.storageKey,
                 chats: this.chats,
             })

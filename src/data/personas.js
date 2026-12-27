@@ -360,11 +360,15 @@ export function getCustomPersonas() {
 /**
  * Save custom persona to localStorage
  * @param {Object} persona - Custom persona object
+ * @returns {boolean} true only after the local write succeeds
  */
 export function saveCustomPersona(persona) {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return false;
     try {
-        const existing = getCustomPersonas();
+        // Only an absent key can start a new list. A failed read is not an empty list.
+        const stored = localStorage.getItem(CUSTOM_PERSONAS_KEY);
+        const existing = stored === null ? [] : JSON.parse(stored);
+        if (!Array.isArray(existing)) return false;
         // Check if updating existing
         const index = existing.findIndex(p => p.id === persona.id);
         if (index >= 0) {
@@ -373,8 +377,10 @@ export function saveCustomPersona(persona) {
             existing.push(persona);
         }
         localStorage.setItem(CUSTOM_PERSONAS_KEY, JSON.stringify(existing));
+        return true;
     } catch (e) {
         console.error('[Personas] Error saving custom persona:', e);
+        return false;
     }
 }
 

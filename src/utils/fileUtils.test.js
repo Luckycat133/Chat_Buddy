@@ -5,6 +5,7 @@ import {
   getFileTypeInfo,
   formatFileSize,
   validateFile,
+  processFileForChat,
   extractTextContent,
   MAX_FILE_SIZE,
   SUPPORTED_FILE_TYPES
@@ -322,5 +323,30 @@ describe('extractTextContent', () => {
     expect(result).toContain('"user"');
     expect(result).toContain('"details"');
     expect(result).toContain('"NYC"');
+  });
+});
+
+describe('processFileForChat JSON uploads', () => {
+  it('keeps every byte of a valid JSON attachment extending past the text sniff prefix', async () => {
+    const original = JSON.stringify({ data: '晴'.repeat(7000), end: 42 });
+    const file = new File([original], 'report.json', { type: 'application/json' });
+    expect(file.size).toBeGreaterThan(8192);
+    await expect(processFileForChat(file)).resolves.toMatchObject({
+      name: 'report.json', content: original, category: 'code', size: file.size,
+    });
+  });
+
+  it.each([
+    ['DATA.JSON', 'application/json'],
+    ['data.json', ''],
+    ['data.json', 'text/plain'],
+  ])('rejects invalid %s with browser MIME "%s" even after the prefix', async (name, type) => {
+    const file = new File(['{}'.padEnd(10000, ' '), 'not JSON'], name, { type });
+    await expect(processFileForChat(file)).rejects.toThrow('invalid_json_content');
+  });
+
+  it('rejects oversize JSON before reading it', async () => {
+    const file = new File([' '.repeat(MAX_FILE_SIZE + 1)], 'oversize.json', { type: 'application/json' });
+    await expect(processFileForChat(file)).rejects.toThrow('file_too_large');
   });
 });

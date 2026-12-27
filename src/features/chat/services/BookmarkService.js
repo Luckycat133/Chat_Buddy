@@ -2,16 +2,40 @@
  * Bookmark Service - Manages message bookmarks
  * T07: Message Feature Enhancement
  */
-import { storage } from '../../../services/storage/StorageService';
+const LEGACY_KEY = 'message-bookmarks';
+const BOOKMARKS_KEY = 'chat-buddy:message-bookmarks';
 
-const BOOKMARKS_KEY = 'message-bookmarks';
+// Replacing a whole shelf requires distinguishing absence from a failed read.
+// Keep this stricter contract local: the general storage helper is best-effort.
+export function readBookmarkCollection() {
+    try {
+        const raw = localStorage.getItem(BOOKMARKS_KEY) ?? localStorage.getItem(LEGACY_KEY);
+        if (raw === null) return [];
+        const rows = JSON.parse(raw);
+        if (!Array.isArray(rows) || rows.some(row => !row?.messageId || typeof row.content !== 'string')) {
+            return null;
+        }
+        return rows;
+    } catch {
+        return null;
+    }
+}
+
+function writeBookmarks(rows) {
+    try {
+        localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(rows));
+        return true;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * Get all bookmarked messages
  * @returns {Array} Array of bookmarked messages
  */
 export function getBookmarks() {
-    return storage.get(BOOKMARKS_KEY, []);
+    return readBookmarkCollection() ?? [];
 }
 
 /**
@@ -23,10 +47,11 @@ export function getBookmarks() {
  * @param {string} bookmarkData.senderId - Sender ID
  * @param {string} bookmarkData.senderName - Sender name
  * @param {string} bookmarkData.chatName - Chat name
- * @returns {boolean} Success status
+ * @returns {boolean|null} True if added, false if duplicate, null on storage failure.
  */
 export function addBookmark(bookmarkData) {
-    const bookmarks = getBookmarks();
+    const bookmarks = readBookmarkCollection();
+    if (bookmarks === null) return null;
 
     // Check if already bookmarked
     if (bookmarks.some(b => b.messageId === bookmarkData.messageId)) {
@@ -38,25 +63,24 @@ export function addBookmark(bookmarkData) {
         bookmarkedAt: new Date().toISOString()
     };
 
-    storage.set(BOOKMARKS_KEY, [newBookmark, ...bookmarks]);
-    return true;
+    return writeBookmarks([newBookmark, ...bookmarks]);
 }
 
 /**
  * Remove a message from bookmarks
  * @param {string} messageId - Message ID to remove
- * @returns {boolean} Success status
+ * @returns {boolean|null} True if removed, false if absent, null on storage failure.
  */
 export function removeBookmark(messageId) {
-    const bookmarks = getBookmarks();
+    const bookmarks = readBookmarkCollection();
+    if (bookmarks === null) return null;
     const filtered = bookmarks.filter(b => b.messageId !== messageId);
 
     if (filtered.length === bookmarks.length) {
         return false; // Not found
     }
 
-    storage.set(BOOKMARKS_KEY, filtered);
-    return true;
+    return writeBookmarks(filtered);
 }
 
 /**
@@ -72,21 +96,20 @@ export function isBookmarked(messageId) {
 /**
  * Toggle bookmark status for a message
  * @param {Object} bookmarkData - Bookmark data
- * @returns {boolean} New bookmark status (true = bookmarked, false = removed)
+ * @returns {boolean|null} New bookmark status, or null on storage failure.
  */
 export function toggleBookmark(bookmarkData) {
-    if (isBookmarked(bookmarkData.messageId)) {
-        removeBookmark(bookmarkData.messageId);
-        return false;
-    } else {
-        addBookmark(bookmarkData);
-        return true;
+    const bookmarks = readBookmarkCollection();
+    if (bookmarks === null) return null;
+    if (bookmarks.some(b => b.messageId === bookmarkData.messageId)) {
+        return removeBookmark(bookmarkData.messageId) === null ? null : false;
     }
+    return addBookmark(bookmarkData);
 }
 
 /**
  * Clear all bookmarks
  */
 export function clearAllBookmarks() {
-    storage.set(BOOKMARKS_KEY, []);
+    writeBookmarks([]);
 }
