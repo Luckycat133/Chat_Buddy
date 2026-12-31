@@ -134,10 +134,11 @@ export class AIPipeline {
         const signal = context?.signal;
         if (signal?.aborted) return;
 
-        this._personas = personas;
+        const callbacks = context?.callbacks || this.callbacks;
         const chatId = chat.id;
         const visibleMessages = (chat.messages || []).filter(
             (message) => !message?.recalled
+                && message?.type !== 'ai_stream'
                 && message?.type !== 'ai_error'
                 && message?.type !== 'tool_event'
         );
@@ -153,17 +154,20 @@ export class AIPipeline {
 
         try {
             await this._sleep(readDelay, signal);
+            if (signal?.aborted) return;
             const totalContextLength = visibleMessages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
             if (totalContextLength > 500) {
-                this.callbacks.onEditing?.(chatId, ai.id, true);
+                callbacks.onEditing?.(chatId, ai.id, true);
                 try {
                     await this._sleep(1500, signal);
                 } finally {
-                    this.callbacks.onEditing?.(chatId, ai.id, false);
+                    callbacks.onEditing?.(chatId, ai.id, false);
                 }
             }
-            this.callbacks.onTyping?.(chatId, ai.id, true);
+            if (signal?.aborted) return;
+            callbacks.onTyping?.(chatId, ai.id, true);
             await this._sleep(thinkingDelay, signal);
+            if (signal?.aborted) return;
 
             const { compressed, summary, recentMessages } = compressContext(visibleMessages, personas);
             const messagesToProcess = compressed ? recentMessages : visibleMessages;
@@ -197,6 +201,7 @@ export class AIPipeline {
                 lastToolOutput: null,
                 lastToolName: null,
                 preplannedTool: null,
+                callbacks,
                 ...(signal ? { signal } : {}),
             };
             const toolPlan = this._planExplicitTool(ai, turnContext.latestUserText);
@@ -212,7 +217,7 @@ export class AIPipeline {
                 groupBlock
             );
             const preflightToolMessage = toolPlan
-                ? await this._runPreflightTool(chatId, ai, toolPlan, this._personas || [], turnContext)
+                ? await this._runPreflightTool(chatId, ai, toolPlan, personas, turnContext)
                 : null;
 
             if (signal?.aborted) return;
@@ -239,7 +244,7 @@ export class AIPipeline {
                 systemPrompt,
                 preflightToolMessage ? [...history, preflightToolMessage] : history,
                 0,
-                this._personas || [],
+                personas,
                 turnContext
             );
         } catch (error) {
@@ -247,17 +252,18 @@ export class AIPipeline {
                 return;
             }
             console.error('[AIPipeline] Error:', error);
-            this.callbacks.onError?.(chatId, ai.id, {
+            callbacks.onError?.(chatId, ai.id, {
                 code: 'pipeline_error',
                 userMessageId: [...visibleMessages].reverse().find((message) => message?.senderId === 'user-me')?.id || null,
                 language: this._detectLatestUserLanguage(visibleMessages),
             });
-            this.callbacks.onTyping?.(chatId, ai.id, false);
+            callbacks.onTyping?.(chatId, ai.id, false);
         }
     }
 
     async _runReActLoop(chatId, ai, systemPrompt, initialHistory, depth = 0, personas = [], turnContext = {}) {
         const signal = turnContext.signal;
+        const callbacks = turnContext.callbacks || this.callbacks;
         if (signal?.aborted) return;
 
         if (depth >= MAX_LLM_CALLS_PER_TURN || (turnContext.llmCalls || 0) >= MAX_LLM_CALLS_PER_TURN) {
@@ -265,7 +271,7 @@ export class AIPipeline {
             if (turnContext.lastToolOutput) {
                 await this._handleFinalResponse(chatId, ai, turnContext.lastToolOutput, initialHistory, turnContext);
             }
-            this.callbacks.onTyping?.(chatId, ai.id, false);
+            callbacks.onTyping?.(chatId, ai.id, false);
             return;
         }
 
@@ -309,7 +315,7 @@ export class AIPipeline {
                     turnContext.lastStreamUpdateAt = now;
                     turnContext.lastStreamChars = fullText.length;
                     turnContext.streamed = true;
-                    this.callbacks.onStream?.(chatId, ai.id, fullText);
+                    callbacks.onStream?.(chatId, ai.id, fullText);
                 }
                 : undefined,
             onError: (details) => { callFailure = details; },
@@ -318,12 +324,12 @@ export class AIPipeline {
         if (signal?.aborted || callFailure?.aborted) return;
 
         if (!response) {
-            this.callbacks.onError?.(chatId, ai.id, {
+            callbacks.onError?.(chatId, ai.id, {
                 ...(callFailure || { code: 'empty_response' }),
                 userMessageId: turnContext.userMessageId || null,
                 language: turnContext.language || null,
             });
-            this.callbacks.onTyping?.(chatId, ai.id, false);
+            callbacks.onTyping?.(chatId, ai.id, false);
             return;
         }
 
@@ -354,7 +360,7 @@ export class AIPipeline {
             memReqMatch,
             maxToolResultChars: MAX_TOOL_RESULT_CHARS,
             executeAuthorizedTool: this._executeAuthorizedTool.bind(this),
-            onToolEnd: this.callbacks.onToolEnd,
+            onToolEnd: callbacks.onToolEnd,
             logFn: this.log.bind(this),
             isAbortedError: (err) => isTurnAborted(signal, err),
         });

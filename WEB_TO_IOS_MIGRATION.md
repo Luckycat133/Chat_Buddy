@@ -264,3 +264,45 @@ a no-op. The ordinary server startup still does not automatically start this
 worker or enable a model/push transport. Tick/claim/receipt tests use synthetic
 model text and a stub push port; this is not production APNs, hosted scheduling
 or iOS notification acceptance.
+
+## Ordinary reply lifecycle (no new migration)
+
+The currently used Web chat pipeline keeps the existing local send/forward
+receipt contract and direct-chat busy refusal. Every dispatched user turn now
+owns its own callback authority and persona snapshot; repeated dispatch of the
+same accepted message does not start another ordinary provider request.
+Group turns retain the legacy responder-selection behavior. A new turn may
+supersede the old one for that responder; a stale stream, tool result, final
+bubble, indicator or error cannot mutate the successor's state. Removing a
+persona (or replacing its configuration), including possible delegated tool
+recipients, changing membership, withdrawing
+a source message/group, clearing/deleting a chat and destroying the engine
+cancel affected work. Retry targets the original failing character, not a
+newly randomized group responder. Streaming drafts are never persisted as
+accepted history; a stopped or recovered unfinished tool card is marked as
+an unconfirmed result, not successful external execution.
+
+The raw authenticated Web completion proxy preserves its provider-response
+shape, with cancellation on downstream close and a bounded UTF-8 response
+reader shared by the server model gateway. The caller's deadline/abort
+propagates through model fetch, body reading, retry backoff and ordinary
+generation tool rounds; private provider credentials are not forwarded to
+the browser in successful or error payloads.
+
+The existing, separately callable server character-generation service now
+requires a closed human burst and the actual active audience. Each eligible
+character has isolated in-process turn ownership, current account/contact
+and prompt-source checks before model/tool/follow-up requests, and the
+existing locked atomic message, event and memory commit. Concurrent
+invocations through the same process-local database handle do not run the
+same character turn twice.
+Cross-process/connection replay still relies on the durable message/event
+idempotency receipts; older message-only reserved character receipts are
+treated as ambiguous delivery and are not regenerated. Revocation and
+intentional silence retire a turn in a bounded in-process registry. This
+does **not** introduce durable attention decisions, a distributed provider
+claim, persistent cancellation tombstones or a newly started queue/worker.
+A process restart may require a fresh caller decision; it cannot infer a
+durable silent/withdrawn decision from an absent message receipt. The
+existing server startup and proactive transport switches are unchanged.
+No DB migration or public API schema change is required in this round.

@@ -121,6 +121,25 @@ describe('model gateway client', () => {
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(2);
   });
 
+  it('stops waiting for a late provider response on caller cancellation and never retries it', async () => {
+    setGatewayEnv();
+    const controller = new AbortController();
+    let enter!: () => void;
+    let release!: (response: Response) => void;
+    const started = new Promise<void>(resolve => { enter = resolve; });
+    const upstream = new Promise<Response>(resolve => { release = resolve; });
+    globalThis.fetch = vi.fn(async () => { enter(); return upstream; }) as typeof fetch;
+    const pending = createChatCompletion({ model: 'm', prompt: 'p', signal: controller.signal });
+    await started;
+    controller.abort(new Error('Fixture revoked'));
+    await expect(pending).rejects.toThrow('Fixture revoked');
+    let cancelled = false;
+    release(new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 200 }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(cancelled).toBe(true);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('does not retry unauthorized errors', async () => {
     setGatewayEnv();
     mockFetchOnce(401, {});

@@ -6,6 +6,7 @@ import { ApiError, ApiErrorCodes } from '../errors.js';
 import { serverEnv } from '../config.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { cancelAccountProactive } from '../services/proactive-control.js';
+import { revokeOrdinaryAccountReplies } from '../services/reply-turn-registry.js';
 
 /**
  * Session tokens follow WEB_IMPLEMENTATION §14:
@@ -150,7 +151,7 @@ export async function requestAccountDeletion(db: Database, token: string): Promi
     throw new ApiError(ApiErrorCodes.Unauthorized, 'Invalid access token');
   }
   const { accountId, expiresAt } = decoded;
-  return db.transaction(async (tx) => {
+  const startedAt = await db.transaction(async (tx) => {
     const account = await lockAccount(tx, accountId);
     const pendingAt = account?.status === 'deleting' ? account.deletedAt : null;
     const now = new Date();
@@ -194,6 +195,8 @@ export async function requestAccountDeletion(db: Database, token: string): Promi
     }
     throw new ApiError(ApiErrorCodes.Unauthorized, 'Account or session unavailable');
   });
+  revokeOrdinaryAccountReplies(db, accountId);
+  return startedAt;
 }
 
 export async function revokeSession(

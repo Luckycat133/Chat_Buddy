@@ -36,6 +36,7 @@ export async function executeAuthorizedToolCall(
     } = {}
 ) {
     const signal = turnContext.signal;
+    const callbacks = turnContext.callbacks || pipeline.callbacks;
     signal?.throwIfAborted?.();
     let toolMsgId = null;
     try {
@@ -44,7 +45,8 @@ export async function executeAuthorizedToolCall(
         }
         assertToolAuthorized(ai, toolName);
         if (emitToolEvents) {
-            toolMsgId = pipeline.callbacks.onToolStart?.(chatId, ai.id, toolName, args) ?? null;
+            toolMsgId = callbacks.onToolStart?.(chatId, ai.id, toolName, args) ?? null;
+            signal?.throwIfAborted?.();
         }
         const extras = {
             personas,
@@ -57,14 +59,14 @@ export async function executeAuthorizedToolCall(
             throw signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' });
         }
         if (emitToolEvents) {
-            pipeline.callbacks.onToolEnd?.(chatId, toolMsgId, output, null);
+            callbacks.onToolEnd?.(chatId, toolMsgId, output, null);
         }
         return { ok: true, output };
     } catch (error) {
         if (isTurnAborted(signal, error)) throw error;
         const errorMessage = sanitizeToolErrorMessage(error?.message || String(error));
         if (emitToolEvents) {
-            pipeline.callbacks.onToolEnd?.(chatId, toolMsgId, null, errorMessage);
+            callbacks.onToolEnd?.(chatId, toolMsgId, null, errorMessage);
         }
         return { ok: false, error, errorMessage };
     }

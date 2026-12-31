@@ -75,6 +75,37 @@ export function recallLatestAIMessage(chat, aiId) {
     return { ...chat, messages };
 }
 
+function lastTimelineMessage(messages) {
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].type !== 'tool_event') return messages[i];
+    return null;
+}
+
+/** Streaming previews are never accepted history. A started tool without
+ * a receipt is uncertain, not a successful result (including on restart).
+ * A persistence snapshot may drop previews without stopping live tools. */
+export function settleReplyArtifacts(chat, aiId = null, settleTools = true) {
+    const applies = message => aiId === null || message.senderId === aiId;
+    const current = chat.messages || [];
+    const messages = current
+        .filter(message => !(applies(message) && message.type === 'ai_stream'))
+        .map(message => applies(message) && settleTools && message.type === 'tool_event' && message.status === 'loading'
+            ? { ...message, status: 'error', outputDetail: 'Tool result not confirmed / 工具结果未确认' }
+            : message);
+    const staleSummary = (chat.lastMessage?.type === 'ai_stream' ||
+        (settleTools && chat.lastMessage?.type === 'tool_event' && chat.lastMessage.status === 'loading')) && applies(chat.lastMessage);
+    if (!staleSummary && messages.length === current.length && messages.every((message, index) => message === current[index])) return chat;
+    const lastMessage = staleSummary || messages.length !== current.length
+        ? lastTimelineMessage(messages)
+        : chat.lastMessage;
+    return {
+        ...chat, messages, lastMessage,
+        updatedAt: lastMessage !== chat.lastMessage
+            ? lastMessage?.timestamp || chat.createdAt || chat.updatedAt
+            : chat.updatedAt,
+        ...(chat.pinnedMessages ? { pinnedMessages: chat.pinnedMessages.filter(id => !current.some(message => message.id === id && message.type === 'ai_stream' && applies(message))) } : {}),
+    };
+}
+
 export function applyAIStreamUpdate(chat, aiId, cleanedContent, timestamp = new Date().toISOString()) {
     if (!cleanedContent) return null;
 
@@ -103,11 +134,12 @@ export function applyAIStreamUpdate(chat, aiId, cleanedContent, timestamp = new 
         messages.push(streamMessage);
     }
 
+    const lastMessage = lastTimelineMessage(messages);
     return {
         ...chat,
         messages,
-        lastMessage: streamMessage,
-        updatedAt: timestamp,
+        lastMessage,
+        updatedAt: lastMessage === streamMessage ? timestamp : chat.updatedAt,
     };
 }
 
@@ -130,13 +162,14 @@ export function finalizeAIStreamMessage(chat, aiId, cleanedContent, timestamp = 
     delete finalizedMessage.type;
     const messages = [...chat.messages];
     messages[streamIndex] = finalizedMessage;
+    const lastMessage = lastTimelineMessage(messages);
     return {
         mode: 'finalized',
         chat: {
             ...chat,
             messages,
-            lastMessage: finalizedMessage,
-            updatedAt: timestamp,
+            lastMessage,
+            updatedAt: lastMessage === finalizedMessage ? timestamp : chat.updatedAt,
         },
     };
 }
@@ -194,7 +227,7 @@ export function prepareAIRetryChatUpdate(chat, errorMessageId, currentUserId = '
     if (!errorMessage) return { ok: false, error: 'error_message_not_found' };
 
     const userMessage = chat.messages.find(
-        (message) => message.id === errorMessage.retryUserMessageId && message.senderId === currentUserId
+        (message) => message.id === errorMessage.retryUserMessageId && message.senderId === currentUserId && !message.recalled
     );
     const latestUserMessage = [...chat.messages]
         .reverse()
@@ -206,17 +239,19 @@ export function prepareAIRetryChatUpdate(chat, errorMessageId, currentUserId = '
     const messages = chat.messages.filter((message) => message.id !== errorMessageId);
     return {
         ok: true,
+        responderId: errorMessage.senderId,
+        triggerMessage: userMessage,
         chat: {
             ...chat,
             messages,
-            lastMessage: userMessage,
-            updatedAt: userMessage.timestamp,
+            lastMessage: lastTimelineMessage(messages),
+            updatedAt: lastTimelineMessage(messages)?.timestamp || userMessage.timestamp,
         },
     };
 }
 
 export function createToolEventMessage(aiId, toolName, args, nowIso = new Date().toISOString()) {
-    const msgId = 'tool-evt-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    const msgId = `tool-evt-${crypto.randomUUID()}`;
     return {
         id: msgId,
         senderId: aiId,
@@ -233,7 +268,7 @@ export function createToolEventMessage(aiId, toolName, args, nowIso = new Date()
 }
 
 export function completeToolEventChatUpdate(chat, msgId, result, error, completedAt = new Date().toISOString()) {
-    const msgIndex = chat.messages.findIndex((m) => m.id === msgId);
+    const msgIndex = chat.messages.findIndex((m) => m.id === msgId && m.type === 'tool_event' && m.status === 'loading');
     if (msgIndex === -1) return null;
 
     const raw = String(error ? error : (result || ''));
@@ -282,13 +317,14 @@ export function selectTurnResponder(chat, personas, currentUserId = 'user-me', r
     return { responder, isDirect };
 }
 
-export function collectRecentGroupMessages(chats, excludeChatId) {
+export function collectRecentGroupMessages(chats, excludeChatId, actorId = null) {
     return chats
-        .filter((c) => c.id !== excludeChatId && c.participants.length > 2)
+        .filter((c) => c.id !== excludeChatId && c.participants.length > 2 && (!actorId || c.participants.includes(actorId)))
         .flatMap((c) =>
-            c.messages.slice(-5).map((m) => ({
+            c.messages.filter(m => !m.recalled && !['ai_stream', 'tool_event', 'ai_error'].includes(m.type)).slice(-5).map((m) => ({
                 ...m,
                 participants: c.participants,
+                sourceChatId: c.id,
             }))
         )
         .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))

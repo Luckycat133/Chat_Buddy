@@ -72,6 +72,12 @@ export function splitPlainReplyIntoBubbles(text: string): string[] {
  * Accepts `{text}` or `{content}` string fields per message; anything
  * not matching falls back to plain text split into chat bubbles.
  */
+/** Exact legacy silence marker is an intentional no-reply result, not
+ * an empty/failed provider response. Do not honor it over native bubbles. */
+export function intentionalSilence(completion: ChatCompletionResult): boolean {
+  return completion.content.trim() === '[SILENCE]' && !completion.toolCalls?.length;
+}
+
 export function parseReplyContent(content: string): string[] {
   const parsed = parseEnvelopeObject(content) as EnvelopeMessages | null;
   if (parsed) {
@@ -101,7 +107,11 @@ export function parseReplyContent(content: string): string[] {
     if (typeof parsed.message === 'string' && parsed.message.trim().length > 0) {
       return [parsed.message.trim()];
     }
+    // A recognized envelope with no displayable messages is not itself a
+    // chat bubble (it may contain memory patches or tool arguments).
+    if ('messages' in parsed || 'message' in parsed || 'tool_requests' in parsed || 'memory_patches' in parsed) return [];
   }
+  if (content.trim() === '[SILENCE]') return [];
   return splitPlainReplyIntoBubbles(content.trim());
 }
 
@@ -215,7 +225,7 @@ export function parseSendMessageToolCalls(
     const parsed = SendMessageArgsSchema.safeParse(args);
     if (!parsed.success) continue;
     const text = clampBubbleText(parsed.data.text);
-    if (!text) continue;
+    if (!text || text.includes('\u0000')) continue;
     bubbles.push({
       text,
       sendDelayMs: clampSendDelayMs(parsed.data.send_delay_ms),
@@ -228,7 +238,12 @@ export function parseSendMessageToolCalls(
 export function parseCompletionBubbles(completion: ChatCompletionResult): SendMessageBubble[] {
   const native = parseSendMessageToolCalls(completion);
   if (native.length > 0) return native;
-  return parseReplyContent(completion.content).map((text) => ({ text, sendDelayMs: 0 }));
+  // JSON/plain legacy replies must obey the same persistence budget as
+  // native send_message calls, not create thousands of message/event rows.
+  return parseReplyContent(completion.content)
+    .slice(0, MAX_BUBBLES_PER_TURN)
+    .map((text) => ({ text: clampBubbleText(text), sendDelayMs: 0 }))
+    .filter(bubble => bubble.text && !bubble.text.includes('\u0000'));
 }
 
 /** Suppress burst echoes and repeated bubbles while keeping the first typing delay. */

@@ -6,6 +6,7 @@ import { resolveWeatherState } from '../runtime/prompts/compiler.js';
 import { fetchWeather } from '../capabilities/index.js';
 import { createChatCompletion, type ChatCompletionResult } from './model-gateway.js';
 import {
+  intentionalSilence,
   parseCompletionBubbles,
   parseEnvelopeObject,
   SEND_MESSAGE_TOOLS,
@@ -13,6 +14,7 @@ import {
   uniqueReplyBubbles,
 } from './generation-replies.js';
 import { completeToolExecution, insertToolExecution } from './tool-execution-audit.js';
+import { abortableReplyWork, ReplyRevokedError } from './reply-turn-registry.js';
 
 const ToolRequestsSchema = z.object({
   tool_requests: z
@@ -145,19 +147,34 @@ export async function resolveWeatherToolReply(
     system: string;
     prompt: string;
     model: string;
+    signal?: AbortSignal;
+    assertCurrent?: () => Promise<void>;
   },
 ): Promise<SendMessageBubble[] | null> {
   const weatherRequest = findWeatherRequest(input.completion);
   if (!weatherRequest) return null;
 
+  const ensureCurrent = async () => {
+    input.signal?.throwIfAborted();
+    await input.assertCurrent?.();
+    input.signal?.throwIfAborted();
+  };
+  await ensureCurrent();
   const weatherState = await resolveWeatherState(db, input.conversationId);
+  const ensureConsent = async () => {
+    await ensureCurrent();
+    const current = await resolveWeatherState(db, input.conversationId);
+    if (!current.authorized || current.humanActorId !== weatherState.humanActorId ||
+        current.consentVersion !== weatherState.consentVersion) throw new ReplyRevokedError();
+    input.signal?.throwIfAborted();
+  };
   const requestedCity =
     typeof weatherRequest.arguments.city === 'string' &&
     weatherRequest.arguments.city.trim().length > 0
       ? weatherRequest.arguments.city.trim()
       : null;
 
-  let toolResult: Record<string, unknown>;
+  let toolResult: Record<string, unknown> = { status: 'error', detail: 'Weather result not confirmed' };
   let toolSucceeded = false;
   if (weatherState.authorized && weatherState.requiresExplicitCity && !requestedCity) {
     toolResult = {
@@ -170,6 +187,7 @@ export async function resolveWeatherToolReply(
       detail: 'The user has not enabled the weather capability, so no weather data was fetched.',
     };
     if (weatherState.humanActorId) {
+      await ensureCurrent();
       await insertToolExecution(db, {
         actorId: weatherState.humanActorId,
         conversationId: input.conversationId,
@@ -181,6 +199,7 @@ export async function resolveWeatherToolReply(
     }
   } else {
     const city = requestedCity ?? weatherState.defaultCity;
+    await ensureConsent();
     const executionId = await insertToolExecution(db, {
       actorId: weatherState.humanActorId!,
       conversationId: input.conversationId,
@@ -188,15 +207,26 @@ export async function resolveWeatherToolReply(
       arguments: { city },
       permissionState: ToolExecutionStatus.Confirmed,
     });
+    const recordUnconfirmed = async () => completeToolExecution(db, executionId, {
+      result: { error: 'reply_cancelled_or_revoked' },
+      permissionState: ToolExecutionStatus.Failed,
+    });
     try {
-      const weather = await fetchWeather({ city: city ?? undefined });
-      toolResult = { status: 'ok', weather };
-      toolSucceeded = true;
-      await completeToolExecution(db, executionId, {
-        result: { ...weather },
-        permissionState: ToolExecutionStatus.Succeeded,
-      });
+      await ensureConsent();
     } catch (err) {
+      await recordUnconfirmed();
+      throw err;
+    }
+    let observation: Awaited<ReturnType<typeof fetchWeather>> | null = null;
+    try {
+      observation = await abortableReplyWork(input.signal, () => fetchWeather({ city: city ?? undefined }, input.signal));
+    } catch (err) {
+      if (input.signal?.aborted || err instanceof ReplyRevokedError) {
+        // The request may already have reached its provider; record that
+        // the result is unconfirmed, not that the external call never ran.
+        await recordUnconfirmed();
+        throw err;
+      }
       const detail = err instanceof Error ? err.message : String(err);
       toolResult = { status: 'error', detail };
       await completeToolExecution(db, executionId, {
@@ -204,8 +234,24 @@ export async function resolveWeatherToolReply(
         permissionState: ToolExecutionStatus.Failed,
       });
     }
+    if (observation) {
+      // A failed authority read is never mislabeled as a provider failure
+      // or followed by a successful audit of withdrawn private data.
+      try { await ensureConsent(); } catch (err) {
+        await recordUnconfirmed();
+        throw err;
+      }
+      toolResult = { status: 'ok', weather: observation };
+      toolSucceeded = true;
+      await completeToolExecution(db, executionId, {
+        result: { ...observation },
+        permissionState: ToolExecutionStatus.Succeeded,
+      });
+    }
   }
 
+  await ensureCurrent();
+  if (weatherState.authorized) await ensureConsent();
   const toolPrompt = [
     input.prompt,
     '# Tool result (weather)',
@@ -213,31 +259,26 @@ export async function resolveWeatherToolReply(
     toolSucceeded ? WEATHER_TOOL_HINT_ENABLED : WEATHER_TOOL_HINT_BLOCKED,
   ].join('\n');
 
-  try {
-    const followUp = await createChatCompletion({
-      model: input.model,
-      system: input.system,
-      prompt: toolPrompt,
-      maxTokens: 2048,
-      tools: SEND_MESSAGE_TOOLS,
-    });
-    return parseCompletionBubbles(followUp);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : 'unknown';
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        msg: 'weather_tool_followup_failed',
-        detail,
-      }),
-    );
-    return null;
-  }
+  const followUp = await abortableReplyWork(input.signal, () => createChatCompletion({
+    model: input.model, system: input.system, prompt: toolPrompt, maxTokens: 2048,
+    tools: SEND_MESSAGE_TOOLS, signal: input.signal,
+    beforeAttempt: weatherState.authorized ? ensureConsent : ensureCurrent,
+  }));
+  await ensureCurrent();
+  if (weatherState.authorized) await ensureConsent();
+  if (intentionalSilence(followUp)) return [];
+  const bubbles = parseCompletionBubbles(followUp);
+  // Never fall back to unverified draft weather content, nor execute the
+  // same tool again just because the post-tool provider answer was empty.
+  if (!bubbles.length) throw new Error('Weather follow-up did not provide a reply');
+  return bubbles;
 }
 
 export interface ResolvedCompletionReply {
   bubbles: SendMessageBubble[];
   memoryPatches: MemoryPatchExtraction;
+  silent?: boolean;
+  toolRoundUsed?: boolean;
 }
 
 /**
@@ -253,6 +294,8 @@ export async function resolveReplyFromCompletion(
     prompt: string;
     model: string;
     burstContents: string[];
+    signal?: AbortSignal;
+    assertCurrent?: () => Promise<void>;
   },
 ): Promise<ResolvedCompletionReply> {
   const memoryPatches = extractMemoryPatches(input.completion.content);
@@ -262,9 +305,10 @@ export async function resolveReplyFromCompletion(
     system: input.system,
     prompt: input.prompt,
     model: input.model,
+    signal: input.signal,
+    assertCurrent: input.assertCurrent,
   });
-  const bubbles = weatherBubbles?.length
-    ? weatherBubbles
-    : parseCompletionBubbles(input.completion);
-  return { bubbles: uniqueReplyBubbles(bubbles, input.burstContents), memoryPatches };
+  if (weatherBubbles?.length === 0) return { bubbles: [], memoryPatches: { accepted: [], rejected: 0 }, silent: true };
+  const bubbles = weatherBubbles ?? parseCompletionBubbles(input.completion);
+  return { bubbles: uniqueReplyBubbles(bubbles, input.burstContents), memoryPatches, toolRoundUsed: weatherBubbles !== null };
 }

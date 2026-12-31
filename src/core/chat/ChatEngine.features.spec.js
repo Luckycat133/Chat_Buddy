@@ -178,7 +178,8 @@ describe('ChatEngine', () => {
       [
         { id: 'ai-1', name: 'Luna' },
         { id: 'ai-2', name: 'Max' },
-      ]
+      ],
+      { signal: expect.any(AbortSignal) }
     );
   });
 

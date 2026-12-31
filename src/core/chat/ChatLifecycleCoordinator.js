@@ -18,7 +18,7 @@ export class ChatTurnControllerRegistry {
         this._nextEpoch = 0;
     }
 
-    beginTurn(chatId, aiId) {
+    beginTurn(chatId, aiId, sourceChatIds = [], peerPersonaIds = []) {
         const key = buildCompositeTurnKey(chatId, aiId);
         const existing = this._entries.get(key);
         if (existing) {
@@ -32,6 +32,8 @@ export class ChatTurnControllerRegistry {
             aiId: String(aiId ?? ''),
             controller,
             epoch,
+            sourceChatIds: new Set(sourceChatIds),
+            peerPersonaIds: new Set(peerPersonaIds),
         });
         return { controller, signal: controller.signal, epoch };
     }
@@ -55,24 +57,38 @@ export class ChatTurnControllerRegistry {
         return !controller.signal.aborted;
     }
 
+    hasTurn(chatId, aiId) {
+        return this._entries.has(buildCompositeTurnKey(chatId, aiId));
+    }
+
+    hasChatTurns(chatId) {
+        return [...this._entries.values()].some(entry => entry.chatId === String(chatId ?? ''));
+    }
+
+    abortMatching(predicate, reason) {
+        const stopped = [...this._entries.entries()].filter(([, entry]) => predicate(entry));
+        // Remove every matching authority before notifying potentially
+        // synchronous abort listeners; a fresh turn is not an old entry.
+        for (const [key] of stopped) this._entries.delete(key);
+        for (const [, entry] of stopped) entry.controller.abort(reason);
+        return stopped.map(([, { chatId, aiId }]) => ({ chatId, aiId }));
+    }
+
     abortChatTurns(chatId) {
+        return this.abortMatching(entry => entry.chatId === String(chatId ?? ''), 'chat_reset').length;
+    }
+
+    abortAffectedTurns(chatId, reason = 'chat_reset') {
         const targetChatId = String(chatId ?? '');
-        let count = 0;
-        for (const [key, entry] of this._entries.entries()) {
-            if (entry.chatId === targetChatId) {
-                this._entries.delete(key);
-                entry.controller.abort('chat_reset');
-                count += 1;
-            }
-        }
-        return count;
+        return this.abortMatching(entry => entry.chatId === targetChatId || entry.sourceChatIds.has(targetChatId), reason);
+    }
+
+    abortPersonaTurns(aiId) {
+        return this.abortMatching(entry => entry.aiId === String(aiId ?? '') || entry.peerPersonaIds.has(aiId), 'persona_changed');
     }
 
     abortAllTurns() {
-        for (const entry of this._entries.values()) {
-            entry.controller.abort('engine_destroyed');
-        }
-        this._entries.clear();
+        return this.abortMatching(() => true, 'engine_destroyed');
     }
 
     get size() {

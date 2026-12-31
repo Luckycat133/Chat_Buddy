@@ -8,6 +8,7 @@ import {
   replyDecisionKey,
 } from './generation.js';
 import { persistMemoryPatches } from './generation-persistence.js';
+import { parseCompletionBubbles } from './generation-replies.js';
 import type { ConversationWriteTransaction } from './conversation-writes.js';
 
 process.env.NODE_ENV = 'test';
@@ -23,6 +24,16 @@ describe('generation envelope & persistence key helpers', () => {
     expect(parseEnvelopeObject('["not-an-object"]')).toBeNull();
     expect(parseEnvelopeObject('Just plain chat reply')).toBeNull();
     expect(parseEnvelopeObject('{broken json')).toBeNull();
+  });
+
+  it('bounds legacy envelope bubbles and rejects NUL before persistence like native tools', () => {
+    const content = JSON.stringify({ messages: [
+      { text: 'invalid\u0000input' },
+      ...Array.from({ length: 16 }, (_, i) => ({ text: `${i}${'🌸'.repeat(2100)}` })),
+    ] });
+    const bubbles = parseCompletionBubbles({ content, model: 'fixture' });
+    expect(bubbles).toHaveLength(7); // eight proposed slots, one unsafe bubble rejected
+    expect(bubbles.every(bubble => Array.from(bubble.text).length === 2000 && !bubble.text.includes('\u0000'))).toBe(true);
   });
 
   it('builds stable decision and bubble event idempotency keys', () => {

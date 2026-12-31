@@ -19,10 +19,11 @@ export async function deliverFinalResponse(
     maxPostResponseTypingMs = 1200
 ) {
     const signal = _turnContext.signal;
+    const callbacks = _turnContext.callbacks || pipeline.callbacks;
     if (signal?.aborted) return;
 
     if (!response) {
-        pipeline.callbacks.onTyping?.(chatId, ai.id, false);
+        callbacks.onTyping?.(chatId, ai.id, false);
         return;
     }
 
@@ -33,7 +34,7 @@ export async function deliverFinalResponse(
     );
 
     if (displayResponse.includes('[SILENCE]')) {
-        pipeline.callbacks.onTyping?.(chatId, ai.id, false);
+        callbacks.onTyping?.(chatId, ai.id, false);
         return;
     }
 
@@ -44,12 +45,12 @@ export async function deliverFinalResponse(
         const minutes = parseInt(lastSchedule[1], 10);
         cleanResponse = displayResponse.replace(SCHEDULE_TAG_GLOBAL_RE, '').trim();
         if (!signal?.aborted && Number.isFinite(minutes) && minutes > 0) {
-            pipeline.callbacks.onSchedule?.(chatId, ai, minutes);
+            callbacks.onSchedule?.(chatId, ai, minutes);
         }
     }
 
     if (!cleanResponse) {
-        pipeline.callbacks.onTyping?.(chatId, ai.id, false);
+        callbacks.onTyping?.(chatId, ai.id, false);
         return;
     }
 
@@ -58,28 +59,28 @@ export async function deliverFinalResponse(
         for (let i = 0; i < bubblePlan.parts.length; i++) {
             if (signal?.aborted) return;
             if (i > 0) {
-                pipeline.callbacks.onTyping?.(chatId, ai.id, true);
+                callbacks.onTyping?.(chatId, ai.id, true);
                 await pipeline._sleep(800 + pipeline._random() * 1000, signal);
                 if (signal?.aborted) return;
             }
-            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.parts[i], signal, maxPostResponseTypingMs);
+            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.parts[i], signal, maxPostResponseTypingMs, callbacks);
         }
         if (!signal?.aborted && bubblePlan.mode === 'multi_tag' && bubblePlan.remainder) {
-            pipeline.callbacks.onTyping?.(chatId, ai.id, true);
+            callbacks.onTyping?.(chatId, ai.id, true);
             await pipeline._sleep(1000, signal);
             if (signal?.aborted) return;
-            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.remainder, signal, maxPostResponseTypingMs);
+            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.remainder, signal, maxPostResponseTypingMs, callbacks);
         }
     } else if (_turnContext.streamed) {
         if (!signal?.aborted) {
-            pipeline.callbacks.onMessage?.(chatId, cleanResponse, ai.id);
+            callbacks.onMessage?.(chatId, cleanResponse, ai.id);
         }
     } else {
-        await simulateTypingAndSend(pipeline, chatId, ai, cleanResponse, signal, maxPostResponseTypingMs);
+        await simulateTypingAndSend(pipeline, chatId, ai, cleanResponse, signal, maxPostResponseTypingMs, callbacks);
     }
 
     if (!signal?.aborted) {
-        pipeline.callbacks.onTyping?.(chatId, ai.id, false);
+        callbacks.onTyping?.(chatId, ai.id, false);
     }
 }
 
@@ -89,7 +90,8 @@ export async function simulateTypingAndSend(
     ai,
     content,
     signal,
-    maxPostResponseTypingMs = 1200
+    maxPostResponseTypingMs = 1200,
+    callbacks = pipeline.callbacks
 ) {
     if (signal?.aborted || !content) return;
     const delay = Math.min(
@@ -98,6 +100,6 @@ export async function simulateTypingAndSend(
     );
     await pipeline._sleep(delay, signal);
     if (!signal?.aborted) {
-        pipeline.callbacks.onMessage?.(chatId, content, ai.id);
+        callbacks.onMessage?.(chatId, content, ai.id);
     }
 }

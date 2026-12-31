@@ -1,10 +1,9 @@
+import { and, eq, sql } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
-import { memoryItems, type conversations } from '../../db/schema.js';
+import { conversationMembers, memoryItems, messages, type conversations } from '../../db/schema.js';
 import { MessageKind } from '../../shared/contracts/enums.js';
 import {
   hasVisibleSource,
-  isPromptScopeCurrent,
-  readPromptAudience,
   type GeneratedScope,
 } from '../runtime/prompts/privacy.js';
 import {
@@ -15,7 +14,10 @@ import {
 } from './conversation-writes.js';
 import type { MemoryPatchInput, ResolvedCompletionReply } from './generation-capabilities.js';
 import { createLogger } from '../logger.js';
-import { lockActiveConversationContacts } from './contact-relationships.js';
+import { lockContactActors } from './contact-relationships.js';
+import { contactAccountsActive } from './contact-accounts.js';
+import { authorizedReplyAudience } from './generation-authorization.js';
+import { ReplyRevokedError } from './reply-turn-registry.js';
 
 function logger() {
   return createLogger();
@@ -29,6 +31,26 @@ export function replyDecisionKey(triggerBurstId: string, characterActorId: strin
 
 export function replyBubbleEventKey(decision: string, index: number): string {
   return `reply_bubble:${decision}:${index}`;
+}
+
+/** Older reply writers could commit a message before its required event.
+ * The reserved key and actual character sender are ambiguous delivery
+ * evidence: do not generate a duplicate or call a human's colliding key
+ * an AI receipt. Existing event receipts still have first priority. */
+export async function hasPriorCharacterReply(
+  db: Pick<Database, 'select'>,
+  conversation: Pick<StoredConversation, 'id' | 'socialGraphId'>,
+  characterActorId: string,
+  decision: string,
+): Promise<boolean> {
+  if (await findConversationEvent(db, conversation, replyBubbleEventKey(decision, 0))) return true;
+  const prefix = `ai:burst:${decision}:`;
+  const [message] = await db.select({ id: messages.id }).from(messages).where(and(
+    eq(messages.conversationId, conversation.id),
+    eq(messages.senderActorId, characterActorId),
+    sql`left(${messages.clientIdempotencyKey}, ${prefix.length}) = ${prefix}`,
+  )).limit(1);
+  return !!message;
 }
 
 /** Generated facts inherit the scope of their observed conversation. */
@@ -73,34 +95,42 @@ export async function persistGeneratedCharacterTurn(
     conversation: Pick<StoredConversation, 'id' | 'socialGraphId'>;
     characterActorId: string;
     decision: string;
+    triggerBurstId: string;
+    signal: AbortSignal;
     resolved: ResolvedCompletionReply;
     modelUsed: string;
     degraded: boolean;
     scope: GeneratedScope;
     source: { eventId: string; actorId: string } | null | undefined;
   },
-): Promise<void> {
+): Promise<'committed' | 'duplicate' | 'revoked'> {
   const { conversation: expectedConversation, characterActorId, decision, resolved } = input;
   const conversationId = expectedConversation.id;
 
-  await withConversationWrite(db, conversationId, async (tx, conversation) => {
-    if (
-      !conversation ||
-      conversation.socialGraphId !== expectedConversation.socialGraphId ||
-      (await findConversationEvent(tx, conversation, replyBubbleEventKey(decision, 0)))
-    ) {
-      return;
-    }
-    await lockActiveConversationContacts(tx, conversationId);
-    const audience = await readPromptAudience(tx, conversationId);
-    if (!audience || !(await isPromptScopeCurrent(tx, audience, characterActorId, input.scope))) {
-      return;
-    }
+  return withConversationWrite(db, conversationId, async (tx, conversation) => {
+    if (input.signal.aborted || !conversation || conversation.socialGraphId !== expectedConversation.socialGraphId) return 'revoked';
+    if (await hasPriorCharacterReply(tx, conversation, characterActorId, decision)) return 'duplicate';
+
+    // Order matches the contact/account deletion protocol. Hold these row
+    // locks only during authorization and atomic message/memory persistence.
+    const active = await tx.select({ id: conversationMembers.actorId }).from(conversationMembers).where(and(
+      eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.status, 'active'),
+    ));
+    const participantIds = active.map(member => member.id);
+    if (!(await contactAccountsActive(tx, participantIds, true))) return 'revoked';
+    await lockContactActors(tx, participantIds);
+    const check = () => authorizedReplyAudience(tx, {
+      conversationId, graphId: conversation.socialGraphId,
+      triggerBurstId: input.triggerBurstId, characterActorId, scope: input.scope,
+    });
+    const audience = await check();
+    if (!audience || input.signal.aborted) return 'revoked';
 
     // Timestamps carry typing rhythm without sleeping inside the transaction.
     const now = Date.now();
     let cumulativeDelayMs = 0;
     for (const [index, bubble] of resolved.bubbles.entries()) {
+      input.signal.throwIfAborted();
       await appendConversationMessage(
         tx,
         conversation,
@@ -149,5 +179,11 @@ export async function persistGeneratedCharacterTurn(
         scope: input.scope,
       });
     }
+    input.signal.throwIfAborted();
+    // If a source was withdrawn by a non-contact writer during persistence,
+    // abort the whole transaction rather than retaining a partial reply.
+    if (!(await check())) throw new ReplyRevokedError();
+    input.signal.throwIfAborted();
+    return 'committed';
   });
 }

@@ -30,6 +30,7 @@ import {
     prepareAIRetryChatUpdate,
     recallLatestAIMessage,
     selectTurnResponder,
+    settleReplyArtifacts,
     updateIndicatorMap,
 } from './ChatAIOperator';
 import {
@@ -57,6 +58,7 @@ import {
     handleToolEnd,
     handleToolStart,
     retryAIResponse as retryChatAIResponse,
+    settleTurnState,
     triggerAIResponse,
 } from './ChatEngineAIHandlers';
 import {
@@ -92,6 +94,10 @@ export class ChatEngine {
         this.moodMap = {};
         this._scheduledMessages = new Map();
         this._turnRegistry = new ChatTurnControllerRegistry();
+        this._replyTriggers = new Map();
+        this._dispatchingReplies = new Set();
+        this._destroying = false;
+        this._groupMemoryControllers = new Map();
         this._saveTimer = null;
         this._mutationRevision = 0;
         this._hydrationGeneration = 0;
@@ -117,6 +123,7 @@ export class ChatEngine {
         this.destroy();
         const hydrationGeneration = ++this._hydrationGeneration;
         this._mutationRevision = 0;
+        this._replyTriggers.clear();
         this.personas = personas;
         this.chats = this._loadChatsWithMigration();
         const hydration = this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
@@ -178,11 +185,42 @@ export class ChatEngine {
         if (!persona?.id) return;
         const idx = this.personas.findIndex((p) => p.id === persona.id);
         if (idx === -1) this.personas.push(persona);
-        else this.personas[idx] = persona;
+        else if (this.personas[idx] !== persona) {
+            this.personas[idx] = persona;
+            this._revokePersonaTurns(persona.id);
+        }
     }
 
     removePersona(personaId) {
-        this.personas = this.personas.filter((p) => p.id !== personaId);
+        const next = this.personas.filter(p => p.id !== personaId);
+        if (next.length === this.personas.length) return;
+        this.personas = next;
+        this._revokePersonaTurns(personaId);
+    }
+
+    _revokePersonaTurns(personaId) {
+        for (const turn of this._turnRegistry.abortPersonaTurns(personaId)) {
+            settleTurnState(this, turn.chatId, turn.aiId);
+        }
+        for (const chat of this.chats) {
+            if (chat.participants.includes(personaId)) {
+                if (chat.participants.length > 2) this._cancelReplyContext(chat.id);
+                else this._cancelGroupMemory(chat.id);
+            }
+        }
+    }
+
+    _cancelGroupMemory(chatId) {
+        const controller = this._groupMemoryControllers.get(chatId);
+        this._groupMemoryControllers.delete(chatId);
+        controller?.abort('group_context_revoked');
+    }
+
+    _cancelReplyContext(chatId) {
+        this._cancelGroupMemory(chatId);
+        for (const turn of this._turnRegistry.abortAffectedTurns(chatId)) {
+            settleTurnState(this, turn.chatId, turn.aiId);
+        }
     }
 
     registerOnUserMessage(callback) {
@@ -207,7 +245,11 @@ export class ChatEngine {
     }
 
     _notify() {
-        this.listeners.forEach((cb) => cb(this.getState()));
+        for (const cb of this.listeners) {
+            try { cb(this.getState()); } catch (error) {
+                console.warn('[ChatEngine] State listener failed:', error);
+            }
+        }
     }
 
     _replaceChatAt(index, chat) {
@@ -218,7 +260,6 @@ export class ChatEngine {
 
     save() {
         this._mutationRevision += 1;
-        this._notify();
         this._saveTimer = scheduleDebouncedChatSave({
             previousTimer: this._saveTimer,
             storage,
@@ -229,6 +270,7 @@ export class ChatEngine {
                 return this.chats;
             },
         });
+        this._notify();
     }
 
     sendMessage(chatId, content, senderId = 'user-me', quotedMessageId = null) {
@@ -249,11 +291,15 @@ export class ChatEngine {
     }
 
     _sendMessage(chatId, content, senderId, quotedMessageId, onQueued) {
+        if (this._destroying) return;
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
+        if (!this.chats[chatIndex].participants.includes(senderId) ||
+            (senderId !== this.currentUserId && !this.personas.some(persona => persona.id === senderId))) return;
+
 
         const isAIResponding = Boolean(
-            this.typingIndicators[chatId]?.length || this.editingIndicators[chatId]?.length
+            this._dispatchingReplies.has(chatId) || this._turnRegistry.hasChatTurns(chatId) || this.typingIndicators[chatId]?.length || this.editingIndicators[chatId]?.length
         );
         const prepared = prepareAppendedMessageChatUpdate({
             chat: this.chats[chatIndex],
@@ -269,34 +315,72 @@ export class ChatEngine {
         if (prepared.status === 'busy') return prepared.response;
 
         const { updatedChat, newMessage } = prepared;
-        this._replaceChatAt(chatIndex, updatedChat);
-        this.save();
-        onQueued?.();
+        const ordinary = senderId === this.currentUserId;
+        const dispatchGeneration = this._hydrationGeneration;
+        const reserveDirect = ordinary && updatedChat.participants.length === 2;
+        if (reserveDirect) this._dispatchingReplies.add(chatId);
+        try {
+            this._replaceChatAt(chatIndex, updatedChat);
+            this.save();
+            onQueued?.();
 
-        if (senderId === 'user-me') {
-            const aiIds = updatedChat.participants.filter((id) => id !== 'user-me');
-            this._onUserMessageCallbacks.forEach((cb) => cb(chatId, aiIds));
-            this._checkAutoNaming(updatedChat);
-            this._triggerAIResponse(updatedChat);
-
-            if (updatedChat.participants.length > 2) {
-                const aiParticipants = aiIds
-                    .map((id) => this.personas.find((p) => p.id === id))
-                    .filter(Boolean)
-                    .map((p) => ({ id: p.id, name: p.name }));
-                Promise.resolve(
-                    extractGroupMemoriesAsync(updatedChat.messages, chatId, aiParticipants)
-                ).catch(() => {});
+            if (ordinary) {
+                const aiIds = updatedChat.participants.filter(id => id !== this.currentUserId);
+                // Keep the existing ordinary-send exception contract for
+                // custom observers, but accepted local messages must still
+                // reach the reply lifecycle after one of them fails.
+                try {
+                    this._onUserMessageCallbacks.forEach(cb => cb(chatId, aiIds));
+                    this._checkAutoNaming(updatedChat);
+                } finally {
+                    // A synchronous post-save observer may reset/destroy
+                    // the engine before the ordinary dispatch even starts.
+                    if (dispatchGeneration === this._hydrationGeneration) {
+                        this._triggerAIResponse(updatedChat);
+                        if (dispatchGeneration === this._hydrationGeneration && updatedChat.participants.length > 2) {
+                            this._captureGroupTurn(updatedChat);
+                        }
+                    }
+                }
             }
+        } finally {
+            if (reserveDirect) this._dispatchingReplies.delete(chatId);
         }
         return { success: true, messageId: newMessage.id };
+    }
+
+    _captureGroupTurn(chat) {
+        if (this._destroying) return;
+        // New messages supersede unfinished group-memory capture. Keep this
+        // independent of the selected AI, but revoke it with the source chat.
+        const live = this.chats.find(candidate => candidate.id === chat.id);
+        if (!live || live.lastMessage?.id !== chat.lastMessage?.id) return;
+        this._cancelGroupMemory(chat.id);
+        const controller = new AbortController();
+        this._groupMemoryControllers.set(chat.id, controller);
+        const aiParticipants = live.participants
+            .filter(id => id !== this.currentUserId)
+            .map(id => this.personas.find(persona => persona.id === id))
+            .filter(Boolean)
+            .map(persona => ({ id: persona.id, name: persona.name }));
+        const finish = () => {
+            if (this._groupMemoryControllers.get(chat.id) === controller) this._groupMemoryControllers.delete(chat.id);
+        };
+        try {
+            Promise.resolve(extractGroupMemoriesAsync(
+                live.messages.filter(message => !message.recalled), chat.id, aiParticipants, { signal: controller.signal }
+            )).catch(() => {}).finally(finish);
+        } catch { finish(); }
     }
 
     deleteMessage(chatId, messageId) {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        this._replaceChatAt(chatIndex, buildDeletedMessageChatUpdate(this.chats[chatIndex], messageId));
+        const old = this.chats[chatIndex];
+        const removedSource = old.messages.some(message => message.id === messageId && !['tool_event', 'ai_error', 'ai_stream'].includes(message.type));
+        this._replaceChatAt(chatIndex, buildDeletedMessageChatUpdate(old, messageId));
+        if (removedSource) this._cancelReplyContext(chatId);
         this.save();
     }
 
@@ -323,7 +407,11 @@ export class ChatEngine {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        this._replaceChatAt(chatIndex, { ...this.chats[chatIndex], ...updates });
+        const old = this.chats[chatIndex];
+        const audienceChanged = Array.isArray(updates.participants) &&
+            (updates.participants.length !== old.participants.length || updates.participants.some(id => !old.participants.includes(id)));
+        this._replaceChatAt(chatIndex, { ...old, ...updates });
+        if (audienceChanged || Object.hasOwn(updates, 'messages')) this._cancelReplyContext(chatId);
         this.save();
     }
 
@@ -340,7 +428,8 @@ export class ChatEngine {
         if (nextChats.length === this.chats.length) return;
 
         this.chats = nextChats;
-        this._turnRegistry.abortChatTurns(chatId);
+        this._replyTriggers.delete(chatId);
+        this._cancelReplyContext(chatId);
         delete this.typingIndicators[chatId];
         delete this.editingIndicators[chatId];
         this._cancelSchedulesForChat(chatId);
@@ -351,16 +440,17 @@ export class ChatEngine {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
-        this._turnRegistry.abortChatTurns(chatId);
-        delete this.typingIndicators[chatId];
-        delete this.editingIndicators[chatId];
-        this._cancelSchedulesForChat(chatId);
         this._replaceChatAt(chatIndex, {
             ...this.chats[chatIndex],
             messages: [],
             lastMessage: null,
             pinnedMessages: [],
         });
+        this._replyTriggers.delete(chatId);
+        this._cancelReplyContext(chatId);
+        delete this.typingIndicators[chatId];
+        delete this.editingIndicators[chatId];
+        this._cancelSchedulesForChat(chatId);
         this.save();
     }
 
@@ -450,7 +540,7 @@ export class ChatEngine {
         });
     }
 
-    _triggerAIResponse(chat) { triggerAIResponse(this, chat); }
+    _triggerAIResponse(chat, options) { return triggerAIResponse(this, chat, options); }
     _checkAutoNaming(chat) { checkAutoNaming(this, chat); }
     _startPresenceUpdates(personas) { startPresenceUpdates(this, personas); }
     _updatePresence(personas) { updatePresence(this, personas); }
@@ -461,8 +551,27 @@ export class ChatEngine {
     }
 
     destroy() {
+        if (this._destroying) return;
+        this._destroying = true;
+        try {
+            this._destroyRuntime();
+        } finally {
+            this._destroying = false;
+        }
+    }
+
+    _destroyRuntime() {
         this._hydrationGeneration += 1;
         this._turnRegistry.abortAllTurns();
+        this._dispatchingReplies.clear();
+        for (const chatId of this._groupMemoryControllers.keys()) this._cancelGroupMemory(chatId);
+        this.typingIndicators = {};
+        this.editingIndicators = {};
+        const settled = this.chats.map(chat => settleReplyArtifacts(chat));
+        if (settled.some((chat, index) => chat !== this.chats[index])) {
+            this.chats = settled;
+            this.save();
+        }
         if (this._presenceInterval) clearInterval(this._presenceInterval);
         if (this._greetingInterval) clearInterval(this._greetingInterval);
         if (

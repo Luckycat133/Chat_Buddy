@@ -1,3 +1,4 @@
+import { revokeOrdinaryConversationReplies } from '../services/reply-turn-registry.js';
 import type { FastifyInstance } from 'fastify';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -314,6 +315,7 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
       // Identity resolution runs after the decision commits so its own
       // transaction never nests inside the decision tx.
       if (decided.status === InvitationStatus.Accepted && body.decision === 'accepted') {
+        if (!decided.idempotent) revokeOrdinaryConversationReplies(db, decided.conversationId);
         await linkSameTemplateGroupMembers(db, decided.conversationId);
       }
 

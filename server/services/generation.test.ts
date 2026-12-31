@@ -120,6 +120,8 @@ async function seedConversation(): Promise<{
     firstMessageSequence: 1,
     lastMessageSequence: 1,
     openedAt: new Date(),
+    closedAt: new Date(),
+    closedReason: 'manual',
   });
   await db.insert(messages).values({
     id: newId<string>(),
@@ -313,7 +315,7 @@ describe('weather tool round in generation', () => {
     expect(capabilityMocks.fetchWeather).toHaveBeenCalledTimes(1);
     expect(capabilityMocks.fetchWeather).toHaveBeenCalledWith({
       city: '上海',
-    });
+    }, expect.any(AbortSignal));
 
     // The real tool result was fed back into the follow-up prompt.
     expect(gatewayMocks.createChatCompletion).toHaveBeenCalledTimes(2);
@@ -361,7 +363,7 @@ describe('weather tool round in generation', () => {
       scene.burstId,
     );
 
-    expect(capabilityMocks.fetchWeather).toHaveBeenCalledWith({ city: '北京' });
+    expect(capabilityMocks.fetchWeather).toHaveBeenCalledWith({ city: '北京' }, expect.any(AbortSignal));
     expect(await insertedReplyTexts(scene.conversationId)).toEqual([
       '北京今天晴，18°C。',
     ]);

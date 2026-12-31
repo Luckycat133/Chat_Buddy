@@ -25,6 +25,7 @@ import {
   characterActors,
   memoryGrants,
   memoryItems,
+  messageBursts,
   messages,
   personaTemplates,
 } from '../../../db/schema.js';
@@ -277,7 +278,12 @@ async function renderBurst(db: Reader, audience: PromptAudience, burstId: string
     })
     .from(messages)
     .innerJoin(actors, eq(actors.id, messages.senderActorId))
-    .where(and(visiblePromptMessages(audience), eq(messages.burstId, burstId)))
+    .innerJoin(messageBursts, and(
+      eq(messageBursts.id, messages.burstId),
+      eq(messageBursts.conversationId, messages.conversationId),
+      eq(messageBursts.senderActorId, messages.senderActorId),
+    ))
+    .where(and(visiblePromptMessages(audience), eq(messageBursts.id, burstId)))
     .orderBy(asc(messages.sequence)) : [];
   const lines = rows.map((r) => `${r.sender} (${r.senderType}): ${r.content}`);
   return {
@@ -330,6 +336,7 @@ async function weatherForAudience(db: Reader, audience: PromptAudience | null) {
   const privateDefault = audience?.type === 'direct' && humanIds.length === 1 ? consent : undefined;
   return {
     authorized: consent !== undefined,
+    consentVersion: consent?.updatedAt.toISOString() ?? null,
     defaultCity: privateDefault?.weatherCity ?? null,
     humanActorId: consent?.actorId ?? humanIds[0] ?? null,
     requiresExplicitCity: audience?.type === 'group' || humanIds.length > 1,

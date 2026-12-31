@@ -11,6 +11,7 @@ import {
     prepareAIRetryChatUpdate,
     recallLatestAIMessage,
     selectTurnResponder,
+    settleReplyArtifacts,
     updateIndicatorMap,
 } from './ChatAIOperator';
 
@@ -96,6 +97,23 @@ describe('ChatAIOperator', () => {
             errorId
         );
         expect(stale).toEqual({ ok: false, error: 'turn_is_stale' });
+    });
+
+    it('does not persist or promote a preview, and preserves completed tool receipts', () => {
+        const user = { id: 'u', senderId: 'user-me', content: 'hi', timestamp: '2026-01-01T00:00:00Z' };
+        const partial = { id: 'preview', senderId: 'ai-1', type: 'ai_stream', content: 'draft', status: 'streaming' };
+        const pending = { id: 'pending', senderId: 'ai-1', type: 'tool_event', content: '', status: 'loading' };
+        const completed = { id: 'completed', senderId: 'ai-1', type: 'tool_event', content: '', status: 'success' };
+        const chat = { messages: [user, partial, pending, completed], lastMessage: partial, pinnedMessages: [partial.id, user.id] };
+        const snapshot = settleReplyArtifacts(chat, null, false);
+        expect(snapshot.messages).toEqual([user, pending, completed]);
+        expect(snapshot.lastMessage).toBe(user);
+        expect(snapshot.pinnedMessages).toEqual([user.id]);
+        expect(chat.messages).toHaveLength(4);
+        const recovered = settleReplyArtifacts(snapshot);
+        expect(recovered.messages[1]).toMatchObject({ status: 'error', outputDetail: expect.stringContaining('not confirmed') });
+        expect(recovered.messages[2]).toBe(completed);
+        expect(completeToolEventChatUpdate(recovered, pending.id, 'late', null)).toBeNull();
     });
 
     it('recalls latest un-recalled AI message, tracks tool duration, and routes group mentions', () => {

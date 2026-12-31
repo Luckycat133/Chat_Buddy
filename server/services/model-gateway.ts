@@ -8,6 +8,9 @@
  * callers branch on codes, never on English text.
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
+import { discardReplyBody, fetchReplyResponse, MAX_REPLY_HTTP_BYTES, readBoundedReplyText } from './reply-http.js';
+
 export const ModelGatewayErrorCode = {
   NotConfigured: 'model_gateway_not_configured',
   Unauthorized: 'model_gateway_unauthorized',
@@ -45,6 +48,9 @@ export interface ChatCompletionRequest {
   maxTokens?: number;
   temperature?: number;
   timeoutMs?: number;
+  /** Caller authority may end before the provider timeout. */
+  signal?: AbortSignal;
+  beforeAttempt?: () => Promise<void>;
   /** OpenAI-shaped tool definitions (e.g. `send_message`). Forwarded
    *  verbatim; when present, JSON mode is suppressed because
    *  `response_format: json_object` and tool calling are mutually
@@ -141,16 +147,18 @@ export async function createChatCompletion(
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_GATEWAY_ATTEMPTS; attempt += 1) {
     try {
+      request.signal?.throwIfAborted();
+      await request.beforeAttempt?.();
+      request.signal?.throwIfAborted();
       return await attemptChatCompletion(request);
     } catch (err) {
+      request.signal?.throwIfAborted();
       lastError = err;
       const transient =
         err instanceof ModelGatewayError &&
         TRANSIENT_GATEWAY_CODES.has(err.code);
       if (!transient || attempt === MAX_GATEWAY_ATTEMPTS) throw err;
-      await new Promise((resolve) =>
-        setTimeout(resolve, GATEWAY_RETRY_DELAY_MS * attempt),
-      );
+      await delay(GATEWAY_RETRY_DELAY_MS * attempt, undefined, { signal: request.signal });
     }
   }
   throw lastError;
@@ -174,9 +182,11 @@ async function attemptChatCompletion(
     ? env.MODEL_GATEWAY_URL
     : `${env.MODEL_GATEWAY_URL}/`;
   const url = new URL('chat/completions', baseUrl);
+  const timeout = AbortSignal.timeout(request.timeoutMs ?? 45_000);
+  const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await fetchReplyResponse(url, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${env.MODEL_GATEWAY_KEY}`,
@@ -214,10 +224,10 @@ async function attemptChatCompletion(
           { role: 'user', content: request.prompt },
         ],
       }),
-      signal: AbortSignal.timeout(request.timeoutMs ?? 45_000),
-    });
+    }, signal);
   } catch (err) {
-    if (err instanceof Error && err.name === 'TimeoutError') {
+    request.signal?.throwIfAborted();
+    if (timeout.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
       throw new ModelGatewayError(
         ModelGatewayErrorCode.Timeout,
         'model gateway request timed out',
@@ -229,7 +239,10 @@ async function attemptChatCompletion(
     );
   }
 
+  if (signal.aborted) discardReplyBody(res);
+  request.signal?.throwIfAborted();
   if (res.status === 401 || res.status === 403) {
+    discardReplyBody(res);
     throw new ModelGatewayError(
       ModelGatewayErrorCode.Unauthorized,
       'model gateway rejected credentials',
@@ -237,6 +250,7 @@ async function attemptChatCompletion(
     );
   }
   if (res.status === 429) {
+    discardReplyBody(res);
     throw new ModelGatewayError(
       ModelGatewayErrorCode.RateLimited,
       'model gateway rate limited',
@@ -244,6 +258,7 @@ async function attemptChatCompletion(
     );
   }
   if (!res.ok) {
+    discardReplyBody(res);
     throw new ModelGatewayError(
       ModelGatewayErrorCode.Upstream,
       `model gateway returned ${res.status}`,
@@ -253,20 +268,26 @@ async function attemptChatCompletion(
 
   let raw: string;
   try {
-    raw = await res.text();
-  } catch {
+    const read = await readBoundedReplyText(res, MAX_REPLY_HTTP_BYTES, signal);
+    if (read.truncated) throw new ModelGatewayError(ModelGatewayErrorCode.BadResponse, 'model gateway response exceeded size limit');
+    raw = read.text;
+  } catch (error) {
+    if (error instanceof ModelGatewayError) throw error;
+    request.signal?.throwIfAborted();
+    if (timeout.aborted) throw new ModelGatewayError(ModelGatewayErrorCode.Timeout, 'model gateway response timed out');
     throw new ModelGatewayError(
       ModelGatewayErrorCode.BadResponse,
       'model gateway response read failed',
     );
   }
+  request.signal?.throwIfAborted();
   let body: OpenRouterResponse;
   try {
     body = JSON.parse(raw) as OpenRouterResponse;
   } catch {
     throw new ModelGatewayError(
       ModelGatewayErrorCode.BadResponse,
-      `model gateway returned invalid JSON: ${raw.slice(0, 200)}`,
+      'model gateway returned invalid JSON',
     );
   }
   const message = body.choices?.[0]?.message;

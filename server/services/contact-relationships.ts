@@ -4,6 +4,7 @@ import { actors, conversationMembers, friendRequests, relationshipBlocks, relati
 import { newId } from '../../shared/contracts/ids.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { cancelOutstandingProactive, proactivePair } from './proactive-control.js';
+import { revokeOrdinaryContactReplies } from './reply-turn-registry.js';
 
 export type ContactTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Relationship = typeof relationships.$inferSelect;
@@ -160,7 +161,7 @@ export async function changeRelationship(
     const [peer] = await db.select({ id: actors.id }).from(actors).where(eq(actors.id, other));
     if (!peer) return { id: null, state: null, idempotent: true };
   }
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     const lockedActors = await lockContactActors(tx, [actorId, other]);
     const graphId = lockedActors.get(actorId)!.socialGraphId;
     const existing = await singleRelationship(tx, actorId, other);
@@ -219,7 +220,7 @@ export async function changeRelationship(
       await tx.delete(relationshipBlocks).where(and(
         eq(relationshipBlocks.relationshipId, existing.id), eq(relationshipBlocks.ownerActorId, actorId),
       ));
-      const state = owners.some(id => id !== actorId) ? 'blocked' : 'deleted';
+      const state: Relationship['state'] = owners.some(id => id !== actorId) ? 'blocked' : 'deleted';
       await tx.update(relationships).set({ state, updatedAt: now }).where(eq(relationships.id, existing.id));
       await emit('relationship_changed', { from: 'blocked', to: state }, [actorId]);
       return { id: existing.id, state, idempotent: false };
@@ -236,4 +237,7 @@ export async function changeRelationship(
     await emit('friendship_deleted', { formerState: existing.state }, [actorId, other]);
     return { id: existing.id, state: 'deleted' as const, idempotent: false };
   }, { isolationLevel: 'read committed' });
+  if (result.state === 'blocked') revokeOrdinaryContactReplies(db, actorId, other);
+  else if (result.state === 'deleted') revokeOrdinaryContactReplies(db, actorId, other, true);
+  return result;
 }

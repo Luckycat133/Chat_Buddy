@@ -28,7 +28,8 @@ export interface WeatherQuery {
   location?: { lat: number; lon: number };
 }
 
-export async function fetchWeather(query: WeatherQuery): Promise<WeatherResult> {
+export async function fetchWeather(query: WeatherQuery, signal?: AbortSignal): Promise<WeatherResult> {
+  signal?.throwIfAborted();
   const env = serverEnv();
   if (!env.WEATHER_PROVIDER_URL || !env.WEATHER_PROVIDER_KEY) {
     throw new Error('weather provider not configured');
@@ -45,17 +46,19 @@ export async function fetchWeather(query: WeatherQuery): Promise<WeatherResult> 
     url.searchParams.set('lat', query.location.lat.toFixed(1));
     url.searchParams.set('lon', query.location.lon.toFixed(1));
   }
+  const timeout = AbortSignal.timeout(8_000);
   const res = await fetch(url, {
     headers: {
       authorization: `Bearer ${env.WEATHER_PROVIDER_KEY}`,
       accept: 'application/json',
     },
-    signal: AbortSignal.timeout(8_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!res.ok) {
     throw new Error(`weather provider returned ${res.status}`);
   }
   const raw = (await res.json()) as RawWeatherProvider;
+  signal?.throwIfAborted();
   const city =
     raw.city ??
     query.city ??

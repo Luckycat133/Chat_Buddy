@@ -122,6 +122,8 @@ async function seedConversation(): Promise<{
     firstMessageSequence: 1,
     lastMessageSequence: 1,
     openedAt: new Date(),
+    closedAt: new Date(),
+    closedReason: 'manual',
   });
   await db.insert(messages).values({
     id: newId<string>(),

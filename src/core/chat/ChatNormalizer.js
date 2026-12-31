@@ -3,6 +3,8 @@
  * 从 ChatEngine.js 提取，负责消息/聊天数据的标准化。
  */
 
+import { settleReplyArtifacts } from './ChatAIOperator';
+
 export function normalizeMessage(message) {
   if (!message || typeof message !== 'object') return null;
   if (!message.id || !message.senderId || typeof message.content !== 'string') return null;
@@ -32,7 +34,7 @@ export function normalizeChat(chat) {
     ? chat.participants
     : ['user-me'];
 
-  return {
+  return settleReplyArtifacts({
     ...chat,
     name: chat.name || 'New Chat',
     participants,
@@ -43,7 +45,7 @@ export function normalizeChat(chat) {
     polls: Array.isArray(chat.polls) ? chat.polls : [],
     pinnedMessages: Array.isArray(chat.pinnedMessages) ? chat.pinnedMessages : [],
     settings: chat.settings || { muteValues: {} },
-  };
+  });
 }
 
 export function getDirectPeerId(chat, currentUserId = 'user-me') {

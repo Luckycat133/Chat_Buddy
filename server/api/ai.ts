@@ -3,10 +3,8 @@ import { ApiError, ApiErrorCodes } from '../errors.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { z } from 'zod';
-import {
-  ModelGatewayError,
-  ModelGatewayErrorCode,
-} from '../services/model-gateway.js';
+import { ModelGatewayError } from '../services/model-gateway.js';
+import { fetchReplyResponse, MAX_REPLY_HTTP_BYTES, readBoundedReplyText } from '../services/reply-http.js';
 
 /**
  * Raw chat-completion proxy for the legacy web pipeline.
@@ -20,7 +18,6 @@ import {
  */
 
 const MAX_MESSAGE_CONTENT_CHARS = 200_000;
-const MAX_UPSTREAM_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 const completionBodySchema = z.object({
   messages: z
@@ -56,12 +53,13 @@ async function resolveEnv(): Promise<GatewayEnv> {
 export async function forwardChatCompletion(
   env: GatewayEnv,
   body: Record<string, unknown>,
+  signal: AbortSignal = AbortSignal.timeout(60_000),
 ): Promise<Response> {
   const baseUrl = env.MODEL_GATEWAY_URL.endsWith('/')
     ? env.MODEL_GATEWAY_URL
     : `${env.MODEL_GATEWAY_URL}/`;
   const url = new URL('chat/completions', baseUrl);
-  return fetch(url, {
+  return fetchReplyResponse(url, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${env.MODEL_GATEWAY_KEY}`,
@@ -74,8 +72,7 @@ export async function forwardChatCompletion(
       model: env.MODEL_GATEWAY_MODEL || 'openrouter/auto',
       reasoning: { exclude: true },
     }),
-    signal: AbortSignal.timeout(60_000),
-  });
+  }, signal);
 }
 
 function scrubSecret(value: string, secret: string): string {
@@ -95,53 +92,6 @@ function scrubPayload(value: unknown, secret: string): unknown {
     return out;
   }
   return value;
-}
-
-async function readBoundedText(
-  res: Response,
-  maxBytes: number,
-): Promise<{ text: string; truncated: boolean }> {
-  if (!res.body) {
-    const text = await res.text().catch(() => '');
-    const buf = Buffer.from(text, 'utf8');
-    if (buf.byteLength > maxBytes) {
-      const decoder = new TextDecoder('utf-8', { fatal: false });
-      return { text: decoder.decode(buf.subarray(0, maxBytes)), truncated: true };
-    }
-    return { text, truncated: false };
-  }
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: false });
-  const parts: string[] = [];
-  let total = 0;
-  let truncated = false;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      const remaining = maxBytes - total;
-      if (value.byteLength <= remaining) {
-        parts.push(decoder.decode(value, { stream: true }));
-        total += value.byteLength;
-      } else {
-        if (remaining > 0) {
-          parts.push(decoder.decode(value.subarray(0, remaining), { stream: true }));
-          total += remaining;
-        }
-        truncated = true;
-        await reader.cancel().catch(() => undefined);
-        break;
-      }
-    }
-    parts.push(decoder.decode());
-  } finally {
-    reader.releaseLock();
-  }
-  return {
-    text: parts.join(''),
-    truncated,
-  };
 }
 
 export function registerAiRoutes(app: FastifyInstance): void {
@@ -173,26 +123,40 @@ export function registerAiRoutes(app: FastifyInstance): void {
         ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
       };
 
+      const downstream = new AbortController();
+      // These listeners exist only while the handler owns an upstream
+      // request. Normal response completion happens after they are removed.
+      const disconnected = () => downstream.abort(new Error('Downstream reply closed'));
+      request.raw.once('aborted', disconnected);
+      reply.raw.once('close', disconnected);
+      if (request.raw.aborted || reply.raw.destroyed) disconnected();
+      const deadline = AbortSignal.timeout(60_000);
+      const signal = AbortSignal.any([downstream.signal, deadline]);
       let res: Response;
+      let text: string;
+      let truncated: boolean;
       try {
-        res = await forwardChatCompletion(env, upstreamBody);
+        res = await forwardChatCompletion(env, upstreamBody, signal);
+        ({ text, truncated } = await readBoundedReplyText(res, MAX_REPLY_HTTP_BYTES, signal));
+        signal.throwIfAborted();
       } catch (err) {
+        if (downstream.signal.aborted) {
+          // A disconnected client cannot receive a success or failure
+          // response. Stop Fastify from trying to write to the closed reply.
+          reply.hijack();
+          return;
+        }
         if (err instanceof ModelGatewayError) {
           throw new ApiError(ApiErrorCodes.ModelFailure, err.message);
         }
-        if (err instanceof Error && err.name === 'TimeoutError') {
+        if (deadline.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
           throw new ApiError(ApiErrorCodes.ModelFailure, 'gateway timeout');
         }
-        throw new ApiError(
-          ApiErrorCodes.ModelFailure,
-          'model gateway request failed',
-        );
+        throw new ApiError(ApiErrorCodes.ModelFailure, 'model gateway request failed');
+      } finally {
+        request.raw.removeListener('aborted', disconnected);
+        reply.raw.removeListener('close', disconnected);
       }
-
-      const { text, truncated } = await readBoundedText(
-        res,
-        MAX_UPSTREAM_RESPONSE_BYTES,
-      );
       if (truncated && res.ok) {
         throw new ApiError(
           ApiErrorCodes.ModelFailure,
@@ -224,7 +188,10 @@ export function registerAiRoutes(app: FastifyInstance): void {
           },
         };
       }
-      return data;
+      if (data === null) throw new ApiError(ApiErrorCodes.ModelFailure, 'invalid model gateway response');
+      // The response shape stays compatible; a faulty gateway must not
+      // echo its server credential back even with a successful status.
+      return scrubPayload(data, env.MODEL_GATEWAY_KEY);
     },
   );
 }

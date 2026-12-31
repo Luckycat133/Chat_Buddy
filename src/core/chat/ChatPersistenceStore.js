@@ -1,5 +1,8 @@
 import { normalizeChat } from './ChatNormalizer';
 import { dedupeDirectSocialChats } from './ChatDeduplicator';
+import { settleReplyArtifacts } from './ChatAIOperator';
+
+const durableChats = chats => chats.map(chat => settleReplyArtifacts(chat, null, false));
 
 export const DEFAULT_CHAT_STORAGE_KEY = 'chat-buddy-chats';
 export const DEFAULT_CHAT_STORAGE_CANDIDATES = [
@@ -66,7 +69,7 @@ async function persistLocalMutationIfCurrent({
     storageKey,
 }) {
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
-    const latestChats = getCurrentChats();
+    const latestChats = durableChats(getCurrentChats());
     storage.set(storageKey, latestChats);
     await chatStorage.saveChats(latestChats);
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
@@ -137,7 +140,7 @@ export function scheduleDebouncedChatSave({
 }) {
     clearTimeout(previousTimer);
     return setTimeout(() => {
-        const chats = getChats();
+        const chats = durableChats(getChats());
         storage.set(storageKey, chats);
         void chatStorage.saveChats(chats);
     }, 0);
@@ -152,7 +155,8 @@ export function flushPendingChatSave({
 }) {
     if (!pendingTimer) return false;
     clearTimeout(pendingTimer);
-    storage.set(storageKey, chats);
-    void chatStorage.saveChats(chats);
+    const snapshot = durableChats(chats);
+    storage.set(storageKey, snapshot);
+    void chatStorage.saveChats(snapshot);
     return true;
 }

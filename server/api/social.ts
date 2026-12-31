@@ -9,6 +9,7 @@ import { newId } from '../../shared/contracts/ids.js';
 import { requireHumanActor } from './social-identity.js';
 import { changeRelationship, lockContactActors } from '../services/contact-relationships.js';
 import { cancelOutstandingProactive } from '../services/proactive-control.js';
+import { revokeOrdinaryContactReplies } from '../services/reply-turn-registry.js';
 import { registerSocialInviteRoutes } from './social-invites.js';
 
 export {
@@ -54,7 +55,7 @@ export function registerSocialRoutes(app: FastifyInstance): void {
       throw new ApiError(ApiErrorCodes.NotFound, 'Relationship not found');
     }
     const peerId = hint.actorAId === ctx.actorId ? hint.actorBId : hint.actorAId;
-    return db.transaction(async tx => {
+    const result = await db.transaction(async tx => {
       await lockContactActors(tx, [ctx.actorId, peerId]);
       const [existing] = await tx.select().from(relationships).where(eq(relationships.id, hint.id));
       if (!existing) throw new ApiError(ApiErrorCodes.NotFound, 'Relationship not found');
@@ -71,6 +72,8 @@ export function registerSocialRoutes(app: FastifyInstance): void {
       }
       return { id: existing.id, ...body };
     }, { isolationLevel: 'read committed' });
+    if (body.allowDirectMessage === false) revokeOrdinaryContactReplies(db, ctx.actorId, peerId, true);
+    return result;
   });
 
   app.post('/v1/actors/:actorId/block', { preHandler: requireAuth }, async (request) => {

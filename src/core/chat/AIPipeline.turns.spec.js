@@ -122,6 +122,35 @@ describe("AIPipeline", () => {
     expect(mocks.callAI).not.toHaveBeenCalled();
   });
 
+  it("keeps each concurrent turn's tool persona snapshot independent", async () => {
+    const { pipeline } = createPipeline();
+    let firstMemoryEntered;
+    let releaseFirstMemory;
+    const entered = new Promise(resolve => { firstMemoryEntered = resolve; });
+    const blocked = new Promise(resolve => { releaseFirstMemory = resolve; });
+    const first = [...personas, { id: "different-peer", name: "First peer" }];
+    const second = [{ id: "ai-2", name: "Second persona" }];
+    mocks.buildMemoryBlock.mockImplementation(async id => {
+      if (id === "ai-1") { firstMemoryEntered(); await blocked; }
+      return "";
+    });
+    mocks.callAI.mockImplementation(async (_messages, options) => options.agentId === "ai-1"
+      ? '[TOOL_CALL: execute_math {"expression":"1+1"}]'
+      : "Second reply");
+    mocks.executeTool.mockResolvedValue("Result: 2");
+    const pending = pipeline.processTurn(baseChat, first, first[0]);
+    await entered;
+    try {
+      await pipeline.processTurn({ ...baseChat, id: "chat-2" }, second, second[0]);
+    } finally {
+      releaseFirstMemory();
+      await pending;
+    }
+    expect(mocks.executeTool).toHaveBeenCalledTimes(1);
+    expect(mocks.executeTool.mock.calls[0][2].personas).toBe(first);
+    expect(mocks.executeTool.mock.calls[0][2].requesterId).toBe("ai-1");
+  });
+
   it("test_when_call_ai_returns_null_should_stop_typing", async () => {
     // Given
     const { pipeline, callbacks } = createPipeline();
