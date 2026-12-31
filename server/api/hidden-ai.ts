@@ -8,9 +8,8 @@
  *   the server-side audit token (never by a user session) and is
  *   hard-disabled when no audit token is configured.
  */
-import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -20,6 +19,7 @@ import {
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { serverEnv } from '../config.js';
+import { activeCharacterMember } from '../services/message-history.js';
 
 /**
  * A "hidden AI direct" conversation has exactly two members, both
@@ -37,37 +37,31 @@ export function registerHiddenAiRoutes(app: FastifyInstance): void {
       const db = request.server.db as Database;
       const actorId = requireActorId(request);
 
-      // Membership-authorized read: the caller and the requested peer must
-      // both be members of the same hidden_ai_direct conversation. Humans
-      // are never members, so they are rejected by the same predicate.
-      const memberOf = (actor: string) =>
-        sql`EXISTS (
-          SELECT 1 FROM conversation_members cm
-          WHERE cm.conversation_id = ${conversations.id}
-            AND cm.actor_id = ${actor}::uuid
-        )`;
-      const [hidden] = await db
-        .select({ id: conversations.id })
+      // Check actual character role and active membership for both parties.
+      // A stale or malformed membership alone cannot authorize private data.
+      const visible = db.select({ id: conversations.id })
         .from(conversations)
-        .where(
-          sql`${conversations.type} = 'hidden_ai_direct'
-            AND ${memberOf(actorId)}
-            AND ${memberOf(q.with)}`,
-        )
+        .where(and(
+          eq(conversations.type, 'hidden_ai_direct'),
+          eq(conversations.status, 'active'),
+          activeCharacterMember(actorId),
+          activeCharacterMember(q.with),
+        ))
         .limit(1);
-      if (!hidden) {
+      // Bind the authorization subquery to the content read itself so a
+      // concurrent revocation cannot expose messages after the scope changes.
+      const rows = await db
+        .select()
+        .from(messages)
+        .where(and(inArray(messages.conversationId, visible), isNull(messages.deletedAt)))
+        .orderBy(asc(messages.sequence))
+        .limit(200);
+      if (rows.length === 0 && (await visible).length === 0) {
         throw new ApiError(
           ApiErrorCodes.Forbidden,
           'Not a participant in the requested hidden conversation',
         );
       }
-
-      const rows = await db
-        .select()
-        .from(messages)
-        .where(eq(messages.conversationId, hidden.id))
-        .orderBy(asc(messages.sequence))
-        .limit(200);
       return { items: rows };
     },
   );
@@ -100,12 +94,7 @@ export function registerHiddenAiRoutes(app: FastifyInstance): void {
           'Missing audit token',
         );
       }
-      const headerBuf = Buffer.from(header, 'utf8');
-      const expectedBuf = Buffer.from(env.SERVER_AUDIT_TOKEN, 'utf8');
-      if (
-        headerBuf.length !== expectedBuf.length ||
-        !timingSafeEqual(headerBuf, expectedBuf)
-      ) {
+      if (header !== env.SERVER_AUDIT_TOKEN) {
         throw new ApiError(ApiErrorCodes.Forbidden, 'Invalid audit token');
       }
 

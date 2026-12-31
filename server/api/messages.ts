@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, eq, gte, isNull } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../../db/schema.js';
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
+import { activeCharacterMember, groupMessageHistoryVisible } from '../services/message-history.js';
 import {
   appendConversationMessage,
   findMessageByKey,
@@ -115,11 +116,17 @@ export function registerMessageRoutes(app: FastifyInstance): void {
       // as the history read, so deletion cannot race the authorization check.
       const visibility = and(eq(conversations.id, params.conversationId),
         eq(conversations.status, 'active'), eq(conversationMembers.actorId, actorId),
-        eq(conversationMembers.status, 'active'));
+        eq(conversationMembers.status, 'active'),
+        or(ne(conversations.type, 'hidden_ai_direct'), activeCharacterMember(actorId)));
       const list = await db.select({ message: messages }).from(conversations)
         .innerJoin(conversationMembers, eq(conversationMembers.conversationId, conversations.id))
         .innerJoin(messages, eq(messages.conversationId, conversations.id))
-        .where(and(visibility, isNull(messages.deletedAt), q.cursor === undefined ? undefined : gte(messages.sequence, q.cursor)))
+        .where(and(
+          visibility,
+          isNull(messages.deletedAt),
+          groupMessageHistoryVisible(),
+          q.cursor === undefined ? undefined : gte(messages.sequence, q.cursor),
+        ))
         .orderBy(asc(messages.sequence)).limit(q.limit);
       if (!list.length) {
         const [visible] = await db.select({ id: conversations.id }).from(conversations)

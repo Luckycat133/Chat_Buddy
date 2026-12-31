@@ -10,6 +10,9 @@ import type { Database } from '../../db/index.js';
 import {
   accounts,
   actors,
+  conversations,
+  conversationMembers,
+  messages,
   relationshipPreferences,
   relationships,
   worldEvents,
@@ -93,6 +96,71 @@ describe('Web <-> iOS contract parity', () => {
     if (parsed.success) {
       expect(parsed.data.socialGraphId).toBe(seed.graphId);
     }
+  });
+
+  it('pages only messages at or after group admission, consistent with delta sync', async () => {
+    const host = await seedSocialGraph(db);
+    const groupId = newId<string>();
+    const joinedAt = new Date('2026-10-01T00:00:00.000Z');
+    await db.insert(conversations).values({
+      id: groupId, type: 'group', socialGraphId: host.graphId, createdByActorId: host.humanActorId,
+    });
+    await db.insert(conversationMembers).values([
+      { conversationId: groupId, actorId: seed.humanActorId, status: 'active', joinedAt },
+      { conversationId: groupId, actorId: host.humanActorId, status: 'active', joinedAt: new Date('2026-09-01T00:00:00.000Z') },
+      { conversationId: groupId, actorId: actorBId, status: 'invited' },
+    ]);
+    const samples = [ -1, 0, 1, 2 ].map((offset, index) => ({
+      id: newId<string>(), conversationId: groupId, senderActorId: host.humanActorId,
+      sequence: index + 1, clientIdempotencyKey: `history-test-${index}`,
+      kind: 'text' as const, content: `history-${index}`,
+      createdAt: new Date(joinedAt.getTime() + offset),
+    }));
+    await db.insert(messages).values(samples);
+    await db.insert(worldEvents).values(samples.map(message => ({
+      socialGraphId: host.graphId, actorId: host.humanActorId, type: 'message_sent',
+      conversationId: groupId, visibilityPolicy: { conversation: groupId },
+      payload: { messageId: message.id, sequence: message.sequence },
+      occurredAt: message.createdAt, idempotencyKey: `message_sent:${message.id}`,
+    })));
+    const history = (query = '', token = tokenA) => app.inject({
+      method: 'GET', url: `/v1/conversations/${groupId}/messages${query}`, headers: bearer(token),
+    });
+    expect((await history('', tokenB)).statusCode).toBe(403);
+    const first = await history('?limit=2');
+    expect(first.statusCode).toBe(200);
+    expect(first.json().items.map((row: { id: string }) => row.id)).toEqual([samples[1]!.id, samples[2]!.id]);
+    const next = await history('?cursor=4&limit=2');
+    expect(next.statusCode).toBe(200);
+    expect(next.json().items.map((row: { id: string }) => row.id)).toEqual([samples[3]!.id]);
+    const exhausted = await history('?cursor=5');
+    expect(exhausted.statusCode).toBe(200);
+    expect(exhausted.json().items).toEqual([]);
+    // The actual sync projection must expose the same three group messages.
+    const delta = await app.inject({ method: 'GET', url: '/v1/sync', headers: bearer(tokenA) });
+    expect(delta.statusCode).toBe(200);
+    expect(delta.json().upserts.map((entry: { payload: { payload: { messageId: string } } }) =>
+      entry.payload.payload.messageId)).toEqual(samples.slice(1).map(row => row.id));
+    // Admission time absent: no historical entitlement can be proven.
+    await db.update(conversationMembers).set({ joinedAt: null }).where(eq(conversationMembers.actorId, seed.humanActorId));
+    const unknownAdmission = await history();
+    expect(unknownAdmission.statusCode).toBe(200);
+    expect(unknownAdmission.json().items).toEqual([]);
+  });
+
+  it('direct history stays readable, independently of the group admission rule', async () => {
+    const id = newId<string>();
+    await db.insert(conversations).values({
+      id, type: 'direct', socialGraphId: seed.graphId, createdByActorId: seed.humanActorId,
+    });
+    await db.insert(conversationMembers).values({ conversationId: id, actorId: seed.humanActorId, status: 'active' });
+    await db.insert(messages).values({
+      conversationId: id, senderActorId: seed.characterActorId, sequence: 1,
+      clientIdempotencyKey: 'direct-no-join', kind: 'text', content: 'direct history',
+    });
+    const result = await app.inject({ method: 'GET', url: `/v1/conversations/${id}/messages`, headers: bearer(tokenA) });
+    expect(result.statusCode).toBe(200);
+    expect(result.json().items).toMatchObject([{ sequence: 1, content: 'direct history' }]);
   });
 
   it('DELETE /v1/moments/:id soft-deletes own post and rejects non-authors', async () => {

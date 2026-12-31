@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNull, lte, ne, or } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, ne, or } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import {
   accounts,
@@ -18,6 +18,7 @@ import {
   validatePortableBackup,
 } from './portable-backup-validator.js';
 import { portableMessagePayload } from './portable-message.js';
+import { groupMessageHistoryVisible } from './message-history.js';
 import {
   hasPrivateDirectMembers,
   UUID_PATTERN,
@@ -25,40 +26,6 @@ import {
 } from './portable-merge-guards.js';
 
 type CloudArchiveConversations = NonNullable<PortableBackup['cloudAccount']>['conversations'];
-
-const ATTACHMENTS_FIELD_OVERHEAD_BYTES = Buffer.byteLength(',"attachments":[]');
-
-/**
- * Exact incremental UTF-8 wire-byte accumulator for streamed PortableBackup
- * JSON arrays across keyset database pages. Empty arrays in `initialPayload`
- * already account for `[]`, so only subsequent elements add a 1-byte comma.
- */
-export function createPortableWireByteCounter(
-  initialPayload: unknown,
-  maxBytes: number = MAX_PORTABLE_BACKUP_BYTES,
-) {
-  let totalBytes = Buffer.byteLength(JSON.stringify(initialPayload));
-  if (totalBytes > maxBytes) invalidPortableBackup();
-  let attachmentsFieldAdded = false;
-
-  return {
-    get totalBytes() {
-      return totalBytes;
-    },
-    addArrayElement(row: unknown, previousItems: number): void {
-      totalBytes += Buffer.byteLength(JSON.stringify(row)) + (previousItems > 0 ? 1 : 0);
-      if (totalBytes > maxBytes) invalidPortableBackup();
-    },
-    addUniqueAttachment(row: unknown, previousAttachments: number): void {
-      if (!attachmentsFieldAdded && previousAttachments === 0) {
-        totalBytes += ATTACHMENTS_FIELD_OVERHEAD_BYTES;
-        attachmentsFieldAdded = true;
-      }
-      totalBytes += Buffer.byteLength(JSON.stringify(row)) + (previousAttachments > 0 ? 1 : 0);
-      if (totalBytes > maxBytes) invalidPortableBackup();
-    },
-  };
-}
 
 /**
  * Verify in 256-conversation batches that an uploaded cloud archive references
@@ -188,7 +155,11 @@ export async function exportLivePortableBackup(
         ne(conversations.type, 'hidden_ai_direct'),
       );
       let threadCursor: string | undefined;
-      const wireCounter = createPortableWireByteCounter(result, MAX_PORTABLE_BACKUP_BYTES);
+      let totalBytes = Buffer.byteLength(JSON.stringify(result));
+      const countBytes = (row: unknown) => {
+        totalBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+        if (totalBytes > MAX_PORTABLE_BACKUP_BYTES + 128) invalidPortableBackup();
+      };
 
       for (;;) {
         const threads = await tx
@@ -206,7 +177,7 @@ export async function exportLivePortableBackup(
           .limit(256);
         for (const thread of threads) {
           const row = { ...thread, createdAt: thread.createdAt.toISOString(), messages: [] };
-          wireCounter.addArrayElement(row, list.length);
+          countBytes(row);
           list.push(row);
         }
         if (threads.length < 256) break;
@@ -239,10 +210,7 @@ export async function exportLivePortableBackup(
             and(
               visible,
               isNull(messages.deletedAt),
-              or(
-                ne(conversations.type, 'group'),
-                lte(conversationMembers.joinedAt, messages.createdAt),
-              ),
+              groupMessageHistoryVisible(),
               messageCursor
                 ? or(
                     gt(messages.conversationId, messageCursor.conversationId),
@@ -271,17 +239,15 @@ export async function exportLivePortableBackup(
             const known = attachments.get(item.id);
             if (known && JSON.stringify(known) !== JSON.stringify(item)) invalidPortableBackup();
             if (!known) {
-              wireCounter.addUniqueAttachment(item, attachments.size);
+              countBytes(item);
               attachments.set(item.id, item);
             }
           }
           const portable = items.length
             ? { ...message, attachmentIds: items.map((item) => item.id) }
             : message;
-          const target = exportById.get(conversationId);
-          if (!target) invalidPortableBackup();
-          wireCounter.addArrayElement(portable, target.messages.length);
-          target.messages.push(portable);
+          countBytes(portable);
+          exportById.get(conversationId)?.messages.push(portable);
         }
         if (rows.length < 256) break;
         messageCursor = rows.at(-1)!;

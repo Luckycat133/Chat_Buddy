@@ -34,6 +34,7 @@ let charAToken: string;
 let scene: {
   hiddenConvId: string;
   normalConvId: string;
+  humanId: string;
   charAId: string;
   charBId: string;
 };
@@ -171,7 +172,7 @@ async function seedHiddenScene(): Promise<void> {
     },
   ]);
 
-  scene = { hiddenConvId, normalConvId, charAId: seed.characterActorId, charBId };
+  scene = { hiddenConvId, normalConvId, humanId: seed.humanActorId, charAId: seed.characterActorId, charBId };
 
   const humanTokens = await issueTokens(
     db as unknown as Database,
@@ -225,6 +226,21 @@ describe('human endpoints never surface hidden_ai_direct', () => {
     });
     expect(res.statusCode).toBe(403);
     expect(res.json().error.code).toBe('FORBIDDEN');
+  });
+
+  it('denies a human even when a stale hidden membership incorrectly lists them as active', async () => {
+    await db.insert(conversationMembers).values({
+      conversationId: scene.hiddenConvId, actorId: scene.humanId, status: 'active', joinedAt: new Date(),
+    });
+    const responses = await Promise.all([
+      `/v1/conversations/${scene.hiddenConvId}/messages`,
+      `/v1/hidden-ai/messages?with=${scene.charBId}`,
+    ].map(url => app.inject({ method: 'GET', url, headers: auth(humanToken) })));
+    expect(responses.map(res => res.statusCode)).toEqual([403, 403]);
+    for (const res of responses) {
+      expect(res.body).not.toContain(HIDDEN_SECRET);
+      expect(res.body).not.toContain(scene.hiddenConvId);
+    }
   });
 
   it('POST messages into a hidden conversation is rejected for humans', async () => {
@@ -289,6 +305,37 @@ describe('participant-character access', () => {
       headers: auth(charAToken),
     });
     expect(res.statusCode).toBe(403);
+  });
+
+  it('rejects a former participant in either history route', async () => {
+    await db.update(conversationMembers).set({ status: 'left' }).where(eq(conversationMembers.actorId, scene.charAId));
+    for (const url of [
+      `/v1/conversations/${scene.hiddenConvId}/messages`,
+      `/v1/hidden-ai/messages?with=${scene.charBId}`,
+    ]) {
+      const res = await app.inject({ method: 'GET', url, headers: auth(charAToken) });
+      expect(res.statusCode).toBe(403);
+      expect(res.body).not.toContain(HIDDEN_SECRET);
+    }
+  });
+
+  it('omits soft-deleted content from both participant routes, not the separate audit route', async () => {
+    await db.update(messages).set({ deletedAt: new Date() }).where(eq(messages.conversationId, scene.hiddenConvId));
+    for (const url of [
+      `/v1/conversations/${scene.hiddenConvId}/messages`,
+      `/v1/hidden-ai/messages?with=${scene.charBId}`,
+    ]) {
+      const res = await app.inject({ method: 'GET', url, headers: auth(charAToken) });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().items).toEqual([]);
+    }
+    const audit = await app.inject({
+      method: 'GET',
+      url: `/v1/audit/hidden-ai-conversations/${scene.hiddenConvId}/messages`,
+      headers: { 'x-audit-token': AUDIT_TOKEN },
+    });
+    expect(audit.statusCode).toBe(200);
+    expect(audit.json().items[0]?.content).toBe(HIDDEN_SECRET);
   });
 
   it('a participating character may load the conversation via membership', async () => {
