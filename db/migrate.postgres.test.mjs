@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -83,12 +84,16 @@ async function assertLatest(client) {
       and table_name = 'proactive_intents' and column_name in ('claim_token', 'claim_expires_at')) as lease_fields,
     to_regclass('public.contact_invites_creator_idx') is not null as existing_invite_index,
     to_regclass('public.world_events_message_receipt_idx') is not null as message_receipt_index,
+    to_regclass('public.world_event_publications') is not null as publication_table,
+    to_regclass('public.world_event_publication_state') is not null as publication_state,
+    exists (select 1 from pg_trigger where tgname = 'world_events_enqueue_publication'
+      and tgrelid = 'public.world_events'::regclass and tgenabled in ('O', 'A')) as publication_trigger,
     (select count(*)::int from information_schema.columns where table_schema = 'public'
       and table_name = 'conversation_members' and column_name = 'history_after_sequence'
       and data_type = 'integer' and is_nullable = 'YES') as admission_field,
     (select count(*)::int from information_schema.columns where table_schema = 'public'
       and table_name = 'sessions' and column_name in ('access_token_hash', 'user_agent', 'last_seen_at')) as session_fields`;
-  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, block_ownership_table: true, lease_fields: 2, existing_invite_index: true, message_receipt_index: true, admission_field: 1, session_fields: 3 });
+  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, block_ownership_table: true, lease_fields: 2, existing_invite_index: true, message_receipt_index: true, publication_table: true, publication_state: true, publication_trigger: true, admission_field: 1, session_fields: 3 });
   assert.equal((await receipts(client)).length, history.length);
 }
 
@@ -456,7 +461,7 @@ test('upgrades a recorded 0010 without inventing admission boundaries or changin
     (select jsonb_agg(to_jsonb(m) order by id) from messages m) as messages,
     (select jsonb_agg(to_jsonb(e) order by id) from world_events e) as events`;
   const before = [...await snapshot()];
-  assert.match((await cli(url)).stdout, /migrations applied: 1\b/);
+  assert.match((await cli(url)).stdout, new RegExp(`migrations applied: ${history.length - 11}\\b`));
   await assertLatest(client);
   assert.deepEqual([...await snapshot()], before);
   assert.deepEqual((await receipts(client)).slice(0, 11), oldLedger);
@@ -475,4 +480,175 @@ test('upgrades a recorded 0010 without inventing admission boundaries or changin
   assert.deepEqual([...await client`select conversation_id, actor_id, history_after_sequence from conversation_members
     order by conversation_id, actor_id`], boundaries);
   assert.deepEqual([...await snapshot()], before);
+});
+
+test('upgrades recorded 0011 event history and old cursors without rewriting them, and enqueues all future writers', async t => {
+  const { client, url } = await createFixture(t);
+  const folder = await mkdtemp(join(tmpdir(), 'chat-buddy-sync-0011-'));
+  try {
+    const previous = history.slice(0, 12);
+    assert.equal(previous.at(-1).tag, '0011_group_admission_history');
+    await mkdir(join(folder, 'meta'));
+    await writeFile(join(folder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, 12) }));
+    await Promise.all(previous.map(entry => writeFile(join(folder, `${entry.tag}.sql`), entry.sql)));
+    await migrate(drizzle(client), { migrationsFolder: folder });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+
+  const [graph] = await client`insert into social_graphs default values returning id`;
+  const [account] = await client`insert into accounts (display_name) values ('Disposable sync fixture') returning id`;
+  const [actor] = await client`insert into actors (social_graph_id, account_id, type, public_name)
+    values (${graph.id}, ${account.id}, 'human', 'Synthetic sync actor') returning id`;
+  const ids = [
+    'fee00000-0000-4000-8000-000000000001',
+    '11100000-0000-4000-8000-000000000002',
+    '22200000-0000-4000-8000-000000000003',
+  ];
+  const times = ['2026-01-01T00:00:00.123456Z', '2026-01-01T00:00:00.123789Z', '2026-01-01T00:00:00.123789Z'];
+  for (const index of [2, 0, 1]) {
+    await client`insert into world_events
+      (id, social_graph_id, type, actor_id, payload, visibility_policy, occurred_at, idempotency_key)
+      values (${ids[index]}, ${graph.id}, 'native_world_event', ${actor.id},
+        ${JSON.stringify({ fixture: index, nested: { preserve: true } })}::jsonb, '{}'::jsonb,
+        ${times[index]}::timestamptz, ${ids[index]})`;
+  }
+  const legacy = Buffer.from(JSON.stringify({ eventId: ids[2], occurredAt: times[2] })).toString('base64url');
+  await client`insert into sync_cursor (account_id, cursor, updated_at)
+    values (${account.id}, ${legacy}, '2026-01-02T00:00:00.123456Z')`;
+  const snapshot = () => client`select
+    (select jsonb_agg(to_jsonb(e) order by id) from world_events e) as events,
+    (select jsonb_agg(to_jsonb(c) order by account_id) from sync_cursor c) as cursors`;
+  const before = [...await snapshot()];
+  const receiptsBefore = [...await receipts(client)];
+
+  assert.match((await cli(url)).stdout, new RegExp(`migrations applied: ${history.length - 12}\\b`));
+  await assertLatest(client);
+  assert.deepEqual([...await snapshot()], before);
+  assert.deepEqual((await receipts(client)).slice(0, 12), receiptsBefore);
+  const publications = await client`select event_id, position::text from world_event_publications order by position`;
+  assert.deepEqual([...publications].map(row => [row.event_id, row.position]), ids.map((id, index) => [id, String(index + 1)]));
+  const [state] = await client`select id, epoch, last_position::text, legacy_cutover_position::text
+    from world_event_publication_state`;
+  assert.equal(state.id, 1);
+  assert.ok(state.epoch);
+  assert.equal(state.last_position, '3');
+  assert.equal(state.legacy_cutover_position, '3');
+
+  // Raw SQL mimics an older application writer that knows nothing about
+  // publication metadata; its pending row is created in the same tx.
+  const late = randomUUID();
+  await client`insert into world_events (id, social_graph_id, actor_id, type, occurred_at, idempotency_key)
+    values (${late}, ${graph.id}, ${actor.id}, 'native_world_event', '2020-01-01T00:00:00.000001Z', ${late})`;
+  const [pending] = await client`select event_id, position from world_event_publications where event_id = ${late}`;
+  assert.deepEqual({ ...pending }, { event_id: late, position: null });
+  const aborted = randomUUID();
+  await assert.rejects(client.begin(async tx => {
+    await tx`insert into world_events (id, social_graph_id, actor_id, type, idempotency_key)
+      values (${aborted}, ${graph.id}, ${actor.id}, 'native_world_event', ${aborted})`;
+    throw new Error('disposable rollback');
+  }), /disposable rollback/);
+  assert.equal((await client`select * from world_event_publications where event_id = ${aborted}`).length, 0);
+  assert.equal((await client`select * from world_events where id = ${aborted}`).length, 0);
+
+  // The persistent counter cannot regress when a retained event is erased.
+  await client`delete from world_events where id = ${ids[2]}`;
+  assert.equal((await client`select * from world_event_publications where event_id = ${ids[2]}`).length, 0);
+  assert.deepEqual({ ...(await client`select id, epoch, last_position::text, legacy_cutover_position::text
+    from world_event_publication_state`)[0] }, { ...state });
+
+  await assert.rejects(client`update world_event_publications set position = 0 where event_id = ${late}`, { code: '23514' });
+  await assert.rejects(client`update world_event_publications set position = 1 where event_id = ${late}`, { code: '23505' });
+  await assert.rejects(client`update world_event_publication_state set last_position = 2`, { code: '23514' });
+  const after = [...await snapshot()];
+  const ledger = [...await receipts(client)];
+  const positionsBefore = [...await client`select event_id, position::text from world_event_publications order by event_id`];
+  assert.match((await cli(url)).stdout, /migrations applied: 0\b/);
+  assert.deepEqual([...await snapshot()], after);
+  assert.deepEqual([...await receipts(client)], ledger);
+  assert.deepEqual([...await client`select event_id, position::text from world_event_publications order by event_id`], positionsBefore);
+
+  // A drifted trigger or missing enqueue must be visible to the migration
+  // preflight, not silently allow a future sync delivery gap.
+  await client`alter table world_events disable trigger world_events_enqueue_publication`;
+  await assert.rejects(cli(url), /sync publication trigger drift/);
+  await client`alter table world_events enable trigger world_events_enqueue_publication`;
+  await client`delete from world_event_publications where event_id = ${late}`;
+  await assert.rejects(cli(url), /sync publication state drift/);
+  await client`insert into world_event_publications (event_id, occurred_at)
+    select id, occurred_at from world_events where id = ${late}`;
+  assert.match((await cli(url)).stdout, /migrations applied: 0\b/);
+  assert.deepEqual([...await receipts(client)], ledger);
+});
+
+test('0012 waits for an in-flight old writer and installs enqueue without a publication gap', async t => {
+  const { client, url } = await createFixture(t);
+  const folder = await mkdtemp(join(tmpdir(), 'chat-buddy-sync-writer-0011-'));
+  try {
+    const previous = history.slice(0, 12);
+    assert.equal(previous.at(-1).tag, '0011_group_admission_history');
+    await mkdir(join(folder, 'meta'));
+    await writeFile(join(folder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, 12) }));
+    await Promise.all(previous.map(entry => writeFile(join(folder, `${entry.tag}.sql`), entry.sql)));
+    await migrate(drizzle(client), { migrationsFolder: folder });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+
+  const [graph] = await client`insert into social_graphs default values returning id`;
+  const [actor] = await client`insert into actors (social_graph_id, type, public_name)
+    values (${graph.id}, 'human', 'Disposable in-flight writer') returning id`;
+  const eventId = randomUUID();
+  const writer = postgres(url, { max: 1 });
+  let ready;
+  let release;
+  let pid;
+  const inserted = new Promise(resolve => { ready = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const oldWrite = writer.begin(async tx => {
+    await tx`insert into world_events (id, social_graph_id, actor_id, type, idempotency_key)
+      values (${eventId}, ${graph.id}, ${actor.id}, 'native_world_event', ${eventId})`;
+    const [backend] = await tx`select pg_backend_pid() as pid`;
+    pid = backend.pid;
+    ready();
+    await held;
+  });
+  let migration;
+  try {
+    await Promise.race([inserted, oldWrite.then(() => { throw new Error('Writer released unexpectedly'); })]);
+    let outcome;
+    migration = cli(url);
+    const observed = migration.then(value => { outcome = value; }, error => { outcome = error; });
+    let waited = false;
+    // Observe the real catalog lock rather than assume a sleep is enough
+    // for a separately launched migration process to reach its DDL.
+    for (let attempt = 0; attempt < 150; attempt++) {
+      const [row] = await client`select exists (
+        select 1 from pg_stat_activity where datname = current_database()
+          and ${pid} = any(pg_blocking_pids(pid))
+      ) as blocked`;
+      if (row.blocked) { waited = true; break; }
+      if (outcome !== undefined) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(waited, true, '0012 must wait for the existing event writer');
+    release();
+    await oldWrite;
+    await observed;
+    assert.match((await migration).stdout, /migrations applied: 1\b/);
+    await assertLatest(client);
+    const [published] = await client`select event_id, position::text from world_event_publications where event_id = ${eventId}`;
+    assert.deepEqual({ ...published }, { event_id: eventId, position: '1' });
+    const afterId = randomUUID();
+    await client`insert into world_events (id, social_graph_id, actor_id, type, idempotency_key)
+      values (${afterId}, ${graph.id}, ${actor.id}, 'native_world_event', ${afterId})`;
+    const [pending] = await client`select event_id, position from world_event_publications where event_id = ${afterId}`;
+    assert.deepEqual({ ...pending }, { event_id: afterId, position: null });
+    const [state] = await client`select last_position::text, legacy_cutover_position::text from world_event_publication_state`;
+    assert.deepEqual({ ...state }, { last_position: '1', legacy_cutover_position: '1' });
+  } finally {
+    release();
+    await Promise.allSettled([oldWrite, migration]);
+    await writer.end();
+  }
 });

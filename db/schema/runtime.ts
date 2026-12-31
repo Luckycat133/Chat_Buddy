@@ -1,7 +1,10 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
+  check,
   doublePrecision,
+  integer,
   index,
   jsonb,
   pgTable,
@@ -206,6 +209,42 @@ export const worldEvents = pgTable(
       .where(sql`${table.type} IN ('message_sent', 'proactive_message_sent')`),
   }),
 );
+
+/**
+ * Internal, commit-safe publication metadata. An INSERT trigger enqueues
+ * every world event in its own transaction without acquiring a global lock.
+ * A sync publisher later orders only already committed pending events.
+ * The event log itself remains immutable; no publication rank is public.
+ */
+export const worldEventPublications = pgTable('world_event_publications', {
+  eventId: uuid('event_id').primaryKey()
+    .references(() => worldEvents.id, { onDelete: 'cascade' }),
+  // Keep the immutable event's original sort key in the internal queue,
+  // so a bounded publication can seek by pending order instead of sorting
+  // an entire global backlog on every poll.
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+  position: bigint('position', { mode: 'bigint' }),
+}, table => [
+  uniqueIndex('world_event_publications_position_idx').on(table.position),
+  index('world_event_publications_pending_idx').on(table.occurredAt, table.eventId)
+    .where(sql`${table.position} IS NULL`),
+  index('world_event_publications_legacy_order_idx').on(table.occurredAt, table.eventId),
+  check('world_event_publications_positive', sql`${table.position} > 0`),
+]);
+
+/** The singleton row is locked only by publishers, never event writers.
+ * Last position is not reused even when a published event is later erased.
+ * Cutover keeps old opaque time cursor semantics without a forced replay. */
+export const worldEventPublicationState = pgTable('world_event_publication_state', {
+  id: integer('id').primaryKey(),
+  epoch: uuid('epoch').notNull().defaultRandom(),
+  lastPosition: bigint('last_position', { mode: 'bigint' }).notNull(),
+  legacyCutoverPosition: bigint('legacy_cutover_position', { mode: 'bigint' }).notNull(),
+}, table => [
+  check('world_event_publication_state_singleton', sql`${table.id} = 1`),
+  check('world_event_publication_state_range', sql`
+    ${table.legacyCutoverPosition} >= 0 AND ${table.lastPosition} >= ${table.legacyCutoverPosition}`),
+]);
 
 export const syncCursor = pgTable('sync_cursor', {
   accountId: uuid('account_id')

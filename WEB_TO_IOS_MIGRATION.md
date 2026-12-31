@@ -164,6 +164,28 @@ rewritten. A previously decided invitation keeps its original receipt, but a
 pending invitation into an inactive conversation or withdrawn membership
 cannot change that state.
 
+## Commit-safe delta cursor compatibility
+
+`GET /v1/sync` retains the existing paths, upsert/tombstone shapes and opaque
+string cursor. Keep a separate cursor for each account/device and commit the
+entire page before persisting its returned cursor. Do not parse, recreate or
+sort the token; delivery order now follows internal publication order, while
+`payload.occurredAt` remains the event's occurrence time. An event committing
+late with an earlier occurrence time is still delivered. The same-account
+retry preserves the authorized published prefix and returns the same token
+for the same final position; an empty page preserves its incoming cursor.
+
+A pre-0012 time cursor continues from its old historical boundary without
+automatically replaying older records or clearing the client's cache. Only
+an explicit request without a cursor starts a complete replay, suitable
+for intentional reconciliation by immutable event IDs. An invalid or expired
+new cursor returns 422; require explicit reconciliation before resetting
+rather than blindly deleting cached data. Current permissions are applied to
+every response, and the new cursor does not confer access to revoked history.
+See [0012 deployment and limitations](docs/CLOUD_MIGRATIONS.md#0012-commit-safe-delta-publication).
+The existing Web client already handles opaque cursors; native iOS cache
+and projection acceptance is not implied by the cloud tests.
+
 ## Contact lifecycle compatibility
 
 The Web/iOS contact API keeps the existing route paths and receipt fields.

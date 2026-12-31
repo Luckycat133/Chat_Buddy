@@ -1,10 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { fileURLToPath } from 'node:url';
-import postgres from 'postgres';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
-import { createDatabase, type Database } from '../../db/index.js';
+import type { Database } from '../../db/index.js';
 import {
   actors, conversationMembers, conversations, groupInvitations, messages, worldEvents,
 } from '../../db/schema.js';
@@ -16,6 +13,7 @@ import { compilePrompt } from '../runtime/prompts/compiler.js';
 import { hasVisibleSource, isPromptScopeCurrent, readPromptAudience } from '../runtime/prompts/privacy.js';
 import { appendConversationMessage, withConversationWrite } from '../services/conversation-writes.js';
 import { seedSocialGraph } from '../test/fixtures.js';
+import { createNativeTestDatabase } from '../test/native-postgres.js';
 import { closeTestDatabase, createTestDatabase, type TestDatabase } from '../test/pglite.js';
 import type * as ModelGateway from '../services/model-gateway.js';
 
@@ -37,31 +35,9 @@ beforeAll(async () => {
   vi.stubEnv('LOG_LEVEL', 'silent');
   resetServerEnvForTests();
   if (nativeUrl) {
-    // A native run creates its own disposable database; never write tests
-    // into the CI seed database or an existing application database.
-    const url = new URL(nativeUrl);
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
-      throw new Error('Use a disposable loopback PostgreSQL fixture');
-    }
-    const admin = postgres(url.href, { max: 1 });
-    const name = `cb_group_history_${newId<string>().replaceAll('-', '')}`;
-    try {
-      await admin`create database ${admin(name)}`;
-    } catch (error) {
-      await admin.end();
-      throw error;
-    }
-    url.pathname = `/${name}`;
-    db = createDatabase({ databaseUrl: url.href });
-    closeFixture = async () => {
-      try {
-        await db.$client.end();
-        await admin`drop database ${admin(name)} with (force)`;
-      } finally {
-        await admin.end();
-      }
-    };
-    await migrate(db, { migrationsFolder: fileURLToPath(new URL('../../db/migrations', import.meta.url)) });
+    const fixture = await createNativeTestDatabase(nativeUrl);
+    db = fixture.db;
+    closeFixture = fixture.close;
   } else {
     const fixture = await createTestDatabase();
     db = fixture.db as unknown as Database;

@@ -102,6 +102,43 @@ async function verifySchema(query: MigrationQuery, snapshot: Snapshot, nullableB
     enums.map(row => `${row.name}: ${row.labels.join(',')}`),
     Object.values(snapshot.enums).map(type => `${type.name}: ${type.values.join(',')}`),
   );
+
+  // Unlike an ordinary index, the publication trigger is part of the
+  // delivery guarantee. A schema-compatible but disabled/missing trigger
+  // would silently stop enqueueing new committed events.
+  if (Object.values(snapshot.tables).some(table => table.name === 'world_event_publications')) {
+    const [trigger] = await query<{ enabled: boolean }>(`
+      select exists (
+        select 1 from pg_catalog.pg_trigger t
+        join pg_catalog.pg_proc p on p.oid = t.tgfoid
+        join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+        where t.tgrelid = 'public.world_events'::regclass
+          and t.tgname = 'world_events_enqueue_publication'
+          and not t.tgisinternal and t.tgenabled in ('O', 'A')
+          and t.tgtype = 5 -- AFTER INSERT FOR EACH ROW
+          and n.nspname = 'public' and p.proname = 'enqueue_world_event_publication'
+          and p.prorettype = 'trigger'::regtype
+      ) as enabled
+    `);
+    if (!trigger?.enabled) {
+      throw new Error('Refusing migration: sync publication trigger drift.');
+    }
+    const [state] = await query<{ sound: boolean; incomplete: boolean }>(`
+      select
+        (select count(*) = 1 from public.world_event_publication_state
+          where id = 1 and legacy_cutover_position >= 0 and last_position >= legacy_cutover_position
+            and last_position >= (select coalesce(max(position), 0)
+              from public.world_event_publications)) as sound,
+        exists (
+          select 1 from public.world_events e
+          left join public.world_event_publications p on p.event_id = e.id
+          where p.event_id is null or p.occurred_at is distinct from e.occurred_at
+        ) as incomplete
+    `);
+    if (!state?.sound || state.incomplete) {
+      throw new Error('Refusing migration: sync publication state drift. Reconcile a backup before resuming sync.');
+    }
+  }
 }
 
 /**

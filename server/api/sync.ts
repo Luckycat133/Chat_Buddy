@@ -1,25 +1,23 @@
 import type { FastifyInstance } from 'fastify';
-import { and, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
-import { worldEvents } from '../../db/schema.js';
-import { decodeCursor, encodeCursor, INITIAL_SYNC_CURSOR } from '../services/sync-cursor.js';
-import { contactEventParticipant, conversationEventVisible, eventParticipantsVisible, proactiveIntentEventParticipant } from '../services/conversation-event-visibility.js';
+import { worldEventPublications, worldEventPublicationState, worldEvents } from '../../db/schema.js';
+import { decodeCursor, encodePublishedCursor, INITIAL_SYNC_CURSOR, openPublishedPosition } from '../services/sync-cursor.js';
+import { publishSyncEvents, syncEventScope } from '../services/sync-publication.js';
+import { serverEnv } from '../config.js';
 import { requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 
 /**
- * Delta sync endpoint per DOMAIN_ARCHITECTURE §13.
+ * Delta sync per DOMAIN_ARCHITECTURE §13. Only committed events receive a
+ * monotonically allocated publication position. Display/occurrence time is
+ * unchanged, but a late commit can never appear behind a published cursor.
+ * The client advances only after its own successful cache commit.
  *
- * The server returns a monotonically ordered envelope of upserts and
- * tombstones; the client advances its cursor only after a successful
- * commit to its local cache. A missing cursor starts from the beginning
- * of its visible stream; another device's reads never advance it.
- *
- * Cursor format: opaque base64url-encoded JSON `{ "eventId": "uuid",
- * "occurredAt": "iso" }`. Sorting by `occurred_at ASC, id ASC` is
- * total even across clock skew and DST gaps; the JSON envelope keeps
- * the cursor opaque so future changes do not break older clients.
+ * Legacy event-time cursors keep their exact pre-cutover boundary; no
+ * implicit replay, cache reset or account-wide server cursor is introduced.
+ * Subsequent nonempty pages return an opaque, account-bound position.
  */
 export function registerSyncRoutes(app: FastifyInstance): void {
   app.get(
@@ -27,9 +25,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const accountId = request.requestContext.accountId;
-      const actorId = request.requestContext.actorId;
-      const graphId = request.requestContext.socialGraphId;
+      const { accountId, actorId, socialGraphId: graphId } = request.requestContext;
       if (!accountId || !actorId || !graphId) {
         throw new ApiError(
           ApiErrorCodes.Forbidden,
@@ -37,54 +33,48 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         );
       }
 
-      // H4: query params are validated (aligned with the moments routes):
-      // garbage cursors and out-of-range limits must fail with 422 instead
-      // of silently producing a broken predicate or a 500 deep in the DB
-      // layer.
-      const query = z
-        .object({
-          cursor: z
-            .string()
-            .max(512)
-            .regex(/^[A-Za-z0-9_-]+$/, 'cursor must be base64url')
-            .optional(),
-          limit: z.coerce.number().int().min(1).max(500).default(500),
-        })
-        .parse(request.query ?? {});
-      const queryCursorState = query.cursor ? decodeCursor(query.cursor) : null;
-      if (query.cursor && !queryCursorState) {
-        throw new ApiError(
-          ApiErrorCodes.ValidationFailed,
-          'cursor is not a valid sync cursor',
-        );
+      const query = z.object({
+        cursor: z.string().max(512).regex(/^[A-Za-z0-9_-]+$/, 'cursor must be base64url').optional(),
+        limit: z.coerce.number().int().min(1).max(500).default(500),
+      }).parse(request.query ?? {});
+      const since = decodeCursor(query.cursor);
+      if (query.cursor && !since) throw invalidCursor();
+
+      const [state] = await db.select().from(worldEventPublicationState)
+        .where(eq(worldEventPublicationState.id, 1));
+      if (!state) throw new Error('Sync publication state unavailable');
+      const owner = { accountId, actorId, graphId, epoch: state.epoch };
+      const secret = serverEnv().SESSION_SIGNING_KEY;
+      let position = 0n;
+      if (since?.version === 2) {
+        const decoded = openPublishedPosition(since, owner, secret);
+        if (decoded === null || decoded > state.lastPosition) throw invalidCursor();
+        position = decoded;
       }
 
-      // No server-side read receipt can prove a particular client committed
-      // its local cache. Resume only from the caller's explicit durable cursor.
-      const previousCursor = query.cursor;
-      const since = queryCursorState;
-
-      // C1 fix: bind the cursor as an ISO-8601 string with an explicit
-      // ::timestamptz cast. Handing a JS `Date` instance to the raw sql
-      // template bypasses Drizzle's column mappers, and the resulting
-      // driver bind failure poisons the connection-level prepared
-      // statement cache — the first /v1/sync call succeeds but every
-      // later one on that connection fails. String + cast never hits
-      // that path and keeps the comparison server-side.
-      const baseWhere = since && previousCursor !== INITIAL_SYNC_CURSOR
-        ? sql`(${worldEvents.occurredAt}, ${worldEvents.id}) > (${since.occurredAt}::timestamptz, ${since.eventId}::uuid)`
-        : sql`TRUE`;
-
-      // Graph-wide events retain their graph scope; private contact receipts
-      // reach their actual participants across graphs. Conversations use
-      // current membership/admission and explicit invitation checks.
-      const inAuthorizedScope = sql`(
-        ${worldEvents.conversationId} IS NOT NULL OR ${worldEvents.socialGraphId} = ${graphId}
-        OR ${contactEventParticipant(actorId)} OR ${proactiveIntentEventParticipant(actorId)}
-      )`;
-
-      const events = await db
-        .select({
+      // Internal delivery metadata is safely assigned before the projection.
+      // This transaction never holds client/auth locks or waits on a writer
+      // to commit an event. Other publishers cannot overtake each other.
+      await publishSyncEvents(db, actorId, graphId, query.limit);
+      const scope = syncEventScope(actorId, graphId);
+      const page = await db.transaction(async tx => {
+        let after = position;
+        if (since?.version === 1 && query.cursor !== INITIAL_SYNC_CURSOR) {
+          // Backfill is ordered exactly as the old API, including PostgreSQL
+          // microseconds. Post-upgrade rows all lie above this fixed boundary
+          // even when their occurred_at is older than the legacy cursor.
+          const [legacy] = await tx.select({ position: worldEventPublications.position })
+            .from(worldEventPublications)
+            .where(and(
+              lte(worldEventPublications.position, state.legacyCutoverPosition),
+              sql`(${worldEventPublications.occurredAt}, ${worldEventPublications.eventId}) <= (${since.occurredAt}::timestamptz, ${since.eventId}::uuid)`,
+            ))
+            .orderBy(desc(worldEventPublications.occurredAt), desc(worldEventPublications.eventId))
+            .limit(1);
+          after = legacy?.position ?? 0n;
+        }
+        return tx.select({
+          position: worldEventPublications.position,
           id: worldEvents.id,
           socialGraphId: worldEvents.socialGraphId,
           type: worldEvents.type,
@@ -94,58 +84,54 @@ export function registerSyncRoutes(app: FastifyInstance): void {
           momentId: worldEvents.momentId,
           payload: worldEvents.payload,
           visibilityPolicy: worldEvents.visibilityPolicy,
-          // JS Date loses the last three digits of a PostgreSQL timestamp.
-          // Keep the exact sort key for paging, not for the public event payload.
+          // Keep exact timestamp precision in the cursor while preserving
+          // the existing millisecond public event representation.
           occurredAt: sql<string>`to_char(${worldEvents.occurredAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
           causedByEventId: worldEvents.causedByEventId,
           idempotencyKey: worldEvents.idempotencyKey,
-        })
-        .from(worldEvents)
-        .where(
-          and(
-            baseWhere,
-            conversationEventVisible(actorId),
-            eventParticipantsVisible(actorId),
-            inAuthorizedScope,
-          ),
-        )
-        .orderBy(worldEvents.occurredAt, worldEvents.id)
-        .limit(query.limit);
+        }).from(worldEventPublications)
+          .innerJoin(worldEvents, eq(worldEvents.id, worldEventPublications.eventId))
+          .where(and(gt(worldEventPublications.position, after), scope))
+          .orderBy(worldEventPublications.position)
+          .limit(query.limit + 1);
+      }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-      const upserts = events.map((e) => ({
+      const events = page.slice(0, query.limit);
+      const upserts = events.map(({ position: _internalPosition, ...event }) => ({
         table: 'world_events',
-        id: e.id,
-        payload: { ...e, occurredAt: new Date(e.occurredAt).toISOString() },
+        id: event.id,
+        payload: { ...event, occurredAt: new Date(event.occurredAt).toISOString() },
       }));
 
-      const tombstones = events
-        .filter((e) => isTombstone(e.type))
-        .map((e) => ({
-          table: 'world_events',
-          id: e.id,
-          deletedAt: new Date(e.occurredAt).toISOString(),
-        }));
+      const tombstones = events.filter(e => isTombstone(e.type)).map(e => ({
+        table: 'world_events',
+        id: e.id,
+        deletedAt: new Date(e.occurredAt).toISOString(),
+      }));
 
-      const lastEvent = events.at(-1);
-      const nextCursor = lastEvent
-        ? encodeCursor(lastEvent.id, lastEvent.occurredAt)
-        : (since && previousCursor ? previousCursor : INITIAL_SYNC_CURSOR);
+      const last = events.at(-1);
+      let cursor = query.cursor ?? INITIAL_SYNC_CURSOR;
+      if (last) {
+        if (last.position === null) throw new Error('Unpublished sync event');
+        cursor = encodePublishedCursor({ eventId: last.id, occurredAt: last.occurredAt }, last.position, owner, secret);
+      }
 
       return {
-        cursor: nextCursor,
+        cursor,
         upserts,
         tombstones,
         serverTime: new Date().toISOString(),
-        hasMore: events.length === query.limit,
+        hasMore: page.length > query.limit,
       };
     },
   );
 }
 
+function invalidCursor() {
+  return new ApiError(ApiErrorCodes.ValidationFailed,
+    'Invalid or expired sync cursor; restart explicitly without a cursor');
+}
+
 function isTombstone(eventType: string): boolean {
-  return (
-    eventType === 'friendship_deleted' ||
-    eventType === 'actor_blocked' ||
-    eventType === 'group_left'
-  );
+  return eventType === 'friendship_deleted' || eventType === 'actor_blocked' || eventType === 'group_left';
 }

@@ -49,6 +49,17 @@ describe('CloudClient conversation and media methods', () => {
     expect(second.hasMore).toBe(false);
   });
 
+  it('passes versioned publication cursors through the unchanged opaque sync contract', async () => {
+    const opaque = 'eyJldmVudElkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwib2NjdXJyZWRBdCI6IjIwMjYtMDktMjVUMDY6MDA6MDAuMDAwMDAxWiIsInZlcnNpb24iOjIsInB1YmxpY2F0aW9uIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIn0';
+    const page = { cursor: opaque, upserts: [], tombstones: [], serverTime: '2026-09-25T06:00:00.000Z', hasMore: false };
+    const fetchImpl = vi.fn().mockResolvedValueOnce(jsonResponse(page)).mockResolvedValueOnce(jsonResponse(page));
+    const client = new CloudClient({ baseUrl: 'https://cloud.example', getAccessToken: () => 'token', fetchImpl });
+    const first = await client.deltaSync(null);
+    expect(first.cursor).toBe(opaque);
+    expect(await client.deltaSync(first.cursor)).toEqual(page);
+    expect(fetchImpl.mock.calls[1]?.[0]).toBe(`https://cloud.example/v1/sync?cursor=${encodeURIComponent(opaque)}`);
+  });
+
   it('loads and sends conversation messages through the authenticated API', async () => {
     const fetchImpl = vi
       .fn()
