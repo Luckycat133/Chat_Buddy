@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { worldEvents } from '../../db/schema.js';
 import { decodeCursor, encodeCursor, INITIAL_SYNC_CURSOR } from '../services/sync-cursor.js';
+import { conversationEventVisible, eventParticipantsVisible } from '../services/conversation-event-visibility.js';
 import { requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 
@@ -74,40 +75,11 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         ? sql`(${worldEvents.occurredAt}, ${worldEvents.id}) > (${since.occurredAt}::timestamptz, ${since.eventId}::uuid)`
         : sql`TRUE`;
 
-      // Hidden AI conversations are invisible to human sync: events bound to
-      // one are dropped entirely (payload included) so no enumeration
-      // identifier survives in the envelope.
-      const notHiddenConversation = sql`(
-        ${worldEvents.conversationId} IS NULL
-        OR NOT EXISTS (
-          SELECT 1 FROM conversations hidden_conv
-          WHERE hidden_conv.id = ${worldEvents.conversationId}
-            AND (hidden_conv.type = 'hidden_ai_direct' OR hidden_conv.status <> 'active')
-        )
-      )`;
-
-      // Participant-restricted events are private to the listed actors even
-      // when those actors share a social graph. Graph-scoped/public events
-      // keep the existing projection behavior.
-      const visibleToActor = sql`(
-        NOT (${worldEvents.visibilityPolicy} ? 'participants')
-        OR ${worldEvents.visibilityPolicy}->'participants' ? ${actorId}
-      )`;
-
-      // Conversation events belong to the conversation's graph. An active
-      // participant may have joined from another graph; unrelated actors in
-      // the owning graph have no basis for receiving that event.
+      // Non-conversation events retain their graph scope. Conversation-bound
+      // events are instead scoped to actual membership/admission and explicit
+      // invitations, including cross-graph invitees.
       const inAuthorizedScope = sql`(
-        CASE WHEN ${worldEvents.visibilityPolicy} ? 'conversation' THEN EXISTS (
-          SELECT 1 FROM conversations event_conv
-          JOIN conversation_members cm ON cm.conversation_id = event_conv.id
-          WHERE event_conv.id = ${worldEvents.conversationId}
-            AND event_conv.id::text = ${worldEvents.visibilityPolicy}->>'conversation'
-            AND event_conv.status = 'active'
-            AND cm.actor_id = ${actorId}
-            AND cm.status = 'active'
-            AND (event_conv.type <> 'group' OR cm.joined_at <= ${worldEvents.occurredAt})
-        ) ELSE ${worldEvents.socialGraphId} = ${graphId} END
+        ${worldEvents.conversationId} IS NOT NULL OR ${worldEvents.socialGraphId} = ${graphId}
       )`;
 
       const events = await db
@@ -131,8 +103,8 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         .where(
           and(
             baseWhere,
-            notHiddenConversation,
-            visibleToActor,
+            conversationEventVisible(actorId),
+            eventParticipantsVisible(actorId),
             inAuthorizedScope,
           ),
         )

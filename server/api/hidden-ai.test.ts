@@ -243,6 +243,31 @@ describe('human endpoints never surface hidden_ai_direct', () => {
     }
   });
 
+  it('keeps legacy account export and recent events free of hidden conversation identifiers', async () => {
+    await db.insert(conversationMembers).values({
+      conversationId: scene.hiddenConvId, actorId: scene.humanId, status: 'active', joinedAt: new Date(),
+    });
+    const [normal] = await db.select().from(conversations).where(eq(conversations.id, scene.normalConvId));
+    await db.insert(worldEvents).values({
+      id: newId<string>(), socialGraphId: normal!.socialGraphId, type: 'native_world_event',
+      actorId: scene.humanId, conversationId: scene.hiddenConvId, visibilityPolicy: {},
+      idempotencyKey: 'stale-hidden-event-for-human', payload: { hiddenBody: HIDDEN_SECRET },
+    });
+    const account = await app.inject({ method: 'GET', url: '/v1/account/export', headers: auth(humanToken) });
+    expect(account.statusCode).toBe(200);
+    expect.soft(account.json().conversations.map((item: { conversationId: string }) => item.conversationId)).toEqual([scene.normalConvId]);
+    expect.soft(account.json().conversationsMeta.map((item: { id: string }) => item.id)).toEqual([scene.normalConvId]);
+    expect.soft(account.body).not.toContain(scene.hiddenConvId);
+
+    for (const url of ['/v1/sync', '/v1/world-events', '/v1/account/backup/live']) {
+      const res = await app.inject({ method: 'GET', url, headers: auth(humanToken) });
+      expect(res.statusCode).toBe(200);
+      expect(res.body).not.toContain(scene.hiddenConvId);
+      expect(res.body).not.toContain(HIDDEN_SECRET);
+      expect(res.body).toContain(scene.normalConvId);
+    }
+  });
+
   it('POST messages into a hidden conversation is rejected for humans', async () => {
     const res = await app.inject({
       method: 'POST',

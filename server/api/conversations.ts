@@ -12,7 +12,7 @@ import {
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
-import { findRelationship } from './social.js';
+import { findRelationship } from './social-identity.js';
 import {
   ConversationType,
   ConversationMemberStatus,

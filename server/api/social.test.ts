@@ -12,6 +12,7 @@ import {
   actors,
   contactInvites,
   conversationMembers,
+  conversations,
   groupInvitations,
   relationships,
   worldEvents,
@@ -431,6 +432,48 @@ describe('group invitation concurrency', () => {
       eq(worldEvents.conversationId, id), eq(worldEvents.type, 'group_invitation_sent'),
     ));
     expect(events).toHaveLength(1);
+  });
+
+  it('keeps pending invitation decisions inert while a group is unavailable or membership is withdrawn', async () => {
+    const { id } = await setupGroup();
+    const [invitation] = await db.select().from(groupInvitations).where(and(
+      eq(groupInvitations.conversationId, id), eq(groupInvitations.inviteeActorId, actorBId),
+    ));
+    const membershipWhere = and(eq(conversationMembers.conversationId, id), eq(conversationMembers.actorId, actorBId));
+    const decide = () => app.inject({
+      method: 'POST', url: `/v1/invitations/${invitation!.id}/decision`, headers: auth(tokenB),
+      payload: { decision: 'accepted' },
+    });
+    const assertPending = async () => {
+      const [current] = await db.select().from(groupInvitations).where(eq(groupInvitations.id, invitation!.id));
+      expect(current?.status).toBe('pending');
+      const events = await db.select().from(worldEvents).where(and(
+        eq(worldEvents.conversationId, id), eq(worldEvents.type, 'group_invitation_decided'),
+      ));
+      expect(events).toEqual([]);
+    };
+    await db.update(conversations).set({ status: 'deleted' }).where(eq(conversations.id, id));
+    expect((await decide()).statusCode).toBe(409);
+    await assertPending();
+    expect((await db.select().from(conversationMembers).where(membershipWhere))[0]?.status).toBe('invited');
+    await db.update(conversations).set({ status: 'active' }).where(eq(conversations.id, id));
+    await db.update(conversationMembers).set({ status: 'removed' }).where(membershipWhere);
+    expect((await decide()).statusCode).toBe(409);
+    await assertPending();
+    await db.update(conversationMembers).set({ status: 'invited' }).where(membershipWhere);
+    const [blocked] = await db.insert(relationships).values({
+      socialGraphId: graphId, actorAId: actorAId, actorBId: actorBId, state: 'blocked',
+      initiatedBy: actorAId,
+    }).returning({ id: relationships.id });
+    expect((await decide()).statusCode).toBe(403);
+    await assertPending();
+    await db.update(relationships).set({ state: 'accepted' }).where(eq(relationships.id, blocked!.id));
+    const accepted = await decide();
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toMatchObject({ status: 'accepted', idempotent: false });
+    await db.update(conversations).set({ status: 'deleted' }).where(eq(conversations.id, id));
+    // Existing receipts remain immutable; never rerun a membership transition.
+    expect((await decide()).json()).toMatchObject({ status: 'accepted', idempotent: true });
   });
 
   it('concurrent contradictory decisions apply only the first and preserve its receipt', async () => {

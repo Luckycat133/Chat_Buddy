@@ -34,10 +34,16 @@ export function proveRetainedArchive(
   for (const row of original) {
     const m = archived.get(row.id);
     const projected = portableMessagePayload(row);
+    // The live export redacts missing, deleted, foreign and forward targets.
+    // The retained read contains exactly the undeleted rows of this thread.
+    // Compare the same projected ID without changing the stored reply link.
+    const projectedReplyId = row.replyToMessageId !== null
+      && (sequenceById.get(row.replyToMessageId) ?? Number.POSITIVE_INFINITY) < row.sequence
+      ? row.replyToMessageId
+      : null;
     if (!m || !projected || !memberIds.has(row.senderActorId) || m.senderActorId !== row.senderActorId ||
         row.sequence < 1 || row.sequence !== m.sequence || row.createdAt.toISOString() !== m.createdAt ||
-        (row.editedAt?.toISOString() ?? null) !== m.editedAt || row.replyToMessageId !== m.replyToMessageId ||
-        (row.replyToMessageId !== null && (sequenceById.get(row.replyToMessageId) ?? Number.POSITIVE_INFINITY) >= row.sequence) ||
+        (row.editedAt?.toISOString() ?? null) !== m.editedAt || projectedReplyId !== m.replyToMessageId ||
         m.content !== row.content || m.kind !== row.kind || m.status !== row.status || row.content.length > 32_000 ||
         (row.kind === 'system' && row.senderActorId === actorId) ||
         occurrence.get(m.id) !== 1 || digest(canonical(projected.payload)) !== digest(canonical(m.structuredPayload)) ||

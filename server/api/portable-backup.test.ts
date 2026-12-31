@@ -291,6 +291,54 @@ it('keeps reply targets in visible history, including retries after a target is 
   expect(await db.select().from(worldEvents).where(eq(worldEvents.conversationId, group))).toHaveLength(1);
 });
 
+it('reopens an exact private export containing a redacted parent without restoring hidden data', async () => {
+  const owner = await seedSocialGraph(fixture.db);
+  const access = (await issueTokens(db, owner.accountId)).accessToken;
+  const cid = randomUUID();
+  await db.insert(conversations).values({
+    id: cid, type: 'direct', socialGraphId: owner.graphId, createdByActorId: owner.humanActorId,
+  });
+  await db.insert(conversationMembers).values({
+    conversationId: cid, actorId: owner.humanActorId, status: 'active',
+  });
+  const tombstone = randomUUID(), retained = randomUUID(), chain = randomUUID();
+  const base = { conversationId: cid, senderActorId: owner.humanActorId, kind: 'text' as const };
+  await db.insert(messages).values([
+    { ...base, id: tombstone, sequence: 1, content: 'deleted parent', clientIdempotencyKey: tombstone, deletedAt: new Date() },
+    { ...base, id: retained, sequence: 2, content: 'retained child', clientIdempotencyKey: retained, replyToMessageId: tombstone },
+    { ...base, id: chain, sequence: 3, content: 'retained reply', clientIdempotencyKey: chain, replyToMessageId: retained },
+  ]);
+  const exported = await download(access, '/live');
+  expect(exported.statusCode).toBe(200);
+  expect(exported.body).not.toContain(tombstone);
+  const archive = PortableBackupSchema.parse(exported.json());
+  expect(archive.cloudAccount!.conversations[0]!.messages.map(row => row.replyToMessageId)).toEqual([null, retained]);
+  expect((await upload(access, exported.body)).statusCode).toBe(200);
+  await db.update(conversations).set({ status: 'deleted' }).where(eq(conversations.id, cid));
+  const post = (step: string, payload: object) => app.inject({
+    method: 'POST', url: endpoint + '/merge/' + step + '?rebuild=1', headers: auth(access), payload,
+  });
+  const forged = structuredClone(archive);
+  forged.cloudAccount!.conversations[0]!.messages[0]!.replyToMessageId = tombstone;
+  expect((await upload(access, JSON.stringify(forged))).statusCode).toBe(200);
+  expect((await post('preview', {})).json().restoredConversationIds).toEqual([]);
+  expect((await upload(access, exported.body)).statusCode).toBe(200);
+  const preview = (await post('preview', {})).json();
+  expect(preview.restoredConversationIds).toEqual([cid]);
+  expect(preview.counts.messages).toEqual({ insert: 2, skip: 0, conflict: 0 });
+  const result = await post('commit', { previewToken: preview.previewToken, confirm: true });
+  expect(result.statusCode).toBe(200);
+  expect(result.json().affectedConversationStarts).toEqual({ [cid]: 2 });
+  const live = await app.inject({ method: 'GET', url: `/v1/conversations/${cid}/messages`, headers: auth(access) });
+  expect(live.statusCode).toBe(200);
+  expect(live.body).not.toContain(tombstone);
+  expect(live.json().items.map((row: { id: string; replyToMessageId: string | null }) => [row.id, row.replyToMessageId]))
+    .toEqual([[retained, null], [chain, retained]]);
+  expect(await db.select().from(messages).where(eq(messages.conversationId, cid))).toHaveLength(3);
+  expect((await db.select().from(messages).where(eq(messages.id, retained)))[0]?.replyToMessageId).toBe(tombstone);
+  expect((await post('preview', {})).json().counts.messages).toEqual({ insert: 0, skip: 2, conflict: 0 });
+});
+
 it('treats a redacted target in a fresh private export as a no-op, without rewriting its stored reply', async () => {
   const owner = await seedSocialGraph(fixture.db);
   const access = (await issueTokens(db, owner.accountId)).accessToken;

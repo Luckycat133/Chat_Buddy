@@ -433,12 +433,14 @@ describe('same-template identity link in shared groups', () => {
 
   it('concurrent and repeated ensureSameTemplateIdentityLink calls are idempotent and emit one event', async () => {
     const { ensureSameTemplateIdentityLink } = await import('./social-identity.js');
+    const compatibility = await import('./social.js');
+    expect(compatibility.ensureSameTemplateIdentityLink).toBe(ensureSameTemplateIdentityLink);
     const charA = await seedCharacter('米拉（并发甲）', { createdAt: new Date(Date.now() - 10_000) });
     const charB = await seedCharacter('米拉（并发乙）');
 
     const [first, second] = await Promise.all([
       ensureSameTemplateIdentityLink(db as unknown as Database, graphId, charA.actorId, charB.actorId),
-      ensureSameTemplateIdentityLink(db as unknown as Database, graphId, charB.actorId, charA.actorId),
+      compatibility.ensureSameTemplateIdentityLink(db as unknown as Database, graphId, charB.actorId, charA.actorId),
     ]);
     const third = await ensureSameTemplateIdentityLink(
       db as unknown as Database,

@@ -145,3 +145,21 @@ The server recognizes retained conversations marked `deleted` only when they sti
 The retained-row proof runs before reopening and remains read-only. The same
 locked preview/commit transaction still owns eligibility, quota and visibility;
 moving proof code does not change v0.5.6 response fields or tombstone cutoffs.
+
+Live history and the portable export expose a reply identifier only if its
+target is an earlier, undeleted and visible message in the same conversation.
+Reopening a retained private conversation proves this same projection: redacted
+reply targets compare as null, while visible links must still match exactly.
+The stored pointers and tombstoned parent messages are never rewritten or
+revived by that proof.
+
+Conversation-bound events in delta sync and recent activity no longer inherit
+graph-wide visibility. Actual membership and admission gate ordinary history;
+an explicitly addressed proposal or invitation receipt can reach its own
+pending/declined invitee, including across graphs, but grants no pre-admission
+message access. Hidden conversations and orphaned event identifiers are excluded.
+The established invitation type `group_invitation_sent` remains readable by
+the shared schema alongside `group_invited`; no event IDs or stored logs are
+rewritten. A previously decided invitation keeps its original receipt, but a
+pending invitation into an inactive conversation or withdrawn membership
+cannot change that state.

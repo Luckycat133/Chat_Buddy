@@ -17,6 +17,7 @@ export const WorldEventTypes = [
   'identity_linked',
   'group_proposed',
   'group_invited',
+  'group_invitation_sent', // Existing server receipt name retained for compatibility.
   'group_invitation_decided',
   'group_created',
   'group_left',

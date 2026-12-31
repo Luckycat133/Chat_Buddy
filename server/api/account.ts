@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -48,13 +48,17 @@ export function registerAccountRoutes(app: FastifyInstance): void {
       }
       const EXPORT_SECTION_LIMIT = 500;
       const actorId = request.requestContext.actorId;
-      const [convoMemberships, friendReqs, rels, myMoments, myMems] =
+      const [visibleConversations, friendReqs, rels, myMoments, myMems] =
         await Promise.all([
           actorId
             ? db
-                .select()
+                .select({ membership: conversationMembers, conversation: conversations })
                 .from(conversationMembers)
-                .where(eq(conversationMembers.actorId, actorId))
+                .innerJoin(conversations, eq(conversations.id, conversationMembers.conversationId))
+                .where(and(
+                  eq(conversationMembers.actorId, actorId),
+                  ne(conversations.type, 'hidden_ai_direct'),
+                ))
                 .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
           actorId
@@ -86,25 +90,10 @@ export function registerAccountRoutes(app: FastifyInstance): void {
                 .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
         ]);
-      const conversationIds = Array.from(
-        new Set(convoMemberships.map((m) => m.conversationId)),
-      );
-      const CONVERSATION_QUERY_CHUNK_SIZE = 200;
-      const conversationsMeta = [];
-      for (
-        let i = 0;
-        i < conversationIds.length && conversationsMeta.length < EXPORT_SECTION_LIMIT;
-        i += CONVERSATION_QUERY_CHUNK_SIZE
-      ) {
-        const chunk = conversationIds.slice(i, i + CONVERSATION_QUERY_CHUNK_SIZE);
-        const remaining = EXPORT_SECTION_LIMIT - conversationsMeta.length;
-        const rows = await db
-          .select()
-          .from(conversations)
-          .where(inArray(conversations.id, chunk))
-          .limit(Math.min(chunk.length, remaining));
-        conversationsMeta.push(...rows);
-      }
+      // Keep both legacy sections in the same read snapshot. A stale or
+      // malformed human membership must not reveal hidden AI identifiers.
+      const convoMemberships = visibleConversations.map(row => row.membership);
+      const conversationsMeta = visibleConversations.map(row => row.conversation);
       const truncated = {
         conversations:
           convoMemberships.length >= EXPORT_SECTION_LIMIT ||

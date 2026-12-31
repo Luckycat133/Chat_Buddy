@@ -1,4 +1,4 @@
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, or } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import { actorIdentityLinks, actors, relationships, worldEvents } from '../../db/schema.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
@@ -23,12 +23,15 @@ export async function requireHumanActor(
 }
 
 /** Canonical actor-pair ordering (DOMAIN_ARCHITECTURE §4.7). */
-export function orderedPair(a: string, b: string): [string, string] {
+export function orderedPair(
+  a: string,
+  b: string,
+): [string, string] {
   return a < b ? [a, b] : [b, a];
 }
 
 export async function findRelationship(
-  db: Database,
+  db: Pick<Database, 'select'>,
   a: string,
   b: string,
 ): Promise<{ id: string; state: string } | null> {
@@ -83,27 +86,32 @@ export async function ensureSameTemplateIdentityLink(
   if (actorAId === actorBId) {
     return { linked: false, canonicalActorId: actorAId, linkedActorId: actorBId };
   }
-  const rows = await db
-    .select({
-      id: actors.id,
-      templateId: actors.templateId,
-      createdAt: actors.createdAt,
-    })
-    .from(actors)
-    .where(inArray(actors.id, [actorAId, actorBId]));
-  const a = rows.find((r) => r.id === actorAId);
-  const b = rows.find((r) => r.id === actorBId);
-  if (!a || !b || !a.templateId || !b.templateId || a.templateId !== b.templateId) {
-    return { linked: false, canonicalActorId: actorAId, linkedActorId: actorBId };
-  }
-  // Deterministic canonical: earliest created actor wins; tie-break by id.
-  const [canonical, linked] =
-    a.createdAt < b.createdAt || (a.createdAt.getTime() === b.createdAt.getTime() && a.id < b.id)
-      ? [a, b]
-      : [b, a];
+  // The same actor pair can be reached from multiple groups. Acquire the
+  // two stable actor rows in database UUID order, then check and write in
+  // one transaction. NO KEY UPDATE serializes link resolution without
+  // blocking unrelated foreign-key references to these actors.
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .select({
+        id: actors.id,
+        templateId: actors.templateId,
+        createdAt: actors.createdAt,
+      })
+      .from(actors)
+      .where(inArray(actors.id, [actorAId, actorBId]))
+      .orderBy(asc(actors.id))
+      .for('no key update');
+    const a = rows.find((r) => r.id === actorAId);
+    const b = rows.find((r) => r.id === actorBId);
+    if (!a || !b || !a.templateId || !b.templateId || a.templateId !== b.templateId) {
+      return { linked: false, canonicalActorId: actorAId, linkedActorId: actorBId };
+    }
+    // Deterministic canonical: earliest created actor wins; tie-break by id.
+    const [canonical, linked] =
+      a.createdAt < b.createdAt || (a.createdAt.getTime() === b.createdAt.getTime() && a.id < b.id)
+        ? [a, b]
+        : [b, a];
 
-  const eventId = newId<string>();
-  const inserted = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({ id: actorIdentityLinks.id })
       .from(actorIdentityLinks)
@@ -111,49 +119,38 @@ export async function ensureSameTemplateIdentityLink(
         and(
           eq(actorIdentityLinks.canonicalActorId, canonical.id),
           eq(actorIdentityLinks.linkedActorId, linked.id),
-          eq(actorIdentityLinks.templateId, a.templateId!),
+          eq(actorIdentityLinks.templateId, a.templateId),
           eq(actorIdentityLinks.status, 'active'),
         ),
       )
       .limit(1);
     if (existing) {
-      return false;
+      return { linked: false, canonicalActorId: canonical.id, linkedActorId: linked.id };
     }
 
-    const insertedLinks = await tx
-      .insert(actorIdentityLinks)
-      .values({
-        id: newId<string>(),
-        canonicalActorId: canonical.id,
-        linkedActorId: linked.id,
-        templateId: a.templateId!,
-        createdByEventId: eventId,
-        status: 'active',
+    const eventId = newId<string>();
+    await tx.insert(actorIdentityLinks).values({
+      id: newId<string>(),
+      canonicalActorId: canonical.id,
+      linkedActorId: linked.id,
+      templateId: a.templateId!,
+      createdByEventId: eventId,
+      status: 'active',
+      mergePolicyVersion: 'demo-v1',
+    });
+    await tx.insert(worldEvents).values({
+      id: eventId,
+      socialGraphId,
+      type: 'identity_linked',
+      actorId: canonical.id,
+      subjectActorIds: [canonical.id, linked.id],
+      payload: {
+        templateId: a.templateId,
         mergePolicyVersion: 'demo-v1',
-      })
-      .onConflictDoNothing()
-      .returning({ id: actorIdentityLinks.id });
-    if (insertedLinks.length === 0) {
-      return false;
-    }
-
-    await tx
-      .insert(worldEvents)
-      .values({
-        id: eventId,
-        socialGraphId,
-        type: 'identity_linked',
-        actorId: canonical.id,
-        subjectActorIds: [canonical.id, linked.id],
-        payload: {
-          templateId: a.templateId,
-          mergePolicyVersion: 'demo-v1',
-        },
-        visibilityPolicy: { graph: socialGraphId },
-        idempotencyKey: `identity_linked:${canonical.id}:${linked.id}`,
-      })
-      .onConflictDoNothing();
-    return true;
-  });
-  return { linked: inserted, canonicalActorId: canonical.id, linkedActorId: linked.id };
+      },
+      visibilityPolicy: { graph: socialGraphId },
+      idempotencyKey: `identity_linked:${canonical.id}:${linked.id}`,
+    });
+    return { linked: true, canonicalActorId: canonical.id, linkedActorId: linked.id };
+  }, { isolationLevel: 'read committed' });
 }

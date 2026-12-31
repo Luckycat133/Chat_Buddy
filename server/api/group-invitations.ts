@@ -11,7 +11,7 @@ import {
 } from '../../db/schema.js';
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
-import { ensureSameTemplateIdentityLink, findRelationship } from './social.js';
+import { ensureSameTemplateIdentityLink, findRelationship } from './social-identity.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { withConversationWrite } from '../services/conversation-writes.js';
 import { InvitationStatus } from '../../shared/contracts/enums.js';
@@ -214,7 +214,7 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
       if (target.inviteeActorId !== actorId) {
         throw new ApiError(ApiErrorCodes.Forbidden, 'Only the invitee may decide');
       }
-      const decided = await withConversationWrite(db, target.conversationId, async (tx) => {
+      const decided = await withConversationWrite(db, target.conversationId, async (tx, conversation) => {
         const [inv] = await tx
           .select()
           .from(groupInvitations)
@@ -241,57 +241,53 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
           };
         }
 
+        // A pending invitation is not authorization to revive an inactive
+        // conversation or overwrite a withdrawn membership. The receipt for
+        // an already-decided invitation above remains replayable.
+        if (!conversation || conversation.status !== 'active' || conversation.type === 'hidden_ai_direct') {
+          throw new ApiError(ApiErrorCodes.Conflict, 'Invitation conversation unavailable');
+        }
+        const memberWhere = and(
+          eq(conversationMembers.conversationId, inv.conversationId),
+          eq(conversationMembers.actorId, actorId),
+          eq(conversationMembers.status, 'invited'),
+        );
+        const [eventActor] = await tx
+          .select({ socialGraphId: actors.socialGraphId, status: actors.status })
+          .from(conversationMembers)
+          .innerJoin(actors, eq(actors.id, conversationMembers.actorId))
+          .where(memberWhere)
+          .for('update', { of: conversationMembers });
+        if (!eventActor) {
+          throw new ApiError(ApiErrorCodes.Conflict, 'Invitation membership unavailable');
+        }
+        if (body.decision === 'accepted') {
+          if (eventActor.status !== 'active') throw new ApiError(ApiErrorCodes.Forbidden, 'Actor unavailable');
+          const rel = await findRelationship(tx, inv.inviterActorId, actorId);
+          if (rel?.state === 'blocked') throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
+        }
+
         const newStatus =
           body.decision === 'accepted'
             ? InvitationStatus.Accepted
             : InvitationStatus.Declined;
-
+        const now = new Date();
         await tx
           .update(groupInvitations)
           .set({
             status: newStatus,
-            decidedAt: new Date(),
+            decidedAt: now,
             decisionReasonCode: body.reasonCode ?? null,
           })
           .where(eq(groupInvitations.id, params.id));
 
-        if (body.decision === 'accepted') {
-          await tx
-            .update(conversationMembers)
-            .set({ status: 'active', joinedAt: new Date() })
-            .where(
-              and(
-                eq(conversationMembers.conversationId, inv.conversationId),
-                eq(conversationMembers.actorId, actorId),
-              ),
-            );
-        } else {
-          await tx
-            .update(conversationMembers)
-            .set({ status: 'declined' })
-            .where(
-              and(
-                eq(conversationMembers.conversationId, inv.conversationId),
-                eq(conversationMembers.actorId, actorId),
-              ),
-            );
-        }
+        const [updatedMember] = await tx
+          .update(conversationMembers)
+          .set(body.decision === 'accepted' ? { status: 'active', joinedAt: now } : { status: 'declined' })
+          .where(memberWhere)
+          .returning({ actorId: conversationMembers.actorId });
+        if (!updatedMember) throw new ApiError(ApiErrorCodes.Conflict, 'Invitation membership unavailable');
 
-        // A group is "active" once at least the organizer and one invitee accept.
-        // We don't try to derive complete membership rules here; runtime
-        // visibility is enforced on each read.
-
-        // Resolve inside the transaction: PGlite serializes a single
-        // connection, so touching the outer `db` here would deadlock
-        // against the open decision transaction.
-        const [eventActor] = await tx
-          .select({ socialGraphId: actors.socialGraphId })
-          .from(actors)
-          .where(eq(actors.id, actorId))
-          .limit(1);
-        if (!eventActor) {
-          throw new ApiError(ApiErrorCodes.Forbidden, 'Actor not found');
-        }
         const eventGraphId = eventActor.socialGraphId;
         await tx.insert(worldEvents).values({
           id: newId<string>(),
@@ -340,7 +336,11 @@ async function linkSameTemplateGroupMembers(
   const [conv] = await db
     .select({ id: conversations.id, socialGraphId: conversations.socialGraphId })
     .from(conversations)
-    .where(eq(conversations.id, conversationId))
+    .where(and(
+      eq(conversations.id, conversationId),
+      eq(conversations.status, 'active'),
+      eq(conversations.type, 'group'),
+    ))
     .limit(1);
   if (!conv) return;
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { buildServer } from '../index.js';
 import { closeTestDatabase, createTestDatabase } from '../test/pglite.js';
 import { seedSocialGraph, type SeededGraph } from '../test/fixtures.js';
@@ -13,6 +13,7 @@ import {
   conversations,
   conversationMembers,
   messages,
+  groupInvitations,
   relationshipPreferences,
   relationships,
   worldEvents,
@@ -146,6 +147,117 @@ describe('Web <-> iOS contract parity', () => {
     const unknownAdmission = await history();
     expect(unknownAdmission.statusCode).toBe(200);
     expect(unknownAdmission.json().items).toEqual([]);
+  });
+
+  it('scopes conversation events to eligible members and their own invitations, including cross-graph invitees', async () => {
+    const invited = await seedSocialGraph(db);
+    const lateInvitee = await seedSocialGraph(db);
+    const tokenC = (await issueTokens(db as unknown as Database, invited.accountId)).accessToken;
+    const tokenD = (await issueTokens(db as unknown as Database, lateInvitee.accountId)).accessToken;
+    const created = await app.inject({
+      method: 'POST', url: '/v1/conversations', headers: bearer(tokenA),
+      payload: { type: 'group', publicName: 'Private invitation test', inviteeActorIds: [invited.humanActorId] },
+    });
+    expect(created.statusCode).toBe(201);
+    const conversationId = created.json().id as string;
+    const invite = await app.inject({
+      method: 'POST', url: `/v1/conversations/${conversationId}/invitations`, headers: bearer(tokenA),
+      payload: { inviteeActorId: lateInvitee.humanActorId },
+    });
+    expect(invite.statusCode).toBe(201);
+    const lateInvitationId = invite.json().id as string;
+    const oldMessage = await app.inject({
+      method: 'POST', url: `/v1/conversations/${conversationId}/messages`, headers: bearer(tokenA),
+      payload: { content: 'before admission', clientIdempotencyKey: newId<string>() },
+    });
+    expect(oldMessage.statusCode).toBe(201);
+    // Ensure the replay crosses an admission boundary even on very fast DBs.
+    const oldDate = new Date('2026-10-01T00:00:00.000Z');
+    await db.update(messages).set({ createdAt: oldDate }).where(eq(messages.id, oldMessage.json().id));
+    await db.update(worldEvents).set({ occurredAt: oldDate }).where(and(
+      eq(worldEvents.conversationId, conversationId), eq(worldEvents.type, 'message_sent'),
+    ));
+    // Legacy conversation-bound event without an explicit conversation key:
+    // a graph fallback must not turn it into a broadcast.
+    const scopedEvent = newId<string>();
+    await db.insert(worldEvents).values({
+      id: scopedEvent, socialGraphId: seed.graphId, actorId: seed.humanActorId,
+      conversationId, type: 'native_world_event', visibilityPolicy: {}, payload: {},
+      occurredAt: oldDate, idempotencyKey: scopedEvent,
+    });
+    const orphanEvent = newId<string>();
+    await db.insert(worldEvents).values({
+      id: orphanEvent, socialGraphId: seed.graphId, actorId: seed.humanActorId,
+      conversationId: newId<string>(), type: 'native_world_event', visibilityPolicy: {}, payload: {},
+      idempotencyKey: orphanEvent,
+    });
+    const sync = async (token: string) => {
+      const response = await app.inject({ method: 'GET', url: '/v1/sync', headers: bearer(token) });
+      expect(response.statusCode).toBe(200);
+      return response.json().upserts.map((row: { payload: { type: string; conversationId: string; payload: object } }) => row.payload);
+    };
+    const scope = async (token: string) => (await sync(token)).filter((row: { conversationId: string }) => row.conversationId === conversationId);
+    expect.soft((await scope(tokenB))).toEqual([]);
+    expect.soft((await scope(tokenC)).map((row: { type: string }) => row.type)).toEqual(['group_proposed']);
+    expect.soft((await scope(tokenD)).map((row: { type: string }) => row.type)).toEqual(['group_invitation_sent']);
+    expect(await scope(tokenA)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'group_proposed' }),
+      expect.objectContaining({ type: 'group_invitation_sent' }),
+    ]));
+    expect.soft(await sync(tokenA)).not.toContainEqual(expect.objectContaining({ id: orphanEvent }));
+    const [firstInvitation] = await db.select().from(groupInvitations).where(and(
+      eq(groupInvitations.conversationId, conversationId), eq(groupInvitations.inviteeActorId, invited.humanActorId),
+    ));
+    const decide = (id: string, token: string, decision: string) => app.inject({
+      method: 'POST', url: `/v1/invitations/${id}/decision`, headers: bearer(token), payload: { decision },
+    });
+    expect((await decide(lateInvitationId, tokenD, 'declined')).statusCode).toBe(200);
+    expect((await decide(firstInvitation!.id, tokenC, 'accepted')).statusCode).toBe(200);
+    const after = await app.inject({
+      method: 'POST', url: `/v1/conversations/${conversationId}/messages`, headers: bearer(tokenA),
+      payload: { content: 'after admission', clientIdempotencyKey: newId<string>() },
+    });
+    expect(after.statusCode).toBe(201);
+    const reader = await scope(tokenC);
+    expect(reader.filter((row: { type: string }) => row.type === 'message_sent')).toMatchObject([
+      { payload: { messageId: after.json().id } },
+    ]);
+    expect(reader).toContainEqual(expect.objectContaining({ type: 'group_invitation_decided', payload: expect.objectContaining({ invitationId: firstInvitation!.id }) }));
+    const declined = await scope(tokenD);
+    expect(declined.map((row: { type: string }) => row.type)).toEqual(['group_invitation_sent', 'group_invitation_decided']);
+    for (const event of declined) expect(WorldEventSchema.safeParse(event).success).toBe(true);
+    expect(await scope(tokenB)).toEqual([]);
+
+    // A malformed invitation payload must not produce an authorization
+    // exception or escape its real invitation scope via graph fallback.
+    const invalidInviteEvent = newId<string>();
+    await db.insert(worldEvents).values({
+      id: invalidInviteEvent, socialGraphId: seed.graphId, actorId: seed.humanActorId,
+      conversationId, type: 'group_invitation_sent',
+      visibilityPolicy: { conversation: conversationId }, payload: { invitationId: 'not-a-uuid' },
+      idempotencyKey: invalidInviteEvent,
+    });
+    expect(await sync(tokenA)).not.toContainEqual(expect.objectContaining({ id: invalidInviteEvent }));
+    // Accepted direct friends do not create a pending invitation row.
+    // The explicitly listed active peer still sees the proposal across graphs.
+    await db.insert(relationships).values({
+      socialGraphId: seed.graphId,
+      actorAId: seed.humanActorId, actorBId: invited.humanActorId,
+      initiatedBy: seed.humanActorId, state: 'accepted',
+    });
+    const direct = await app.inject({
+      method: 'POST', url: '/v1/conversations', headers: bearer(tokenA),
+      payload: { type: 'direct', inviteeActorIds: [invited.humanActorId] },
+    });
+    expect(direct.statusCode).toBe(201);
+    const directId = direct.json().id;
+    expect(await sync(tokenC)).toContainEqual(expect.objectContaining({ conversationId: directId, type: 'group_proposed' }));
+    expect(await sync(tokenB)).not.toContainEqual(expect.objectContaining({ conversationId: directId }));
+
+    const ownEvents = await app.inject({ method: 'GET', url: '/v1/world-events', headers: bearer(tokenA) });
+    expect(ownEvents.statusCode).toBe(200);
+    expect(ownEvents.json().items).not.toContainEqual(expect.objectContaining({ id: orphanEvent }));
+    expect(ownEvents.json().items).not.toContainEqual(expect.objectContaining({ id: invalidInviteEvent }));
   });
 
   it('direct history stays readable, independently of the group admission rule', async () => {
