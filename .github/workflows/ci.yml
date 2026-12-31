@@ -54,6 +54,8 @@ jobs:
         env:
           VITE_CLOUD_BASE_URL: 'http://localhost:8080'
         run: npm run build
+      - name: Verify compiled design-system styles
+        run: node --test scripts/check-build-styles.test.mjs
       - name: Verify no secrets leaked into bundle
         run: |
           node --test scripts/check-bundle-secrets.test.mjs scripts/llms-assets.test.mjs

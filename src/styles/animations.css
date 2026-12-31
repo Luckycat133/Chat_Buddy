@@ -590,10 +590,8 @@ html:not(.dark) .character-glow::before {
 }
 
 /* ========================================
-   MESSAGE BUBBLE STYLE VARIANTS
-   Applied via data-bubble-style attribute on message containers
-   ======================================== */
-
+   CHARACTER INTRO ANIMATION
+   Played when first meeting a character
    ======================================== */
 
 @keyframes characterIntro {

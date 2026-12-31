@@ -142,7 +142,9 @@
 }
 
 /* ========================================
-
+   MESSAGE BUBBLE STYLE VARIANTS
+   Applied via data-bubble-style attribute on message containers
+   ======================================== */
 
 /* Square — minimal radius */
 [data-bubble-style="square"] .bubble-msg {
@@ -186,9 +188,3 @@
 [data-bubble-style="minimal"] .message-bubble-ai::after {
   display: none;
 }
-
-/* ========================================
-   CHARACTER INTRO ANIMATION
-   Played when first meeting a character
-
-

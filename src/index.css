@@ -1,12 +1,12 @@
 /* Premium Typography - Outfit for headings, Zen Kaku for body/Chinese text */
 @import url("https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap");
 @import "tailwindcss";
-@plugin "@tailwindcss/typography";
-@custom-variant dark (&:where(.dark, .dark *));
-
 @import "./styles/tokens.css";
 @import "./styles/base.css";
 @import "./styles/surfaces.css";
 @import "./styles/components.css";
 @import "./styles/animations.css";
 @import "./styles/themes.css";
+
+@plugin "@tailwindcss/typography";
+@custom-variant dark (&:where(.dark, .dark *));
