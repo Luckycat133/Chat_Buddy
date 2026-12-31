@@ -7,6 +7,7 @@ import {
 } from '../../shared/contracts/portable-backup.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import type { ConversationWriteTransaction } from './conversation-writes.js';
+import { replyTarget, sameThreadReplyTarget } from './message-history.js';
 import { portableMessagePayload } from './portable-message.js';
 import {
   addProjectedMergeBytes,
@@ -184,14 +185,19 @@ export async function reconcileActivePrivateThread(
   }
 
   // Read just referenced rows in deterministic ID order and the sequence high-water mark.
-  const rows = liveIds.size
+  const matches = liveIds.size
     ? await tx
-        .select()
+        .select({ message: messages, visibleReplyId: replyTarget.id })
         .from(messages)
+        .leftJoin(replyTarget, sameThreadReplyTarget())
         .where(and(eq(messages.conversationId, thread.id), inArray(messages.id, [...liveIds])))
         .orderBy(asc(messages.id))
-        .for('update')
+        .for('update', { of: messages })
     : [];
+  // Keep original locked rows for the preview fingerprint. Only equality
+  // against a live private-direct export uses the visible reply projection.
+  const rows = matches.map(({ message }) => message);
+  const visibleReplies = new Map(matches.map(({ message, visibleReplyId }) => [message.id, visibleReplyId]));
   const [high] = await tx
     .select({ max: sql<number>`coalesce(max(${messages.sequence}), 0)` })
     .from(messages)
@@ -216,7 +222,7 @@ export async function reconcileActivePrivateThread(
     row.kind === m.kind &&
     row.status === m.status &&
     row.content === m.content &&
-    row.replyToMessageId === (m.replyToMessageId ? target(m.replyToMessageId) : null) &&
+    visibleReplies.get(row.id) === (m.replyToMessageId ? target(m.replyToMessageId) : null) &&
     row.createdAt.getTime() === Date.parse(m.createdAt) &&
     (row.editedAt?.getTime() ?? null) === (m.editedAt ? Date.parse(m.editedAt) : null);
 

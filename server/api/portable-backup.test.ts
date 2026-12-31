@@ -212,8 +212,12 @@ it('follows active cross-graph group membership, omits pre-join history, and wal
     { conversationId: group, actorId: owner.humanActorId, status: 'active', joinedAt },
     { conversationId: group, actorId: host.humanActorId, status: 'active', joinedAt: new Date('2026-09-30T00:00:00.000Z') },
   ]);
+  const preJoin = randomUUID(), atJoin = randomUUID();
   await db.insert(messages).values(Array.from({ length: 260 }, (_, sequence) => ({
+    id: sequence === 0 ? preJoin : sequence === 1 ? atJoin : randomUUID(),
     conversationId: group, senderActorId: host.humanActorId, sequence,
+    // Replies on the second export page point across the admission boundary.
+    replyToMessageId: sequence === 258 ? preJoin : sequence === 259 ? atJoin : null,
     clientIdempotencyKey: 'fixture-sequence-' + String(sequence), kind: 'text' as const,
     content: sequence === 0 ? 'never-export-prejoin' : String(sequence),
     createdAt: new Date(joinedAt.getTime() + sequence * 1000 - 1000),
@@ -225,8 +229,92 @@ it('follows active cross-graph group membership, omits pre-join history, and wal
   expect(document.cloudAccount?.conversations[0]?.messages.map(message => message.sequence))
     .toEqual(Array.from({ length: 259 }, (_, index) => index + 1));
   expect(live.body).not.toContain('never-export-prejoin');
+  const lastReplies = async (token: string) => {
+    const result = await app.inject({
+      method: 'GET', url: `/v1/conversations/${group}/messages?cursor=258`, headers: auth(token),
+    });
+    expect(result.statusCode).toBe(200);
+    return result.json().items.map((row: { replyToMessageId: string | null }) => row.replyToMessageId);
+  };
+  expect(await lastReplies((await issueTokens(db, host.accountId)).accessToken)).toEqual([preJoin, atJoin]);
+  expect.soft(await lastReplies(access)).toEqual([null, atJoin]);
+  expect(document.cloudAccount?.conversations[0]?.messages.slice(-2).map(m => m.replyToMessageId)).toEqual([null, atJoin]);
+  expect(live.body).not.toContain(preJoin);
   expect((await upload(access, live.body)).statusCode).toBe(200);
   expect((await download(access)).body).toBe(live.body);
+});
+
+it('keeps reply targets in visible history, including retries after a target is deleted', async () => {
+  const owner = await seedSocialGraph(fixture.db);
+  const access = (await issueTokens(db, owner.accountId)).accessToken;
+  const group = randomUUID(), other = randomUUID();
+  const joinedAt = new Date('2026-10-01T00:00:00.000Z');
+  await db.insert(conversations).values([group, other].map(id => ({
+    id, type: 'group' as const, socialGraphId: owner.graphId, createdByActorId: owner.humanActorId,
+  })));
+  await db.insert(conversationMembers).values({
+    conversationId: group, actorId: owner.humanActorId, status: 'active', joinedAt,
+  });
+  const preJoin = randomUUID(), visible = randomUUID(), foreign = randomUUID();
+  const base = { conversationId: group, senderActorId: owner.humanActorId, kind: 'text' as const, createdAt: joinedAt };
+  await db.insert(messages).values([
+    { ...base, id: preJoin, sequence: 1, content: 'old', clientIdempotencyKey: preJoin, createdAt: new Date(+joinedAt - 1) },
+    { ...base, id: visible, sequence: 2, content: 'target', clientIdempotencyKey: visible },
+    { ...base, id: foreign, conversationId: other, sequence: 1, content: 'other', clientIdempotencyKey: foreign },
+    { ...base, sequence: 3, content: 'legacy reply', clientIdempotencyKey: 'legacy-reply', replyToMessageId: foreign },
+  ]);
+  const url = `/v1/conversations/${group}/messages`;
+  const reply = (replyToMessageId: string, key: string = randomUUID()) => app.inject({
+    method: 'POST', url, headers: auth(access), payload: { content: 'reply', clientIdempotencyKey: key, replyToMessageId },
+  });
+  for (const id of [preJoin, foreign, randomUUID()]) {
+    expect((await reply(id)).statusCode).toBe(422);
+  }
+  const key = randomUUID();
+  const sent = await reply(visible, key);
+  expect(sent.statusCode).toBe(201);
+  expect(sent.json().sequence).toBe(4);
+  await db.update(messages).set({ deletedAt: new Date() }).where(eq(messages.id, visible));
+  expect((await reply(visible, key)).json()).toEqual(sent.json());
+  expect((await reply(visible)).statusCode).toBe(422);
+
+  const history = await app.inject({ method: 'GET', url, headers: auth(access) });
+  const live = await download(access, '/live');
+  for (const result of [history, live]) {
+    expect(result.statusCode).toBe(200);
+    expect(result.body).not.toContain(foreign);
+    expect(result.body).not.toContain(visible);
+  }
+  const replies = [{ sequence: 3, replyToMessageId: null }, { sequence: 4, replyToMessageId: null }];
+  expect(history.json().items).toMatchObject(replies);
+  expect(PortableBackupSchema.parse(live.json()).cloudAccount?.conversations[0]?.messages).toMatchObject(replies);
+  expect(await db.select().from(worldEvents).where(eq(worldEvents.conversationId, group))).toHaveLength(1);
+});
+
+it('treats a redacted target in a fresh private export as a no-op, without rewriting its stored reply', async () => {
+  const owner = await seedSocialGraph(fixture.db);
+  const access = (await issueTokens(db, owner.accountId)).accessToken;
+  const conversationId = randomUUID(), target = randomUUID(), reply = randomUUID();
+  await db.insert(conversations).values({
+    id: conversationId, type: 'direct', socialGraphId: owner.graphId, createdByActorId: owner.humanActorId,
+  });
+  await db.insert(conversationMembers).values({ conversationId, actorId: owner.humanActorId, status: 'active' });
+  const base = { conversationId, senderActorId: owner.humanActorId, kind: 'text' as const };
+  await db.insert(messages).values([
+    { ...base, id: target, sequence: 1, content: 'removed', clientIdempotencyKey: target, deletedAt: new Date() },
+    { ...base, id: reply, sequence: 2, content: 'kept', clientIdempotencyKey: reply, replyToMessageId: target },
+  ]);
+  const live = await download(access, '/live');
+  expect(live.statusCode).toBe(200);
+  expect(live.body).not.toContain(target);
+  expect((await upload(access, live.body)).statusCode).toBe(200);
+  const preview = await app.inject({
+    method: 'POST', url: endpoint + '/merge/preview', headers: auth(access), payload: {},
+  });
+  expect(preview.statusCode).toBe(200);
+  expect(preview.json().counts.messages).toEqual({ insert: 0, skip: 1, conflict: 0 });
+  const [original] = await db.select().from(messages).where(eq(messages.id, reply));
+  expect(original?.replyToMessageId).toBe(target);
 });
 
 it('merges only private self-authored rows and rolls back a failed multi-message transaction', async () => {

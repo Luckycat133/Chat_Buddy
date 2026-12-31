@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, eq, gte, isNull, ne, or } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, gte, isNull, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -11,7 +11,7 @@ import {
 } from '../../db/schema.js';
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
-import { activeCharacterMember, groupMessageHistoryVisible } from '../services/message-history.js';
+import { activeCharacterMember, groupMessageHistoryVisible, replyTarget, visibleReplyTarget } from '../services/message-history.js';
 import {
   appendConversationMessage,
   findMessageByKey,
@@ -81,6 +81,23 @@ export function registerMessageRoutes(app: FastifyInstance): void {
           }
           return existing;
         }
+        // Replay a prior receipt even if its target was subsequently removed.
+        // New replies must point into the sender's current visible history.
+        if (body.replyToMessageId) {
+          const [target] = await tx.select({ id: messages.id }).from(messages)
+            .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+            .innerJoin(conversationMembers, eq(conversationMembers.conversationId, conversations.id))
+            .where(and(
+              eq(messages.id, body.replyToMessageId),
+              eq(messages.conversationId, conversation.id),
+              eq(conversationMembers.actorId, actorId),
+              eq(conversationMembers.status, 'active'),
+              isNull(messages.deletedAt),
+              groupMessageHistoryVisible(),
+            ))
+            .for('share', { of: messages });
+          if (!target) throw new ApiError(ApiErrorCodes.ValidationFailed, 'Reply target unavailable');
+        }
         return appendConversationMessage(tx, conversation, {
           senderActorId: actorId,
           clientIdempotencyKey: body.clientIdempotencyKey,
@@ -118,9 +135,13 @@ export function registerMessageRoutes(app: FastifyInstance): void {
         eq(conversations.status, 'active'), eq(conversationMembers.actorId, actorId),
         eq(conversationMembers.status, 'active'),
         or(ne(conversations.type, 'hidden_ai_direct'), activeCharacterMember(actorId)));
-      const list = await db.select({ message: messages }).from(conversations)
+      const items = await db.select({
+        ...getTableColumns(messages),
+        replyToMessageId: replyTarget.id,
+      }).from(conversations)
         .innerJoin(conversationMembers, eq(conversationMembers.conversationId, conversations.id))
         .innerJoin(messages, eq(messages.conversationId, conversations.id))
+        .leftJoin(replyTarget, visibleReplyTarget())
         .where(and(
           visibility,
           isNull(messages.deletedAt),
@@ -128,14 +149,13 @@ export function registerMessageRoutes(app: FastifyInstance): void {
           q.cursor === undefined ? undefined : gte(messages.sequence, q.cursor),
         ))
         .orderBy(asc(messages.sequence)).limit(q.limit);
-      if (!list.length) {
+      if (!items.length) {
         const [visible] = await db.select({ id: conversations.id }).from(conversations)
           .innerJoin(conversationMembers, eq(conversationMembers.conversationId, conversations.id))
           .where(visibility).limit(1);
         if (!visible) throw new ApiError(ApiErrorCodes.Forbidden, 'Conversation unavailable');
       }
-      const rows = list.map(row => row.message);
-      return { items: rows };
+      return { items };
     },
   );
 

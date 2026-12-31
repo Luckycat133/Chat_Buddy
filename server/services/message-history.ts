@@ -1,12 +1,29 @@
-import { lte, ne, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, lt, lte, ne, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { conversationMembers, conversations, messages } from '../../db/schema.js';
 
 /** No implicit pre-admission group history, including unknown admission times. */
-export function groupMessageHistoryVisible() {
+export function groupMessageHistoryVisible(createdAt: SQLWrapper = messages.createdAt) {
   return or(
     ne(conversations.type, 'group'),
-    lte(conversationMembers.joinedAt, messages.createdAt),
+    lte(conversationMembers.joinedAt, createdAt),
   );
+}
+
+// A reply may be visible even when its target is not. Join the target by
+// primary key in the same snapshot, independently of the current page.
+export const replyTarget = alias(messages, 'reply_target');
+export function sameThreadReplyTarget() {
+  return and(
+    eq(replyTarget.id, messages.replyToMessageId),
+    eq(replyTarget.conversationId, messages.conversationId),
+    lt(replyTarget.sequence, messages.sequence),
+    isNull(replyTarget.deletedAt),
+  );
+}
+
+export function visibleReplyTarget() {
+  return and(sameThreadReplyTarget(), groupMessageHistoryVisible(replyTarget.createdAt));
 }
 
 /** Hidden conversations require an active character, not just a membership row.
