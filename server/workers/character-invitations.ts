@@ -17,11 +17,10 @@
  *   identity + social context. Invalid, failed, or unconfigured model output
  *   DEFERS the request (it stays pending) — never a silent auto-accept.
  *
- * Application of a decision mirrors the manual endpoint
- * (server/api/friend-requests.ts): guarded `status='pending'` transition,
- * relationship promotion on accept, and a world event for the decision.
+ * Manual and worker decisions commit through the same contact transaction.
+ * Model inference runs outside locks; fresh authorization is checked on apply.
  */
-import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lte, ne, or, sql } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import {
   actors,
@@ -29,16 +28,15 @@ import {
   conversations,
   friendRequests,
   personaTemplates,
-  relationships,
-  worldEvents,
 } from '../../db/schema.js';
-import { newId } from '../../shared/contracts/ids.js';
+import { findRelationship } from '../services/contact-relationships.js';
+import { CHARACTER_INVITATION_EVENT_SOURCE, decideFriendRequest } from '../services/friend-requests.js';
 import {
   createChatCompletion,
   DEFAULT_GATEWAY_MODEL,
 } from '../services/model-gateway.js';
 
-export const CHARACTER_INVITATION_EVENT_SOURCE = 'character_invitation_worker';
+export { CHARACTER_INVITATION_EVENT_SOURCE };
 
 /** Rows processed per tick; keeps model spend bounded per social graph. */
 const MAX_PER_TICK = 10;
@@ -87,12 +85,16 @@ export async function runCharacterInvitationTick(
     ctx: DecisionContext,
   ) => Promise<AppliedDecision | null> = decideViaModel,
 ): Promise<CharacterInvitationTickResult> {
+  // Expiry is deterministic terminal state, not an AI decision. A guarded
+  // update cannot replace a manual decision committed by another worker.
+  await db.update(friendRequests).set({ status: 'expired', decidedAt: now })
+    .where(and(eq(friendRequests.status, 'pending'), lte(friendRequests.expiresAt, now),
+      inArray(friendRequests.recipientActorId, db.select({ id: actors.id }).from(actors).where(eq(actors.type, 'character')))));
   const pending = await db
     .select({
       request: friendRequests,
       recipientType: actors.type,
       recipientStatus: actors.status,
-      socialGraphId: actors.socialGraphId,
     })
     .from(friendRequests)
     .innerJoin(actors, eq(actors.id, friendRequests.recipientActorId))
@@ -118,7 +120,11 @@ export async function runCharacterInvitationTick(
     const request = row.request;
 
     async function applyAndCount(decision: AppliedDecision) {
-      const applied = await applyDecision(db, request, row.socialGraphId, decision, now);
+      const receipt = await decideFriendRequest(db, {
+        id: request.id, actorId: request.recipientActorId, decision: decision.decision,
+        worker: { reasonCode: decision.reasonCode, source: decision.source, clockFloor: now },
+      });
+      const applied = receipt !== null && !receipt.idempotent;
       if (applied) {
         result.decided += 1;
       } else {
@@ -199,17 +205,7 @@ async function loadSocialFacts(
   db: Database,
   request: typeof friendRequests.$inferSelect,
 ): Promise<SocialFacts> {
-  const pair = [request.senderActorId, request.recipientActorId].sort();
-  const [rel] = await db
-    .select({ state: relationships.state })
-    .from(relationships)
-    .where(
-      and(
-        eq(relationships.actorAId, pair[0]!),
-        eq(relationships.actorBId, pair[1]!),
-      ),
-    )
-    .limit(1);
+  const rel = await findRelationship(db, request.senderActorId, request.recipientActorId);
 
   const priorRows = await db
     .select({
@@ -396,85 +392,4 @@ export async function decideViaModel(
     reasonCode: sanitizeReasonCode(raw.reason_code),
     source: 'model',
   };
-}
-
-/* -------------------------------------------------------------------------- */
-/*                            decision application                             */
-/* -------------------------------------------------------------------------- */
-
-async function applyDecision(
-  db: Database,
-  request: typeof friendRequests.$inferSelect,
-  socialGraphId: string,
-  decision: AppliedDecision,
-  now: Date,
-): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    // Guarded transition: only the first writer from `pending` wins, so a
-    // concurrent manual decision or duplicate tick can never double-apply.
-    const updated = await tx
-      .update(friendRequests)
-      .set({ status: decision.decision, decidedAt: now })
-      .where(
-        and(
-          eq(friendRequests.id, request.id),
-          eq(friendRequests.status, 'pending'),
-        ),
-      )
-      .returning({ id: friendRequests.id });
-    if (updated.length === 0) return false;
-
-    if (decision.decision === 'accepted') {
-      const pair = [request.senderActorId, request.recipientActorId].sort();
-      const [existing] = await tx
-        .select({ id: relationships.id })
-        .from(relationships)
-        .where(
-          and(
-            eq(relationships.actorAId, pair[0]!),
-            eq(relationships.actorBId, pair[1]!),
-          ),
-        )
-        .limit(1);
-      if (!existing) {
-        await tx.insert(relationships).values({
-          id: newId<string>(),
-          socialGraphId,
-          actorAId: pair[0]!,
-          actorBId: pair[1]!,
-          state: 'accepted',
-          initiatedBy: request.senderActorId,
-        });
-      }
-    }
-
-    // Decisions are runtime social actions: record them (no model output,
-    // no chain-of-thought — only the decision and a stable reason code).
-    const eventType =
-      decision.decision === 'accepted'
-        ? 'friendship_accepted'
-        : decision.decision === 'declined'
-          ? 'friendship_declined'
-          : 'friend_request_ignored';
-    await tx.insert(worldEvents).values({
-      id: newId<string>(),
-      socialGraphId,
-      type: eventType,
-      actorId: request.recipientActorId,
-      subjectActorIds: [request.senderActorId, request.recipientActorId],
-      payload: {
-        requestId: request.id,
-        decision: decision.decision,
-        reasonCode: decision.reasonCode,
-        decisionSource: decision.source,
-        source: CHARACTER_INVITATION_EVENT_SOURCE,
-      },
-      visibilityPolicy: {
-        participants: [request.senderActorId, request.recipientActorId],
-      },
-      idempotencyKey: `${eventType}:worker:${request.id}`,
-    });
-
-    return true;
-  });
 }

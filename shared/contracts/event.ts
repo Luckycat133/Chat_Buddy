@@ -11,6 +11,7 @@ export const WorldEventTypes = [
   'friendship_requested',
   'friendship_accepted',
   'friendship_declined',
+  'friend_request_ignored',
   'friendship_deleted',
   'actor_blocked',
   'actor_introduced',

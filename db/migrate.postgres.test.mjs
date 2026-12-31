@@ -77,10 +77,11 @@ async function assertLatest(client) {
     to_regclass('public.push_delivery_attempts') is not null as delivery_table,
     to_regclass('public.actor_reports_graph_idx') is not null as report_index,
     to_regclass('public.account_portable_merge_quotas') is not null as archive_quota_table,
+    to_regclass('public.relationship_blocks') is not null as block_ownership_table,
     to_regclass('public.contact_invites_creator_idx') is not null as existing_invite_index,
     (select count(*)::int from information_schema.columns where table_schema = 'public'
       and table_name = 'sessions' and column_name in ('access_token_hash', 'user_agent', 'last_seen_at')) as session_fields`;
-  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, existing_invite_index: true, session_fields: 3 });
+  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, block_ownership_table: true, existing_invite_index: true, session_fields: 3 });
   assert.equal((await receipts(client)).length, history.length);
 }
 
@@ -143,4 +144,75 @@ test('serializes simultaneous production migrations on the same new database', a
   const applied = afterRuns.map(({ stdout }) => Number(stdout.match(/migrations applied: (\d+)/)?.[1])).sort((a, b) => a - b);
   assert.deepEqual(applied, [0, history.length]);
   await assertLatest(client);
+});
+
+test('upgrades the recorded 0008 social data without losing directional consent or lifting legacy blocks', async t => {
+  const { client, url } = await createFixture(t);
+  const folder = await mkdtemp(join(tmpdir(), 'chat-buddy-social-0008-'));
+  try {
+    const previous = history.slice(0, 9);
+    assert.equal(previous.at(-1).tag, '0008_portable_merge_account_quota');
+    await mkdir(join(folder, 'meta'));
+    await writeFile(join(folder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, 9) }));
+    await Promise.all(previous.map(entry => writeFile(join(folder, `${entry.tag}.sql`), entry.sql)));
+    await migrate(drizzle(client), { migrationsFolder: folder });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+
+  const [graph] = await client`insert into social_graphs default values returning id`;
+  async function human() {
+    const [actor] = await client`insert into actors (social_graph_id, type, public_name)
+      values (${graph.id}, 'human', 'Social migration fixture') returning id`;
+    return actor.id;
+  }
+  const [a, b, c, d, e] = await Promise.all(Array.from({ length: 5 }, () => human()));
+  async function relationship(peer, state) {
+    const [rel] = await client`insert into relationships
+      (social_graph_id, actor_a_id, actor_b_id, state, initiated_by, created_at, updated_at)
+      values (${graph.id}, ${a}, ${peer}, ${state}, ${a},
+        '2026-12-29T00:00:00Z', '2026-12-30T00:00:00Z') returning id`;
+    return rel.id;
+  }
+  const known = await relationship(b, 'blocked');
+  const ambiguous = await relationship(c, 'blocked');
+  const stale = await relationship(d, 'blocked');
+  const accepted = await relationship(e, 'accepted');
+  // The actual blocker can be DIFFERENT from initiated_by.
+  await client`insert into world_events
+    (social_graph_id, actor_id, type, subject_actor_ids, payload, visibility_policy, occurred_at, idempotency_key)
+    values
+    (${graph.id}, ${b}, 'actor_blocked', ${JSON.stringify([a, b])}::jsonb, ${JSON.stringify({ blockedActorId: a })}::jsonb, ${JSON.stringify({ participants: [b] })}::jsonb,
+      '2026-12-30T00:00:01Z', 'social-migration-known-block'),
+    (${graph.id}, ${d}, 'actor_blocked', ${JSON.stringify([a, d])}::jsonb, ${JSON.stringify({ blockedActorId: a })}::jsonb, ${JSON.stringify({ participants: [d] })}::jsonb,
+      '2026-12-29T00:00:01Z', 'social-migration-stale-block')`;
+  await client`insert into relationship_preferences
+    (relationship_id, owner_actor_id, private_remark, allow_direct_message, allow_proactive_message, notification_level, muted_until, share_defaults)
+    values (${known}, ${a}, 'keep my note', false, false, 'none', '2027-01-01T00:00:00Z', ${JSON.stringify({ private: true })}::jsonb)`;
+  const before = await receipts(client);
+  const rels = await client`select * from relationships order by id`;
+  const events = await client`select * from world_events order by id`;
+  const prefs = await client`select * from relationship_preferences`;
+
+  assert.match((await cli(url)).stdout, /migrations applied: 1\b/);
+  await assertLatest(client);
+  assert.deepEqual((await receipts(client)).slice(0, before.length), [...before]);
+  assert.deepEqual([...await client`select * from relationships order by id`], [...rels]);
+  assert.deepEqual([...await client`select * from world_events order by id`], [...events]);
+  assert.deepEqual([...await client`select * from relationship_preferences`], [...prefs]);
+  const blocks = await client`select relationship_id, owner_actor_id from relationship_blocks`;
+  const owners = id => blocks.filter(row => row.relationship_id === id).map(row => row.owner_actor_id).sort();
+  assert.deepEqual(owners(known), [b]);
+  assert.deepEqual(owners(ambiguous), [a, c].sort());
+  assert.deepEqual(owners(stale), [a, d].sort());
+  assert.deepEqual(owners(accepted), []);
+
+  await client`insert into relationship_preferences (relationship_id, owner_actor_id, private_remark)
+    values (${known}, ${b}, 'peer-only note')`;
+  assert.equal((await client`select * from relationship_preferences where relationship_id = ${known}`).length, 2);
+  const checkpoint = [...await receipts(client)];
+  assert.match((await cli(url)).stdout, /migrations applied: 0\b/);
+  assert.deepEqual([...await receipts(client)], checkpoint);
+  assert.deepEqual([...await client`select relationship_id, owner_actor_id from relationship_blocks order by relationship_id, owner_actor_id`],
+    [...blocks].sort((x, y) => x.relationship_id.localeCompare(y.relationship_id) || x.owner_actor_id.localeCompare(y.owner_actor_id)));
 });

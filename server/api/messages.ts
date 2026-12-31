@@ -12,6 +12,7 @@ import {
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { activeCharacterMember, groupMessageHistoryVisible, replyTarget, visibleReplyTarget } from '../services/message-history.js';
+import { findRelationship, lockContactActors } from '../services/contact-relationships.js';
 import {
   appendConversationMessage,
   findMessageByKey,
@@ -80,6 +81,20 @@ export function registerMessageRoutes(app: FastifyInstance): void {
             throw new ApiError(ApiErrorCodes.Conflict, 'Message key already used by another sender');
           }
           return existing;
+        }
+        if (conversation.type === 'direct') {
+          // A previously admitted direct chat must not bypass a later block.
+          // Keep old receipt replay and read history intact; serialize only
+          // new contact with the same pair locks as moderation.
+          const peers = await tx.select({ id: conversationMembers.actorId }).from(conversationMembers)
+            .where(and(eq(conversationMembers.conversationId, conversation.id),
+              eq(conversationMembers.status, 'active'), ne(conversationMembers.actorId, actorId)));
+          await lockContactActors(tx, [actorId, ...peers.map(peer => peer.id)]);
+          for (const peer of peers) {
+            if ((await findRelationship(tx, actorId, peer.id))?.state === 'blocked') {
+              throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
+            }
+          }
         }
         // Replay a prior receipt even if its target was subsequently removed.
         // New replies must point into the sender's current visible history.

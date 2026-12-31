@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
-import { actorIdentityLinks, actors, relationships, worldEvents } from '../../db/schema.js';
+import { actorIdentityLinks, actors, worldEvents } from '../../db/schema.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 
@@ -22,32 +22,7 @@ export async function requireHumanActor(
   return { actorId: actor.id, socialGraphId: actor.socialGraphId };
 }
 
-/** Canonical actor-pair ordering (DOMAIN_ARCHITECTURE §4.7). */
-export function orderedPair(
-  a: string,
-  b: string,
-): [string, string] {
-  return a < b ? [a, b] : [b, a];
-}
-
-export async function findRelationship(
-  db: Pick<Database, 'select'>,
-  a: string,
-  b: string,
-): Promise<{ id: string; state: string } | null> {
-  // actor_a/actor_b layout is not canonical on write, so match either order.
-  const [row] = await db
-    .select({ id: relationships.id, state: relationships.state })
-    .from(relationships)
-    .where(
-      or(
-        and(eq(relationships.actorAId, a), eq(relationships.actorBId, b)),
-        and(eq(relationships.actorAId, b), eq(relationships.actorBId, a)),
-      ),
-    )
-    .limit(1);
-  return row ?? null;
-}
+export { findRelationship, orderedPair } from '../services/contact-relationships.js';
 
 /**
  * Same-template identity link lookup: returns the canonical actor id for

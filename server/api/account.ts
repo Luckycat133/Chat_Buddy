@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -65,14 +65,14 @@ export function registerAccountRoutes(app: FastifyInstance): void {
             ? db
                 .select()
                 .from(friendRequests)
-                .where(eq(friendRequests.senderActorId, actorId))
+                .where(or(eq(friendRequests.senderActorId, actorId), eq(friendRequests.recipientActorId, actorId)))
                 .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
           actorId
             ? db
                 .select()
                 .from(relationships)
-                .where(eq(relationships.actorAId, actorId))
+                .where(or(eq(relationships.actorAId, actorId), eq(relationships.actorBId, actorId)))
                 .limit(EXPORT_SECTION_LIMIT)
             : Promise.resolve([]),
           actorId

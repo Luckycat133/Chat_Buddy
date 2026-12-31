@@ -53,7 +53,7 @@ export const relationshipPreferences = pgTable(
   'relationship_preferences',
   {
     relationshipId: uuid('relationship_id')
-      .primaryKey()
+      .notNull()
       .references(() => relationships.id, { onDelete: 'cascade' }),
     ownerActorId: uuid('owner_actor_id')
       .notNull()
@@ -67,6 +67,29 @@ export const relationshipPreferences = pgTable(
     notificationLevel: text('notification_level').notNull().default('all'),
     shareDefaults: jsonb('share_defaults').notNull().default({}),
   },
+  (table) => ({
+    pk: primaryKey({ columns: [table.relationshipId, table.ownerActorId] }),
+  }),
+);
+
+/**
+ * Independent block ownership. The relationship's public state remains
+ * 'blocked' until all owners remove their own block. Never expose these
+ * private control records in the bilateral relationship projection.
+ */
+export const relationshipBlocks = pgTable(
+  'relationship_blocks',
+  {
+    relationshipId: uuid('relationship_id')
+      .notNull()
+      .references(() => relationships.id, { onDelete: 'cascade' }),
+    ownerActorId: uuid('owner_actor_id')
+      .notNull()
+      .references(() => actors.id, { onDelete: 'cascade' }),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.relationshipId, table.ownerActorId] }),
+  }),
 );
 
 export const relationshipNarratives = pgTable(

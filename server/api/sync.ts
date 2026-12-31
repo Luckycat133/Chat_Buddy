@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { worldEvents } from '../../db/schema.js';
 import { decodeCursor, encodeCursor, INITIAL_SYNC_CURSOR } from '../services/sync-cursor.js';
-import { conversationEventVisible, eventParticipantsVisible } from '../services/conversation-event-visibility.js';
+import { contactEventParticipant, conversationEventVisible, eventParticipantsVisible } from '../services/conversation-event-visibility.js';
 import { requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 
@@ -75,11 +75,12 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         ? sql`(${worldEvents.occurredAt}, ${worldEvents.id}) > (${since.occurredAt}::timestamptz, ${since.eventId}::uuid)`
         : sql`TRUE`;
 
-      // Non-conversation events retain their graph scope. Conversation-bound
-      // events are instead scoped to actual membership/admission and explicit
-      // invitations, including cross-graph invitees.
+      // Graph-wide events retain their graph scope; private contact receipts
+      // reach their actual participants across graphs. Conversations use
+      // current membership/admission and explicit invitation checks.
       const inAuthorizedScope = sql`(
         ${worldEvents.conversationId} IS NOT NULL OR ${worldEvents.socialGraphId} = ${graphId}
+        OR ${contactEventParticipant(actorId)}
       )`;
 
       const events = await db

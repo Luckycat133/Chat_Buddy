@@ -11,7 +11,8 @@ import {
 } from '../../db/schema.js';
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
-import { ensureSameTemplateIdentityLink, findRelationship } from './social-identity.js';
+import { ensureSameTemplateIdentityLink } from './social-identity.js';
+import { findRelationship, lockContactActors, requireActiveContact } from '../services/contact-relationships.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { withConversationWrite } from '../services/conversation-writes.js';
 import { InvitationStatus } from '../../shared/contracts/enums.js';
@@ -38,7 +39,7 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
         .object({ conversationId: z.guid() })
         .parse(request.params);
       const body = z
-        .object({ inviteeActorId: z.guid() })
+        .object({ inviteeActorId: z.guid().transform(id => id.toLowerCase()) })
         .parse(request.body);
 
       const db = request.server.db as Database;
@@ -75,14 +76,9 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
           );
         }
 
-        const [invitee] = await tx
-          .select({ id: actors.id })
-          .from(actors)
-          .where(eq(actors.id, body.inviteeActorId))
-          .limit(1);
-        if (!invitee) {
-          throw new ApiError(ApiErrorCodes.NotFound, 'Invitee actor not found');
-        }
+        const locked = await lockContactActors(tx, [actorId, body.inviteeActorId]);
+        requireActiveContact(locked.get(actorId));
+        requireActiveContact(locked.get(body.inviteeActorId));
 
         const rel = await findRelationship(tx, actorId, body.inviteeActorId);
         if (rel?.state === 'blocked') {
@@ -247,6 +243,13 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
         if (!conversation || conversation.status !== 'active' || conversation.type === 'hidden_ai_direct') {
           throw new ApiError(ApiErrorCodes.Conflict, 'Invitation conversation unavailable');
         }
+        if (body.decision === 'accepted') {
+          const locked = await lockContactActors(tx, [inv.inviterActorId, actorId]);
+          requireActiveContact(locked.get(actorId));
+          requireActiveContact(locked.get(inv.inviterActorId));
+          const rel = await findRelationship(tx, inv.inviterActorId, actorId);
+          if (rel?.state === 'blocked') throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
+        }
         const memberWhere = and(
           eq(conversationMembers.conversationId, inv.conversationId),
           eq(conversationMembers.actorId, actorId),
@@ -260,11 +263,6 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
           .for('update', { of: conversationMembers });
         if (!eventActor) {
           throw new ApiError(ApiErrorCodes.Conflict, 'Invitation membership unavailable');
-        }
-        if (body.decision === 'accepted') {
-          if (eventActor.status !== 'active') throw new ApiError(ApiErrorCodes.Forbidden, 'Actor unavailable');
-          const rel = await findRelationship(tx, inv.inviterActorId, actorId);
-          if (rel?.state === 'blocked') throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
         }
 
         const newStatus =

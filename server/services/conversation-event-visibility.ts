@@ -1,13 +1,46 @@
 import { sql } from 'drizzle-orm';
 import { worldEvents } from '../../db/schema.js';
 
-/** Explicit participant policies restrict every projection, even within a graph. */
+/** Older friend request receipts used sender/recipient instead of
+ * participants. Both forms are explicit audience restrictions. */
+function legacyParticipant(actorId: string) {
+  return sql`(
+    jsonb_typeof(${worldEvents.visibilityPolicy}->'sender') = 'string'
+    AND jsonb_typeof(${worldEvents.visibilityPolicy}->'recipient') = 'string'
+    AND ${actorId} IN (
+      ${worldEvents.visibilityPolicy}->>'sender',
+      ${worldEvents.visibilityPolicy}->>'recipient'
+    )
+  )`;
+}
+
 export function eventParticipantsVisible(actorId: string) {
   return sql`(
-    NOT (${worldEvents.visibilityPolicy} ? 'participants')
-    OR (
-      jsonb_typeof(${worldEvents.visibilityPolicy}->'participants') = 'array'
-      AND ${worldEvents.visibilityPolicy}->'participants' ? ${actorId}
+    (
+      NOT (${worldEvents.visibilityPolicy} ? 'participants')
+      OR (
+        jsonb_typeof(${worldEvents.visibilityPolicy}->'participants') = 'array'
+        AND ${worldEvents.visibilityPolicy}->'participants' ? ${actorId}
+      )
+    )
+    AND (
+      NOT (${worldEvents.visibilityPolicy} ? 'sender' OR ${worldEvents.visibilityPolicy} ? 'recipient')
+      OR ${legacyParticipant(actorId)}
+    )
+  )`;
+}
+
+/** Contact receipts follow their explicitly addressed actors across graphs;
+ * graph-wide public events still require the caller's graph. */
+export function contactEventParticipant(actorId: string) {
+  return sql`(
+    ${worldEvents.type} IN ('friendship_requested', 'friendship_accepted',
+      'friendship_declined', 'friend_request_ignored', 'friendship_deleted',
+      'actor_blocked', 'relationship_changed')
+    AND (
+      (jsonb_typeof(${worldEvents.visibilityPolicy}->'participants') = 'array'
+        AND ${worldEvents.visibilityPolicy}->'participants' ? ${actorId})
+      OR (${worldEvents.type} = 'friendship_requested' AND ${legacyParticipant(actorId)})
     )
   )`;
 }

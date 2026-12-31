@@ -64,6 +64,13 @@
       "when": 1795788338408,
       "tag": "0008_portable_merge_account_quota",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798734142297,
+      "tag": "0009_social_relationship_ownership",
+      "breakpoints": true
     }
   ]
 }

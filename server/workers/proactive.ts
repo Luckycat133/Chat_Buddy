@@ -35,6 +35,7 @@ import {
 import { NoopPushPort, type PushPort } from '../services/push.js';
 import { appendConversationMessage, findConversationEvent, withConversationWrite } from '../services/conversation-writes.js';
 import { readPromptAudience } from '../runtime/prompts/privacy.js';
+import { lockActiveConversationContacts } from '../services/contact-relationships.js';
 
 export interface ProactiveMessageInput {
   intentId: string;
@@ -213,6 +214,7 @@ export async function runProactiveTick(
           await finish(ProactiveStatus.Expired);
           return null;
         }
+        await lockActiveConversationContacts(tx, conversationId);
         if (!(await proactiveDeliveryAllowed(tx, conversationId, intent))) {
           await finish(ProactiveStatus.Cancelled);
           return null;

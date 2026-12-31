@@ -3,7 +3,6 @@ import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
-  actors,
   conversationMembers,
   conversations,
   groupInvitations,
@@ -12,9 +11,8 @@ import {
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
-import { findRelationship } from './social-identity.js';
+import { findRelationship, lockContactActors, requireActiveContact } from '../services/contact-relationships.js';
 import {
-  ConversationType,
   ConversationMemberStatus,
   InvitationStatus,
 } from '../../shared/contracts/enums.js';
@@ -87,32 +85,25 @@ export function registerConversationRoutes(app: FastifyInstance): void {
         .object({
           type: z.enum(['direct', 'group']),
           publicName: z.string().min(1).max(120).optional(),
-          inviteeActorIds: z.array(z.guid()).min(1).max(64),
+          inviteeActorIds: z.array(z.guid().transform(id => id.toLowerCase())).min(1).max(64),
         })
         .parse(request.body);
 
       const id = newId<string>();
-      const graphId = (await actorGraph(db, actorId)) ?? defaultGraphId();
-
-      // Block state outranks every invitation path: a blocked actor can
-      // neither be invited into a conversation nor DM the blocker.
-      const relationships = new Map<
-        string,
-        Awaited<ReturnType<typeof findRelationship>>
-      >();
-      for (const inviteeId of body.inviteeActorIds) {
-        if (inviteeId === actorId) continue;
-        const rel = await findRelationship(db, actorId, inviteeId);
-        relationships.set(inviteeId, rel);
-        if (rel?.state === 'blocked') {
-          throw new ApiError(
-            ApiErrorCodes.ActorBlocked,
-            'Contact is blocked',
-          );
-        }
-      }
-
       await db.transaction(async (tx) => {
+        // Admission and block changes observe the same ordered actor locks.
+        // No invite may be created off a stale pre-transaction relationship.
+        const locked = await lockContactActors(tx, [actorId, ...body.inviteeActorIds]);
+        requireActiveContact(locked.get(actorId));
+        const graphId = locked.get(actorId)!.socialGraphId;
+        const relationships = new Map<string, Awaited<ReturnType<typeof findRelationship>>>();
+        for (const inviteeId of body.inviteeActorIds) {
+          if (inviteeId === actorId) continue;
+          requireActiveContact(locked.get(inviteeId));
+          const rel = await findRelationship(tx, actorId, inviteeId);
+          if (rel?.state === 'blocked') throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
+          relationships.set(inviteeId, rel);
+        }
         await tx.insert(conversations).values({
           id,
           socialGraphId: graphId,
@@ -172,23 +163,3 @@ export function registerConversationRoutes(app: FastifyInstance): void {
     },
   );
 }
-
-async function actorGraph(
-  db: Database,
-  actorId: string,
-): Promise<string | null> {
-  const [row] = await db
-    .select({ socialGraphId: actors.socialGraphId })
-    .from(actors)
-    .where(eq(actors.id, actorId))
-    .limit(1);
-  return row?.socialGraphId ?? null;
-}
-
-const FALLBACK_GRAPH_ID = '00000000-0000-0000-0000-000000000001';
-function defaultGraphId(): string {
-  return FALLBACK_GRAPH_ID;
-}
-
-// Keep unused-import noise low for strict linters without breaking types.
-void ConversationType;

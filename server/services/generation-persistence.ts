@@ -15,6 +15,7 @@ import {
 } from './conversation-writes.js';
 import type { MemoryPatchInput, ResolvedCompletionReply } from './generation-capabilities.js';
 import { createLogger } from '../logger.js';
+import { lockActiveConversationContacts } from './contact-relationships.js';
 
 function logger() {
   return createLogger();
@@ -90,6 +91,7 @@ export async function persistGeneratedCharacterTurn(
     ) {
       return;
     }
+    await lockActiveConversationContacts(tx, conversationId);
     const audience = await readPromptAudience(tx, conversationId);
     if (!audience || !(await isPromptScopeCurrent(tx, audience, characterActorId, input.scope))) {
       return;

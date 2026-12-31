@@ -163,3 +163,51 @@ the shared schema alongside `group_invited`; no event IDs or stored logs are
 rewritten. A previously decided invitation keeps its original receipt, but a
 pending invitation into an inactive conversation or withdrawn membership
 cannot change that state.
+
+## Contact lifecycle compatibility
+
+The Web/iOS contact API keeps the existing route paths and receipt fields.
+A relationship belongs to the actual two actor IDs; its original graph ID
+remains storage metadata, so either participant in a cross-graph friendship can
+list and manage it. Explicitly addressed contact events reach both participants
+through delta sync; older `{ sender, recipient }` request policies remain
+readable only by those actors. An unrelated member of either graph cannot read
+the request note. The existing account export includes both directions of
+authorized relationships/requests without exposing private preference or block
+owner records or changing actor-directory scope. `friend_request_ignored` is an existing worker receipt type
+now accepted by the shared event schema.
+
+New or retried friend requests deduplicate only live pending/accepted
+friendships, not unrelated terminal request history. An expired decision returns
+its retained `expired` receipt, not an accepted friendship. Concurrent manual
+and character-worker decisions return the actual first committed outcome.
+Re-friending a deleted relationship preserves its original ID and history. A
+single-use contact invite is atomically consumed by one human, with stable
+same-redeemer replay and conflict for another human; a different valid code
+for an already accepted pair resolves the existing relationship.
+
+Blocking is bilateral for new contact, but each actor controls only their own
+block. Unblocking with another outstanding block leaves the relationship
+`blocked`; once the last owner unblocks, state is `deleted`, not automatically
+accepted. The ID-based decision route returns the true resulting state. If
+using the actor-based route, refresh `GET /v1/relationships` after an unblock
+receipt. Old direct history and prior write receipts remain readable; new
+direct sends or admissions cannot bypass a current block. Outstanding friend
+requests are retired on blocking/unfriending so delayed decisions cannot
+silently re-establish contact.
+
+Deployment prerequisite: migration `0009_social_relationship_ownership`
+changes the preference primary key to (relationship ID, owner actor ID) and
+adds private block-owner records. It neither overwrites a prior directional
+preference nor rewrites relationships, events, or history. A matching current
+legacy block event supplies its actual owner; where old data cannot prove the
+owner, both actors' possible blocks are retained fail-closed (clearing only
+one does not restore contact). A contradictory legacy pair with two relationship
+rows must be reconciled separately rather than destructively merged.
+
+Stop old server/worker writers, take and verify a database backup, then run
+`npm run db:migrate` with the appropriate deployment configuration before
+starting the new server/workers. Do not roll old and new writers against the
+same migrated schema: the old single-column preference upsert and unlocked
+social transitions are not compatible. The production migration command
+verifies the recorded journal and schema and is a no-op when already current.
