@@ -271,8 +271,10 @@ describe('shared contracts', () => {
         },
       ],
       serverTime: NOW,
+      hasMore: true,
     });
     expect(parsed.upserts[0]?.table).toBe('world_events');
+    expect(parsed.hasMore).toBe(true);
   });
 
   it('Rejects nested synthetic types that should never appear', () => {

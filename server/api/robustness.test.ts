@@ -11,6 +11,7 @@ import {
   conversationMembers,
   conversations,
   messages,
+  syncCursor,
   worldEvents,
 } from '../../db/schema.js';
 import { newId } from '../../shared/contracts/ids.js';
@@ -98,11 +99,11 @@ async function postMessage(
 }
 
 describe('C1: GET /v1/sync stays 200 across repeated calls', () => {
-  const delta = async (cursor?: string) => {
+  const delta = async (cursor?: string, token = accessToken) => {
     const res = await app.inject({
       method: 'GET',
       url: '/v1/sync?limit=1' + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''),
-      headers: bearer(),
+      headers: { authorization: `Bearer ${token}` },
     });
     expect(res.statusCode).toBe(200);
     return res.json() as { cursor: string; upserts: { id: string; payload: { occurredAt: string } }[] };
@@ -127,10 +128,10 @@ describe('C1: GET /v1/sync stays 200 across repeated calls', () => {
     const first = await delta();
     expect(first.upserts.map(row => row.id)).toEqual([ids[0]]);
     expect(first.upserts[0]?.payload.occurredAt).toBe('2026-01-01T00:00:00.123Z');
-    // First explicit resume; second resume from the server's saved position.
+    // Each page resumes from the previous client-committed cursor.
     const second = await delta(first.cursor);
     expect(second.upserts.map(row => row.id)).toEqual([ids[1]]);
-    const third = await delta();
+    const third = await delta(second.cursor);
     expect(third.upserts.map(row => row.id)).toEqual([ids[2]]);
     const exhausted = await delta(third.cursor);
     expect(exhausted.upserts).toEqual([]);
@@ -146,9 +147,8 @@ describe('C1: GET /v1/sync stays 200 across repeated calls', () => {
     expect((await delta(empty.cursor)).upserts.map(row => row.id)).toEqual([id]);
   });
 
-  it('returns 200 five times in a row, advancing the persisted cursor', async () => {
-    // Seed a world event so the sync-cursor persistence branch runs
-    // (this is the path whose Date bind poisoned the connection).
+  it('returns 200 five times in a row, advancing the supplied cursor', async () => {
+    // Seed an event and replay its cursor (the Date bind once poisoned this connection).
     await db.insert(worldEvents).values({
       id: newId<string>(),
       socialGraphId: seed.graphId,
@@ -187,33 +187,35 @@ describe('C1: GET /v1/sync stays 200 across repeated calls', () => {
     expect(statuses).toEqual([200, 200, 200, 200, 200]);
   });
 
-  it('keeps returning 200 when the persisted cursor path is hit (no query cursor)', async () => {
-    await db.insert(worldEvents).values({
-      id: newId<string>(),
-      socialGraphId: seed.graphId,
-      type: 'message_sent',
-      actorId: seed.humanActorId,
-      subjectActorIds: [seed.humanActorId],
-      payload: {},
-      visibilityPolicy: {},
-      idempotencyKey: `robustness-2:${newId<string>()}`,
-    });
-    // First call persists the cursor; second call reads it back and
-    // rebuilds the (occurred_at, id) predicate from it.
-    const first = await app.inject({
-      method: 'GET',
-      url: '/v1/sync',
-      headers: bearer(),
-    });
-    expect(first.statusCode).toBe(200);
-    const second = await app.inject({
-      method: 'GET',
-      url: '/v1/sync',
-      headers: bearer(),
-    });
-    expect(second.statusCode).toBe(200);
-    const body = second.json() as { upserts: unknown[] };
-    expect(body.upserts).toEqual([]);
+  it('a lost first response can be retried without a server-side cursor advance', async () => {
+    const id = '11100000-0000-4000-8000-000000000001';
+    await seedEventAt(id, '2026-01-01T00:00:00.123456Z');
+    const first = await delta();
+    expect(first.upserts.map(row => row.id)).toEqual([id]);
+    // The client never committed this response, so it sends the same null cursor.
+    expect(await delta()).toMatchObject({ cursor: first.cursor, upserts: first.upserts });
+    expect(await db.select().from(syncCursor).where(eq(syncCursor.accountId, seed.accountId))).toEqual([]);
+  });
+
+  it('new same-account sessions never inherit another device or legacy server cursor', async () => {
+    const firstId = '11100000-0000-4000-8000-000000000001';
+    const secondId = '11100000-0000-4000-8000-000000000002';
+    await seedEventAt(firstId, '2026-01-01T00:00:00.123456Z');
+    await seedEventAt(secondId, '2026-01-01T00:00:00.123789Z');
+    const aFirst = await delta();
+    const aSecond = await delta(aFirst.cursor);
+    expect(aSecond.upserts.map(row => row.id)).toEqual([secondId]);
+    // A server-side cursor left by an older deployment must not silently skip data.
+    await db.insert(syncCursor).values({ accountId: seed.accountId, cursor: aSecond.cursor })
+      .onConflictDoUpdate({ target: syncCursor.accountId, set: { cursor: aSecond.cursor } });
+    const [legacy] = await db.select().from(syncCursor).where(eq(syncCursor.accountId, seed.accountId));
+    const deviceB = await issueTokens(db as unknown as Database, seed.accountId);
+    const bFirst = await delta(undefined, deviceB.accessToken);
+    expect(bFirst.upserts.map(row => row.id)).toEqual([firstId]);
+    expect(await delta(bFirst.cursor, deviceB.accessToken)).toMatchObject({ cursor: aSecond.cursor, upserts: aSecond.upserts });
+    expect((await delta(aSecond.cursor)).upserts).toEqual([]);
+    // A GET must not change even an existing legacy record.
+    expect(await db.select().from(syncCursor).where(eq(syncCursor.accountId, seed.accountId))).toEqual([legacy]);
   });
 });
 
@@ -342,6 +344,16 @@ describe('H4: /v1/sync query validation', () => {
       headers: bearer(),
     });
     expect(res.statusCode).toBe(422);
+  });
+
+  it('a cursor with a normalized or non-ISO calendar value is rejected before PostgreSQL', async () => {
+    for (const occurredAt of ['2026-02-30T00:00:00.000Z', '1', '0000-01-01T00:00:00.000Z']) {
+      const encoded = Buffer.from(JSON.stringify({
+        eventId: '11111111-1111-4111-8111-111111111111', occurredAt,
+      }), 'utf8').toString('base64url');
+      const res = await app.inject({ method: 'GET', url: `/v1/sync?cursor=${encoded}`, headers: bearer() });
+      expect(res.statusCode).toBe(422);
+    }
   });
 
   it('structurally invalid base64url cursor -> 422', async () => {

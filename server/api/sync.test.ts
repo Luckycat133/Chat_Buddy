@@ -18,6 +18,15 @@ describe('sync cursor codec', () => {
     expect(decode(INITIAL_SYNC_CURSOR)?.eventId).toBe('00000000-0000-0000-0000-000000000000');
   });
 
+  it('rejects noncanonical and impossible UTC timestamps without truncating valid precision', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    for (const at of ['2026-02-30T00:00:00.000Z', '2026-01-01T24:00:00.000Z', '1', '0000-01-01T00:00:00.000Z']) {
+      expect(decode(encode(id, at))).toBeNull();
+    }
+    const leapDay = '2028-02-29T00:00:00.123456Z';
+    expect(decode(encode(id, leapDay))?.occurredAt).toBe(leapDay);
+  });
+
   it('rejects an invalid event id', () => {
     expect(decode(encode('not-a-uuid', new Date().toISOString()))).toBeNull();
   });

@@ -770,6 +770,13 @@ AI streams use a dedicated stream endpoint or WebSocket channel linked to the pe
 
 Server maintains a monotonically ordered account-visible change stream.
 
+The cursor is owned by each client's durable cache. An omitted cursor requests
+the beginning of the visible stream; an explicit opaque cursor resumes after
+that position. GET /v1/sync does not acknowledge or advance another device's
+delivery position. A client that loses a response retries its last committed
+cursor, deduplicating events by ID. A true `hasMore` indicates another page
+should be requested once the current page is durably applied.
+
 Client sync algorithm:
 
 1. send last durable cursor

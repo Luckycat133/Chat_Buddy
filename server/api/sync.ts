@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
-import { worldEvents, syncCursor } from '../../db/schema.js';
+import { worldEvents } from '../../db/schema.js';
 import { decodeCursor, encodeCursor, INITIAL_SYNC_CURSOR } from '../services/sync-cursor.js';
 import { requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
@@ -12,7 +12,8 @@ import { ApiError, ApiErrorCodes } from '../errors.js';
  *
  * The server returns a monotonically ordered envelope of upserts and
  * tombstones; the client advances its cursor only after a successful
- * commit to its local IndexedDB cache.
+ * commit to its local cache. A missing cursor starts from the beginning
+ * of its visible stream; another device's reads never advance it.
  *
  * Cursor format: opaque base64url-encoded JSON `{ "eventId": "uuid",
  * "occurredAt": "iso" }`. Sorting by `occurred_at ASC, id ASC` is
@@ -57,13 +58,10 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         );
       }
 
-      const rows = await db
-        .select({ cursor: syncCursor.cursor })
-        .from(syncCursor)
-        .where(eq(syncCursor.accountId, accountId))
-        .limit(1);
-      const previousCursor = query.cursor ?? rows[0]?.cursor;
-      const since = queryCursorState ?? decodeCursor(previousCursor);
+      // No server-side read receipt can prove a particular client committed
+      // its local cache. Resume only from the caller's explicit durable cursor.
+      const previousCursor = query.cursor;
+      const since = queryCursorState;
 
       // C1 fix: bind the cursor as an ISO-8601 string with an explicit
       // ::timestamptz cast. Handing a JS `Date` instance to the raw sql
@@ -160,20 +158,6 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         ? encodeCursor(lastEvent.id, lastEvent.occurredAt)
         : (since && previousCursor ? previousCursor : INITIAL_SYNC_CURSOR);
 
-      if (lastEvent) {
-        try {
-          await db
-            .insert(syncCursor)
-            .values({ accountId, cursor: nextCursor })
-            .onConflictDoUpdate({
-              target: syncCursor.accountId,
-              set: { cursor: nextCursor, updatedAt: new Date() },
-            });
-        } catch (err) {
-          request.log.warn({ err }, 'failed to persist sync cursor');
-        }
-      }
-
       return {
         cursor: nextCursor,
         upserts,
@@ -183,7 +167,6 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       };
     },
   );
-
 }
 
 function isTombstone(eventType: string): boolean {

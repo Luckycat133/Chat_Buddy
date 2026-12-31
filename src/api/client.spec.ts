@@ -35,6 +35,20 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('CloudClient conversation and media methods', () => {
+  it('uses caller-owned sync cursors and preserves the server pagination flag', async () => {
+    const page = { cursor: 'page-2', upserts: [], tombstones: [], serverTime: '2026-09-25T06:00:00.000Z', hasMore: true };
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(page))
+      .mockResolvedValueOnce(jsonResponse({ ...page, cursor: 'page-3', hasMore: false }));
+    const client = new CloudClient({ baseUrl: 'https://cloud.example', getAccessToken: () => 'token', fetchImpl });
+    const first = await client.deltaSync(null);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('https://cloud.example/v1/sync');
+    expect(first).toEqual(page);
+    const second = await client.deltaSync(first.cursor);
+    expect(fetchImpl.mock.calls[1]?.[0]).toBe('https://cloud.example/v1/sync?cursor=page-2');
+    expect(second.hasMore).toBe(false);
+  });
+
   it('loads and sends conversation messages through the authenticated API', async () => {
     const fetchImpl = vi
       .fn()

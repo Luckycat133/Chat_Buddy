@@ -11,6 +11,18 @@ export function encodeCursor(eventId: string, occurredAt: string): string {
   return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
 }
 
+// Both server-issued formats are UTC with millisecond or microsecond precision.
+// Date.parse alone accepts ambiguous numbers and normalizes impossible dates,
+// which PostgreSQL may reject when binding the cursor as timestamptz.
+function isValidCursorTime(value: string): boolean {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/.exec(value);
+  if (!match || match[1]?.startsWith('0000')) return false;
+  const millis = (match[2] ?? '').padEnd(3, '0').slice(0, 3);
+  const normalized = `${match[1]}.${millis}Z`;
+  const time = Date.parse(normalized);
+  return Number.isFinite(time) && new Date(time).toISOString() === normalized;
+}
+
 export function decodeCursor(raw: string | undefined): CursorState | null {
   if (!raw) return null;
   try {
@@ -27,7 +39,7 @@ export function decodeCursor(raw: string | undefined): CursorState | null {
     ) {
       return null;
     }
-    if (typeof parsed.occurredAt !== 'string' || Number.isNaN(Date.parse(parsed.occurredAt))) {
+    if (typeof parsed.occurredAt !== 'string' || !isValidCursorTime(parsed.occurredAt)) {
       return null;
     }
     return parsed;

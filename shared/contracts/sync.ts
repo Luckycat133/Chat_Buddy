@@ -23,5 +23,6 @@ export const SyncEnvelopeSchema = z.object({
   upserts: z.array(SyncUpsertSchema).max(500),
   tombstones: z.array(SyncTombstoneSchema).max(500),
   serverTime: isoDatetime,
+  hasMore: z.boolean(),
 });
 export type SyncEnvelope = z.infer<typeof SyncEnvelopeSchema>;
