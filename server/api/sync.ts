@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { worldEvents, syncCursor } from '../../db/schema.js';
+import { decodeCursor, encodeCursor, INITIAL_SYNC_CURSOR } from '../services/sync-cursor.js';
 import { requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 
@@ -61,8 +62,8 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         .from(syncCursor)
         .where(eq(syncCursor.accountId, accountId))
         .limit(1);
-      const last = rows[0];
-      const since = queryCursorState ?? decodeCursor(last?.cursor);
+      const previousCursor = query.cursor ?? rows[0]?.cursor;
+      const since = queryCursorState ?? decodeCursor(previousCursor);
 
       // C1 fix: bind the cursor as an ISO-8601 string with an explicit
       // ::timestamptz cast. Handing a JS `Date` instance to the raw sql
@@ -71,7 +72,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       // statement cache — the first /v1/sync call succeeds but every
       // later one on that connection fails. String + cast never hits
       // that path and keeps the comparison server-side.
-      const baseWhere = since
+      const baseWhere = since && previousCursor !== INITIAL_SYNC_CURSOR
         ? sql`(${worldEvents.occurredAt}, ${worldEvents.id}) > (${since.occurredAt}::timestamptz, ${since.eventId}::uuid)`
         : sql`TRUE`;
 
@@ -122,7 +123,9 @@ export function registerSyncRoutes(app: FastifyInstance): void {
           momentId: worldEvents.momentId,
           payload: worldEvents.payload,
           visibilityPolicy: worldEvents.visibilityPolicy,
-          occurredAt: worldEvents.occurredAt,
+          // JS Date loses the last three digits of a PostgreSQL timestamp.
+          // Keep the exact sort key for paging, not for the public event payload.
+          occurredAt: sql<string>`to_char(${worldEvents.occurredAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
           causedByEventId: worldEvents.causedByEventId,
           idempotencyKey: worldEvents.idempotencyKey,
         })
@@ -141,7 +144,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       const upserts = events.map((e) => ({
         table: 'world_events',
         id: e.id,
-        payload: { ...e, occurredAt: e.occurredAt.toISOString() },
+        payload: { ...e, occurredAt: new Date(e.occurredAt).toISOString() },
       }));
 
       const tombstones = events
@@ -149,13 +152,13 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         .map((e) => ({
           table: 'world_events',
           id: e.id,
-          deletedAt: e.occurredAt.toISOString(),
+          deletedAt: new Date(e.occurredAt).toISOString(),
         }));
 
       const lastEvent = events.at(-1);
       const nextCursor = lastEvent
         ? encodeCursor(lastEvent.id, lastEvent.occurredAt)
-        : encodeCursor('00000000-0000-0000-0000-000000000000', new Date());
+        : (since && previousCursor ? previousCursor : INITIAL_SYNC_CURSOR);
 
       if (lastEvent) {
         try {
@@ -181,45 +184,6 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     },
   );
 
-  void isNotNull;
-}
-
-interface CursorState {
-  eventId: string;
-  occurredAt: string;
-}
-
-function encodeCursor(eventId: string, occurredAt: Date): string {
-  const payload: CursorState = {
-    eventId,
-    occurredAt: occurredAt.toISOString(),
-  };
-  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-}
-
-function decodeCursor(raw: string | undefined): CursorState | null {
-  if (!raw) return null;
-  try {
-    const decoded = Buffer.from(raw, 'base64url').toString('utf8');
-    const parsed = JSON.parse(decoded) as CursorState;
-    // Accept any UUID-shaped event id, including the nil-UUID sentinel
-    // emitted for empty deltas. (The stricter v7-shaped check rejected the
-    // server's own sentinel cursor, silently resetting the sync position.)
-    if (
-      typeof parsed.eventId !== 'string' ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        parsed.eventId,
-      )
-    ) {
-      return null;
-    }
-    if (typeof parsed.occurredAt !== 'string' || Number.isNaN(Date.parse(parsed.occurredAt))) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
 }
 
 function isTombstone(eventType: string): boolean {

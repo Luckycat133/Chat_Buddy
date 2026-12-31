@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { buildServer } from '../index.js';
 import { closeTestDatabase, createTestDatabase } from '../test/pglite.js';
 import { seedSocialGraph, type SeededGraph } from '../test/fixtures.js';
@@ -98,6 +98,54 @@ async function postMessage(
 }
 
 describe('C1: GET /v1/sync stays 200 across repeated calls', () => {
+  const delta = async (cursor?: string) => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/v1/sync?limit=1' + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''),
+      headers: bearer(),
+    });
+    expect(res.statusCode).toBe(200);
+    return res.json() as { cursor: string; upserts: { id: string; payload: { occurredAt: string } }[] };
+  };
+
+  const seedEventAt = (id: string, occurredAt: string) => db.insert(worldEvents).values({
+    id, socialGraphId: seed.graphId, actorId: seed.humanActorId, type: 'native_world_event',
+    visibilityPolicy: {}, payload: {}, idempotencyKey: id,
+    occurredAt: sql`${occurredAt}::timestamptz`,
+  });
+
+  it('pages PostgreSQL microseconds and equal timestamps without replaying an event', async () => {
+    // Bigger UUID at the earlier time; the later two differ only by UUID.
+    const ids = [
+      'fee00000-0000-4000-8000-000000000001',
+      '11100000-0000-4000-8000-000000000002',
+      '22200000-0000-4000-8000-000000000003',
+    ] as const;
+    await seedEventAt(ids[2], '2026-01-01T00:00:00.123789Z');
+    await seedEventAt(ids[0], '2026-01-01T00:00:00.123456Z');
+    await seedEventAt(ids[1], '2026-01-01T00:00:00.123789Z');
+    const first = await delta();
+    expect(first.upserts.map(row => row.id)).toEqual([ids[0]]);
+    expect(first.upserts[0]?.payload.occurredAt).toBe('2026-01-01T00:00:00.123Z');
+    // First explicit resume; second resume from the server's saved position.
+    const second = await delta(first.cursor);
+    expect(second.upserts.map(row => row.id)).toEqual([ids[1]]);
+    const third = await delta();
+    expect(third.upserts.map(row => row.id)).toEqual([ids[2]]);
+    const exhausted = await delta(third.cursor);
+    expect(exhausted.upserts).toEqual([]);
+    expect(exhausted.cursor).toBe(third.cursor);
+  });
+
+  it('an empty poll does not advance beyond events that become visible later', async () => {
+    const empty = await delta();
+    expect(empty.upserts).toEqual([]);
+    // Represents a transaction committed after the empty poll but timestamped earlier.
+    const id = '11100000-0000-4000-8000-000000000001';
+    await seedEventAt(id, '2020-01-01T00:00:00.000001Z');
+    expect((await delta(empty.cursor)).upserts.map(row => row.id)).toEqual([id]);
+  });
+
   it('returns 200 five times in a row, advancing the persisted cursor', async () => {
     // Seed a world event so the sync-cursor persistence branch runs
     // (this is the path whose Date bind poisoned the connection).
