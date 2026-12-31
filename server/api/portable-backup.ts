@@ -124,18 +124,21 @@ export function registerPortableBackupRoutes(app: FastifyInstance): void {
       bodyLimit: MAX_PORTABLE_BACKUP_BYTES * 2 + 32,
     },
     async (request, reply) => {
-      const { accountId, actorId } = request.requestContext;
-      if (!accountId) throw new ApiError(ApiErrorCodes.Unauthorized, 'No account bound to session');
-      if (!gate.beginUploadProcessing(request) || typeof request.body !== 'string') {
-        invalidPortableBackup();
-      }
-      const deadline = Date.now() + 10_000;
-      const checkWork = () => {
-        if (reply.raw.destroyed || Date.now() > deadline) {
-          throw new ApiError(ApiErrorCodes.RateLimited, 'Archive replacement did not complete');
-        }
-      };
       try {
+        const { accountId, actorId } = request.requestContext;
+        if (!accountId) throw new ApiError(ApiErrorCodes.Unauthorized, 'No account bound to session');
+        // Beginning processing cancels the receive timer and prevents response
+        // hooks from releasing the slot. Even body-shape failures therefore
+        // belong inside the same finally scope as validation and persistence.
+        if (!gate.beginUploadProcessing(request) || typeof request.body !== 'string') {
+          invalidPortableBackup();
+        }
+        const deadline = Date.now() + 10_000;
+        const checkWork = () => {
+          if (reply.raw.destroyed || Date.now() > deadline) {
+            throw new ApiError(ApiErrorCodes.RateLimited, 'Archive replacement did not complete');
+          }
+        };
         gate.chargeLargeUploadBytes(accountId, Buffer.byteLength(request.body));
         const { document } = PortableBackupDocumentSchema.parse(
           parseWithBudget(request.body, { remaining: 12 }, 2),

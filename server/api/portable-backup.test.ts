@@ -43,6 +43,37 @@ afterAll(async () => {
   resetServerEnvForTests();
 });
 
+it('releases rejected bodyless upload permits for the same and unrelated accounts', async () => {
+  const accessTokens: string[] = [];
+  const document = JSON.stringify({
+    _meta: { app: 'Chat Buddy', version: 2, exportedAt: '2026-10-01T00:00:00.000Z', includesIndexedDB: true },
+    localStorage: {}, indexedDB: {},
+  });
+  expect(PortableBackupSchema.safeParse(JSON.parse(document)).success).toBe(true);
+
+  // The gate permits four simultaneous uploads. Four requests rejected
+  // before validation must not strand any receiving/processing permits.
+  for (let i = 0; i < 4; i++) {
+    const graph = await seedSocialGraph(fixture.db);
+    accessTokens.push((await issueTokens(db, graph.accountId)).accessToken);
+  }
+  const malformed = await Promise.all(accessTokens.map(access => app.inject({
+    method: 'PUT', url: endpoint, headers: auth(access),
+  })));
+  expect(malformed.map(response => response.statusCode)).toEqual([422, 422, 422, 422]);
+
+  const fresh = await seedSocialGraph(fixture.db);
+  const unrelated = (await issueTokens(db, fresh.accountId)).accessToken;
+  const first = await upload(unrelated, document);
+  expect(first.statusCode).toBe(200);
+  for (const access of accessTokens) {
+    const valid = await upload(access, document);
+    expect(valid.statusCode).toBe(200);
+    expect(valid.json().updated).toBe(true);
+    expect((await download(access)).body).toBe(document);
+  }
+});
+
 it('round-trips the exact shared Web/iOS golden, scopes it to one account and rolls back rejected replacements', async () => {
   const graph = await seedSocialGraph(fixture.db);
   const other = await seedSocialGraph(fixture.db);
