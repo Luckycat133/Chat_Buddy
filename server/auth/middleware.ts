@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import { accounts, actors } from '../../db/schema.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
@@ -45,13 +45,19 @@ async function authenticate(
   if (!account || account.status !== 'active') {
     throw new ApiError(ApiErrorCodes.Unauthorized, 'Account unavailable');
   }
-  // Per DOMAIN_ARCHITECTURE §4.1, an account owns exactly one human actor.
-  // The actor row is the authz identity for downstream authorization.
-  const [actor] = await db
-    .select()
-    .from(actors)
-    .where(eq(actors.accountId, account.id))
-    .limit(1);
+  // Development sign-in is human-only. Existing participant sessions may
+  // also represent an account-owned character backed by a template.
+  // Never infer an identity for ambiguous or incomplete account bindings.
+  const bound = await db.select({
+    id: actors.id, socialGraphId: actors.socialGraphId,
+    type: actors.type, templateId: actors.templateId,
+  }).from(actors)
+    .where(and(eq(actors.accountId, account.id), eq(actors.status, 'active')))
+    .limit(2);
+  const candidate = bound.length === 1 ? bound[0] : undefined;
+  const actor = candidate && (candidate.type === 'human'
+    || (candidate.type === 'character' && candidate.templateId != null))
+    ? candidate : undefined;
   request.requestContext.accountId = account.id;
   request.requestContext.sessionId = session.sessionId;
   request.requestContext.actorId = actor?.id ?? null;

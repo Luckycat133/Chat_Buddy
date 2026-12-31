@@ -20,11 +20,13 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { CloudClient, CloudRequestError } from './client.js';
+import { type CloudClient, CloudRequestError } from './client.js';
 import {
   cloudEnabled,
-  devSignIn,
-  loadTokens,
+  buildSessionCloudClient,
+  cloudTokensChangedEvent,
+  loadTokensForBase,
+  openCloudSession,
   clearTokens,
 } from './cloud-adapter.js';
 
@@ -32,7 +34,7 @@ interface CloudBridgeValue {
   ready: boolean;
   error: string | null;
   client: CloudClient;
-  tokens: ReturnType<typeof loadTokens>;
+  tokens: ReturnType<typeof loadTokensForBase>;
   actorId: string | null;
   accountId: string | null;
   signOut: () => void;
@@ -51,18 +53,8 @@ export function CloudBridgeProvider({
   baseUrl,
   displayName,
 }: ProviderProps) {
-  const client = useMemo(
-    () =>
-      new CloudClient({
-        baseUrl:
-          baseUrl ??
-          (import.meta.env.VITE_CLOUD_BASE_URL as string | undefined) ??
-          'http://localhost:8080',
-        getAccessToken: () => loadTokens().accessToken,
-      }),
-    [baseUrl],
-  );
-  const [tokens, setTokens] = useState(() => loadTokens());
+  const client = useMemo(() => buildSessionCloudClient(baseUrl), [baseUrl]);
+  const [tokens, setTokens] = useState(() => loadTokensForBase(client.baseUrl));
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -73,6 +65,12 @@ export function CloudBridgeProvider({
     'Demo User';
 
   useEffect(() => {
+    const update = () => setTokens(loadTokensForBase(client.baseUrl));
+    globalThis.addEventListener(cloudTokensChangedEvent, update);
+    return () => globalThis.removeEventListener(cloudTokensChangedEvent, update);
+  }, [client]);
+
+  useEffect(() => {
     let cancelled = false;
     async function bootstrap(): Promise<void> {
       if (!enabled) {
@@ -80,23 +78,16 @@ export function CloudBridgeProvider({
         return;
       }
       try {
-        if (!tokens.accessToken) {
-          const issued = await devSignIn(name);
-          setTokens({
-            accessToken: issued.accessToken,
-            refreshToken: issued.refreshToken,
-            actorId: issued.actorId,
-            accountId: issued.accountId,
-          });
+        const session = await openCloudSession(client.baseUrl, { displayName: name });
+        session.assertCurrent();
+        if (!cancelled) {
+          setTokens(loadTokensForBase(client.baseUrl));
+          setError(null);
+          setReady(true);
         }
-        if (!cancelled) setReady(true);
       } catch (err) {
-        const message =
-          err instanceof CloudRequestError
-            ? `${err.code}: ${err.message}`
-            : err instanceof Error
-              ? err.message
-              : String(err);
+        const message = err instanceof CloudRequestError
+          ? `${err.code}: ${err.message}` : err instanceof Error ? err.message : String(err);
         if (!cancelled) {
           setError(message);
           setReady(true);
@@ -104,19 +95,12 @@ export function CloudBridgeProvider({
       }
     }
     void bootstrap();
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled, name, tokens.accessToken]);
+    return () => { cancelled = true; };
+  }, [enabled, name, client]);
 
+  // Local tab sign-out; do not invoke the separate all-devices logout action.
   const signOut = useCallback(() => {
     clearTokens();
-    setTokens({
-      accessToken: null,
-      refreshToken: null,
-      actorId: null,
-      accountId: null,
-    });
   }, []);
 
   const value = useMemo<CloudBridgeValue>(

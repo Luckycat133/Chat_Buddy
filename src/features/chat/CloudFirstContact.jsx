@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { authedCloudFetch } from '../../api/cloud-adapter';
+import { openCloudSession } from '../../api/cloud-adapter';
 import { useLanguage } from '../../context/LanguageContext';
 
 export default function CloudFirstContact() {
@@ -16,14 +16,16 @@ export default function CloudFirstContact() {
     let active = true;
     async function load() {
       try {
-        const response = await authedCloudFetch('/v1/onboarding/bootstrap', { method: 'POST' });
+        const session = await openCloudSession();
+        const response = await session.fetch('/v1/onboarding/bootstrap', { method: 'POST' });
         // A deleted first contact is not a chat-list outage. Do not create
         // or reveal it, but still load all other authorized conversations.
         if (!response.ok && response.status !== 404) throw new Error('First contact unavailable');
         const next = response.ok ? await response.json() : null;
-        const list = await authedCloudFetch('/v1/conversations');
+        const list = await session.fetch('/v1/conversations');
         if (!list.ok) throw new Error('Chat list unavailable');
         const { items } = await list.json();
+        session.assertCurrent();
         if (active) {
           setContact(next);
           setLoaded(true);

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { eq, and, gt, isNull } from 'drizzle-orm';
+import { eq, and, gt, isNull, sql } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
-import { accounts, devices, sessions } from '../../db/schema.js';
+import { accounts, actors, devices, sessions } from '../../db/schema.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { serverEnv } from '../config.js';
 import { newId } from '../../shared/contracts/ids.js';
@@ -10,11 +10,11 @@ import { revokeOrdinaryAccountReplies } from '../services/reply-turn-registry.js
 
 /**
  * Session tokens follow WEB_IMPLEMENTATION §14:
- * - Short-lived access token (returned in body, kept in memory)
- * - Rotating refresh token (stored as SHA-256 hash, returned in
- *   HTTP-only secure cookie where the transport allows)
+ * - Short-lived signed access token with an independent random secret.
+ * - Single-use rotating refresh token, stored only as a SHA-256 hash.
  *
- * Tokens are opaque, URL-safe base64url, never derived from the user id.
+ * The stable session row represents a logical device sign-in, not a
+ * particular generation of either credential.
  */
 
 const ACCESS_TTL_SEC = 15 * 60;
@@ -44,20 +44,61 @@ export async function issueTokens(
   });
 }
 
-async function lockAccount(db: Pick<Database, 'select'>, accountId: string) {
+async function lockAccount(db: Pick<Database, 'select'>, accountId: string, mode: 'share' | 'update' = 'update') {
   const [account] = await db
     .select({ status: accounts.status, deletedAt: accounts.deletedAt })
     .from(accounts)
     .where(eq(accounts.id, accountId))
-    .for('update');
+    .for(mode);
   return account;
 }
 
-async function lockActiveAccount(db: Pick<Database, 'select'>, accountId: string): Promise<void> {
-  const account = await lockAccount(db, accountId);
+async function lockActiveAccount(db: Pick<Database, 'select'>, accountId: string, mode: 'share' | 'update' = 'update'): Promise<void> {
+  const account = await lockAccount(db, accountId, mode);
   if (account?.status !== 'active') {
     throw new ApiError(ApiErrorCodes.Unauthorized, 'Account unavailable');
   }
+}
+
+/** The same eligibility rule is used at sign-in and on every authenticated request. */
+export async function findActiveHumanActor(db: Pick<Database, 'select'>, accountId: string) {
+  const [actor] = await db.select({ id: actors.id, socialGraphId: actors.socialGraphId })
+    .from(actors)
+    .where(and(eq(actors.accountId, accountId), eq(actors.type, 'human'), eq(actors.status, 'active')))
+    .limit(1);
+  return actor;
+}
+
+export async function issueTokensForHumanActor(
+  db: Database,
+  accountId: string,
+  userAgent: string,
+): Promise<IssuedTokens & { actorId: string }> {
+  return db.transaction(async tx => {
+    await lockActiveAccount(tx, accountId);
+    const actor = await findActiveHumanActor(tx, accountId);
+    if (!actor) throw new ApiError(ApiErrorCodes.Forbidden, 'No active human actor bound to account');
+    return { ...await insertSession(tx, accountId, userAgent), actorId: actor.id };
+  });
+}
+
+function mintTokens(accountId: string, now: Date): IssuedTokens {
+  const rawAccess = randomBytes(32).toString('base64url');
+  const refreshToken = randomBytes(REFRESH_BYTES).toString('base64url');
+  const accessExpiresAt = new Date(now.getTime() + ACCESS_TTL_SEC * 1000);
+  const refreshExpiresAt = new Date(now.getTime() + serverEnv().SESSION_TTL_SEC * 1000);
+  return {
+    accessToken: signAccessToken(rawAccess, accountId, accessExpiresAt),
+    accessExpiresAt, refreshToken, refreshExpiresAt,
+  };
+}
+
+function credentialFields(tokens: IssuedTokens) {
+  return {
+    refreshTokenHash: hashOpaqueToken(tokens.refreshToken),
+    accessTokenHash: hashOpaqueToken(tokens.accessToken),
+    expiresAt: tokens.refreshExpiresAt,
+  };
 }
 
 async function insertSession(
@@ -65,32 +106,16 @@ async function insertSession(
   accountId: string,
   userAgent: string,
 ): Promise<IssuedTokens> {
-  const env = serverEnv();
-  const rawAccess = randomBytes(32).toString('base64url');
-  const refreshToken = randomBytes(REFRESH_BYTES).toString('base64url');
-  const accessExpiresAt = new Date(Date.now() + ACCESS_TTL_SEC * 1000);
-  const refreshExpiresAt = new Date(
-    Date.now() + env.SESSION_TTL_SEC * 1000,
-  );
-
-  const accessToken = signAccessToken(rawAccess, accountId, accessExpiresAt);
-
+  const now = new Date();
+  const tokens = mintTokens(accountId, now);
   await db.insert(sessions).values({
     id: newId<string>(),
     accountId,
-    refreshTokenHash: hashOpaqueToken(refreshToken),
-    accessTokenHash: hashOpaqueToken(accessToken),
+    ...credentialFields(tokens),
     userAgent: userAgent.trim().slice(0, 512) || 'Unknown',
-    lastSeenAt: new Date(),
-    expiresAt: refreshExpiresAt,
+    lastSeenAt: now,
   });
-
-  return {
-    accessToken,
-    accessExpiresAt,
-    refreshToken,
-    refreshExpiresAt,
-  };
+  return tokens;
 }
 
 export async function refreshSession(
@@ -122,25 +147,31 @@ export async function rotateRefresh(
   }
 
   return db.transaction(async (tx) => {
-    // Deletion and session issuance acquire the same account lock first.
+    // Issuance, rotation, logout and deletion all acquire the account
+    // lock before touching session rows. A device ID survives rotation.
     await lockActiveAccount(tx, existing.accountId);
+    const exact = and(
+      eq(sessions.id, existing.id),
+      eq(sessions.accountId, existing.accountId),
+      eq(sessions.refreshTokenHash, presentedHash),
+      isNull(sessions.revokedAt),
+    );
+    const [locked] = await tx.select({ expiresAt: sessions.expiresAt })
+      .from(sessions).where(exact).for('update');
     const now = new Date();
-    const [rotated] = await tx
-      .update(sessions)
-      .set({ revokedAt: now })
-      .where(and(
-        eq(sessions.id, existing.id),
-        eq(sessions.accountId, existing.accountId),
-        eq(sessions.refreshTokenHash, presentedHash),
-        gt(sessions.expiresAt, now),
-        isNull(sessions.revokedAt),
-      ))
-      .returning({ userAgent: sessions.userAgent });
-    if (!rotated) {
+    if (!locked || locked.expiresAt <= now) {
       throw new ApiError(ApiErrorCodes.Unauthorized, 'Refresh token rejected');
     }
+    const tokens = mintTokens(existing.accountId, now);
+    const [rotated] = await tx.update(sessions)
+      .set({
+        ...credentialFields(tokens),
+        lastSeenAt: sql`greatest(${sessions.lastSeenAt}, clock_timestamp())`,
+      })
+      .where(and(exact, gt(sessions.expiresAt, now)))
+      .returning({ id: sessions.id });
+    if (!rotated) throw new ApiError(ApiErrorCodes.Unauthorized, 'Refresh token rejected');
 
-    const tokens = await insertSession(tx, existing.accountId, rotated.userAgent);
     return { ...tokens, accountId: existing.accountId };
   });
 }
@@ -154,20 +185,19 @@ export async function requestAccountDeletion(db: Database, token: string): Promi
   const startedAt = await db.transaction(async (tx) => {
     const account = await lockAccount(tx, accountId);
     const pendingAt = account?.status === 'deleting' ? account.deletedAt : null;
-    const now = new Date();
     const tokenHash = pendingAt
       ? deletionReceiptHash(token, accountId, pendingAt)
       : hashOpaqueToken(token);
     const [session] = await tx
-      .select({ id: sessions.id, revokedAt: sessions.revokedAt })
+      .select({ id: sessions.id, revokedAt: sessions.revokedAt, expiresAt: sessions.expiresAt })
       .from(sessions)
       .where(and(
         eq(sessions.accountId, accountId),
         eq(sessions.accessTokenHash, tokenHash),
-        gt(sessions.expiresAt, now),
       ))
       .for('update');
-    if (session && expiresAt > now) {
+    const now = new Date();
+    if (session && session.expiresAt > now && expiresAt > now) {
       if (pendingAt && session.revokedAt?.getTime() === pendingAt.getTime()) {
         return pendingAt;
       }
@@ -199,27 +229,58 @@ export async function requestAccountDeletion(db: Database, token: string): Promi
   return startedAt;
 }
 
+interface RevocationCaller {
+  sessionId: string;
+  accessToken: string;
+}
+
 export async function revokeSession(
   db: Database,
   accountId: string,
   sessionId?: string,
+  caller?: RevocationCaller,
 ): Promise<void> {
-  const now = new Date();
-  if (sessionId) {
-    await db
-      .update(sessions)
-      .set({ revokedAt: now })
+  await db.transaction(async tx => {
+    const account = await lockAccount(tx, accountId);
+    if (caller) {
+      // Revalidate the initiator under the same lock as the mutation. An
+      // already admitted request cannot use a subsequently rotated bearer.
+      const decoded = verifyAccessToken(caller.accessToken);
+      if (account?.status !== 'active' || decoded?.accountId !== accountId) {
+        throw new ApiError(ApiErrorCodes.Unauthorized, 'Account or session unavailable');
+      }
+      const [active] = await tx.select({ expiresAt: sessions.expiresAt }).from(sessions)
+        .where(and(
+          eq(sessions.id, caller.sessionId),
+          eq(sessions.accountId, accountId),
+          eq(sessions.accessTokenHash, hashOpaqueToken(caller.accessToken)),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, new Date()),
+        )).for('update');
+      const now = new Date();
+      if (!active || active.expiresAt <= now || decoded.expiresAt <= now) {
+        throw new ApiError(ApiErrorCodes.Unauthorized, 'Account or session unavailable');
+      }
+    }
+
+    if (sessionId && caller) {
+      const [owned] = await tx.select({ id: sessions.id }).from(sessions)
+        .where(and(eq(sessions.accountId, accountId), eq(sessions.id, sessionId))).limit(1);
+      if (!owned) throw new ApiError(ApiErrorCodes.NotFound, 'Session not found');
+      // The DB returns canonical UUIDs; a different textual spelling is
+      // not a different logical device.
+      if (owned.id === caller.sessionId) {
+        throw new ApiError(ApiErrorCodes.Conflict, 'Cannot revoke the current session');
+      }
+    }
+    await tx.update(sessions)
+      .set({ revokedAt: new Date() })
       .where(and(
         eq(sessions.accountId, accountId),
-        eq(sessions.id, sessionId),
+        sessionId ? eq(sessions.id, sessionId) : undefined,
         isNull(sessions.revokedAt),
       ));
-  } else {
-    await db
-      .update(sessions)
-      .set({ revokedAt: now })
-      .where(and(eq(sessions.accountId, accountId), isNull(sessions.revokedAt)));
-  }
+  });
 }
 
 export async function authenticateAccessToken(
@@ -227,39 +288,33 @@ export async function authenticateAccessToken(
   token: string,
 ): Promise<AuthenticatedSession> {
   const decoded = verifyAccessToken(token);
-  if (!decoded) {
-    throw new ApiError(ApiErrorCodes.Unauthorized, 'Invalid access token');
-  }
-  const [session] = await db
-    .select({ id: sessions.id, accountId: sessions.accountId })
-    .from(sessions)
-    .innerJoin(accounts, eq(accounts.id, sessions.accountId))
-    .where(
-      and(
-        eq(sessions.accountId, decoded.accountId),
-        eq(sessions.accessTokenHash, hashOpaqueToken(token)),
-        gt(sessions.expiresAt, new Date()),
-        isNull(sessions.revokedAt),
-        eq(accounts.status, 'active'),
-      ),
-    )
-    .limit(1);
-  if (!session) {
-    throw new ApiError(
-      ApiErrorCodes.Unauthorized,
-      'Access token rejected or session expired',
+  if (!decoded) throw new ApiError(ApiErrorCodes.Unauthorized, 'Invalid access token');
+
+  return db.transaction(async tx => {
+    // Shared account locks permit other sessions to authenticate concurrently
+    // while consistently ordering authentication against account mutation.
+    await lockActiveAccount(tx, decoded.accountId, 'share');
+    const exact = and(
+      eq(sessions.accountId, decoded.accountId),
+      eq(sessions.accessTokenHash, hashOpaqueToken(token)),
+      isNull(sessions.revokedAt),
     );
-  }
-  const now = new Date();
-  await db
-    .update(sessions)
-    .set({ lastSeenAt: now })
-    .where(eq(sessions.id, session.id));
-  return {
-    accountId: session.accountId,
-    accessExpiresAt: decoded.expiresAt,
-    sessionId: session.id,
-  };
+    const [locked] = await tx.select({ id: sessions.id, expiresAt: sessions.expiresAt })
+      .from(sessions).where(exact).for('update');
+    // Recheck expiry after lock acquisition, not before potentially waiting.
+    const now = new Date();
+    if (!locked || locked.expiresAt <= now || decoded.expiresAt <= now) {
+      throw new ApiError(ApiErrorCodes.Unauthorized, 'Access token rejected or session expired');
+    }
+    const [session] = await tx.update(sessions)
+      .set({ lastSeenAt: sql`greatest(${sessions.lastSeenAt}, clock_timestamp())` })
+      .where(and(exact, eq(sessions.id, locked.id), gt(sessions.expiresAt, now)))
+      .returning({ id: sessions.id, accountId: sessions.accountId });
+    if (!session) throw new ApiError(ApiErrorCodes.Unauthorized, 'Access token rejected or session expired');
+    return {
+      accountId: session.accountId, accessExpiresAt: decoded.expiresAt, sessionId: session.id,
+    };
+  });
 }
 
 interface SignedAccess {
@@ -311,7 +366,7 @@ function verifyAccessToken(token: string): SignedAccess | null {
   if (!accountId || !expiresRaw || !rawToken) return null;
   if (!isUuid(accountId)) return null;
   const expiresAt = new Date(Number(expiresRaw));
-  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() < Date.now()) {
+  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
     return null;
   }
   const expected = createHmac('sha256', serverEnv().SESSION_SIGNING_KEY)

@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import { and, desc, eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { accounts, actors, sessions, socialGraphs } from '../../db/schema.js';
-import { optionalAuthenticate, requireAuth } from '../auth/middleware.js';
+import { optionalAuthenticate, requireAuth, requireBearerToken } from '../auth/middleware.js';
 import {
-  issueTokens,
+  issueTokensForHumanActor,
   refreshSession,
   revokeSession,
 } from '../auth/session.js';
@@ -100,26 +100,8 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       const { id } = z.object({ id: z.guid() }).parse(request.params);
       const db = request.server.db as Database;
       const accountId = requireAccountId(request.requestContext.accountId);
-      if (id === request.requestContext.sessionId) {
-        throw new ApiError(
-          ApiErrorCodes.Conflict,
-          'Cannot revoke the current session',
-        );
-      }
-      const [owned] = await db
-        .select({ id: sessions.id })
-        .from(sessions)
-        .where(
-          and(
-            eq(sessions.accountId, accountId),
-            eq(sessions.id, id),
-          ),
-        )
-        .limit(1);
-      if (!owned) {
-        throw new ApiError(ApiErrorCodes.NotFound, 'Session not found');
-      }
-      await revokeSession(db, accountId, id);
+      const sessionId = requireSessionId(request.requestContext.sessionId);
+      await revokeSession(db, accountId, id, { sessionId, accessToken: requireBearerToken(request) });
       return { ok: true, id };
     },
   );
@@ -129,14 +111,9 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     { preHandler: requireAuth },
     async (request) => {
       const db = request.server.db as Database;
-      const accountId = request.requestContext.accountId;
-      if (!accountId) {
-        throw new ApiError(
-          ApiErrorCodes.Unauthorized,
-          'No account bound to session',
-        );
-      }
-      await revokeSession(db, accountId);
+      const accountId = requireAccountId(request.requestContext.accountId);
+      const sessionId = requireSessionId(request.requestContext.sessionId);
+      await revokeSession(db, accountId, undefined, { sessionId, accessToken: requireBearerToken(request) });
       return { ok: true };
     },
   );
@@ -198,14 +175,14 @@ async function issueForAccount(
     });
   }
 
-  const tokens = await issueTokens(db, accountId, userAgent);
+  const tokens = await issueTokensForHumanActor(db, accountId, userAgent);
   return {
     accessToken: tokens.accessToken,
     accessExpiresAt: tokens.accessExpiresAt.toISOString(),
     refreshToken: tokens.refreshToken,
     refreshExpiresAt: tokens.refreshExpiresAt.toISOString(),
     accountId,
-    actorId: accountId,
+    actorId: tokens.actorId,
   };
 }
 
@@ -217,6 +194,11 @@ function requireAccountId(accountId: string | null): string {
     );
   }
   return accountId;
+}
+
+function requireSessionId(sessionId: string | null): string {
+  if (!sessionId) throw new ApiError(ApiErrorCodes.Unauthorized, 'No session bound to request');
+  return sessionId;
 }
 
 async function ensureDefaultGraph(db: Database): Promise<string> {

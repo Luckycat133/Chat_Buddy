@@ -67,17 +67,20 @@ export interface CloudClientOptions {
   getAccessToken: () => string | null;
   /** Optional fetch override (for tests). */
   fetchImpl?: typeof fetch;
+  authenticatedFetch?: (path: string, init: RequestInit) => Promise<Response>;
 }
 
 export class CloudClient {
   readonly baseUrl: string;
   readonly getAccessToken: () => string | null;
   readonly fetchImpl: typeof fetch;
+  private readonly authenticatedFetch?: CloudClientOptions['authenticatedFetch'];
 
   constructor(opts: CloudClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/$/, '');
     this.getAccessToken = opts.getAccessToken;
     this.fetchImpl = opts.fetchImpl ?? fetch.bind(globalThis);
+    this.authenticatedFetch = opts.authenticatedFetch;
   }
 
   async health(): Promise<{ ok: boolean }> {
@@ -194,16 +197,19 @@ export class CloudClient {
       accept: 'application/json',
     };
     if (init.body !== undefined) headers['content-type'] = 'application/json';
-    if (init.auth !== false) {
+    if (init.auth !== false && !this.authenticatedFetch) {
       const token = this.getAccessToken();
       if (token) headers.authorization = `Bearer ${token}`;
     }
-    const res = await this.fetchImpl(this.baseUrl + path, {
+    const request: RequestInit = {
       method: init.method,
       headers,
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       credentials: 'include',
-    });
+    };
+    const res = init.auth !== false && this.authenticatedFetch
+      ? await this.authenticatedFetch(path, request)
+      : await this.fetchImpl(this.baseUrl + path, request);
     const text = await res.text();
     const json: unknown = text.length > 0 ? safeJsonParse(text) : undefined;
 
