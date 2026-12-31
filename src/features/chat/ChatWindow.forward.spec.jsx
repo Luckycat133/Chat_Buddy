@@ -226,4 +226,17 @@ describe('Local forwarding through ChatWindow, ChatProvider and ChatEngine', () 
       detach();
     }
   });
+
+  it('closes the old conversation action dialog on a mounted window switch', async () => {
+    localStorage.setItem('chat-buddy-lang', JSON.stringify('en'));
+    const View = ({ id }) => <MemoryRouter><LanguageProvider><ChatProvider><ChatWindow chatId={id} /></ChatProvider></LanguageProvider></MemoryRouter>;
+    const view = render(<View id="source" />);
+    fireEvent.contextMenu(screen.getByText('Source message'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Forward' }));
+    await screen.findByRole('dialog');
+    view.rerender(<View id="Alpha" />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(messages('Alpha')).toHaveLength(0);
+  });
+
 });

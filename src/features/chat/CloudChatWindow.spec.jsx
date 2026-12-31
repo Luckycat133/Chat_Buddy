@@ -2,7 +2,7 @@
  * CloudChatWindow — /chats/:conversationId route smoke test.
  * Verifies: loading state, message rendering, failure alert, and composer send.
  */
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -47,7 +47,12 @@ function renderRoute(cloud) {
 
 describe('CloudChatWindow', () => {
   beforeEach(() => {
+    localStorage.clear();
     sessionStorage.clear();
+    sessionStorage.setItem('cb.account_id', 'account-me');
+    sessionStorage.setItem('cb.actor_id', 'actor-me');
+    sessionStorage.setItem('cb.access_token', 'synthetic-fixture-access');
+    sessionStorage.setItem('cb.refresh_token', 'synthetic-fixture-refresh');
     cloudMocks.getCloud.mockReset();
     cloudMocks.authedCloudFetch.mockReset().mockResolvedValue({ ok: true });
     cloudMocks.loadTokens.mockReturnValue({ actorId: 'actor-me' });
@@ -168,4 +173,42 @@ describe('CloudChatWindow', () => {
     await waitFor(() => expect(screen.getByTestId('cloud-message-error')).toBeInTheDocument());
     expect(screen.getByTestId('cloud-message-error')).toHaveAttribute('role', 'alert');
   });
+
+  it('replaces the rendered conversation and editor when another owner opens the same conversation ID', async () => {
+    const user = userEvent.setup();
+    const message = content => ({
+      id: 'same-conversation-message', conversationId: 'c1', senderActorId: 'actor-other', sequence: 1,
+      clientIdempotencyKey: 'fixture-message', kind: 'text', content, structuredPayload: null,
+      replyToMessageId: null, burstId: null, status: 'accepted',
+      createdAt: '2026-12-31T00:00:00Z', editedAt: null, deletedAt: null,
+    });
+    const cloud = createMockCloud({
+      getMessages: vi.fn(async () => ({
+        items: [message(sessionStorage.getItem('cb.account_id') === 'account-me' ? 'Owner A message' : 'Owner B message')],
+      })),
+    });
+    renderRoute(cloud);
+    expect(await screen.findByText('Owner A message')).toBeInTheDocument();
+    await user.type(screen.getByRole('textbox'), 'Owner A unsent');
+    act(() => {
+      sessionStorage.setItem('cb.account_id', 'account-b');
+      sessionStorage.setItem('cb.actor_id', 'actor-b');
+      cloudMocks.loadTokens.mockReturnValue({ actorId: 'actor-b' });
+      globalThis.dispatchEvent(new Event('chat-buddy:cloud-account-changed'));
+    });
+    expect(await screen.findByText('Owner B message')).toBeInTheDocument();
+    expect(screen.queryByText('Owner A message')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    await user.type(screen.getByRole('textbox'), 'Owner B unsent');
+    act(() => {
+      sessionStorage.setItem('cb.account_id', 'account-me');
+      sessionStorage.setItem('cb.actor_id', 'actor-me');
+      cloudMocks.loadTokens.mockReturnValue({ actorId: 'actor-me' });
+      globalThis.dispatchEvent(new Event('chat-buddy:cloud-account-changed'));
+    });
+    expect(await screen.findByText('Owner A message')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('Owner A unsent');
+    expect(screen.queryByText('Owner B message')).not.toBeInTheDocument();
+  });
+
 });

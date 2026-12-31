@@ -41,9 +41,15 @@ const ModalLoadingFallback = () => (
 
 export default function ChatWindow({ chatId: propChatId }) {
     const { id: paramChatId } = useParams();
+    const id = propChatId || paramChatId;
+    // Same-conversation route changes (e.g. search) retain the editor;
+    // different conversations never inherit menus, quotes or modal state.
+    return <ChatWindowSession key={id ?? ''} id={id} />;
+}
+
+function ChatWindowSession({ id }) {
     const location = useLocation();
     const navigate = useNavigate();
-    const id = propChatId || paramChatId;
     const { chats, personas, currentUser, sendMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
     const { t, language } = useLanguage();
     const { addDocument } = useDocuments();
@@ -99,6 +105,10 @@ export default function ChatWindow({ chatId: propChatId }) {
         const elapsed = msg?.timestamp ? Date.now() - new Date(msg.timestamp).getTime() : Infinity;
         setCanRecallMessage(elapsed < 2 * 60 * 1000);
     }, []);
+
+    const handleVotePoll = useCallback((pollId, optionId, action) => {
+        votePoll(id, pollId, optionId, action);
+    }, [id, votePoll]);
 
     const handleFileSelect = useCallback(async (fileData) => {
         try {
@@ -275,7 +285,7 @@ export default function ChatWindow({ chatId: propChatId }) {
                 editingIndicators={editingIndicators}
                 presenceMap={presenceMap} // For potentially showing status in bubble?
                 onContextMenu={handleMessageContextMenu}
-                onVotePoll={(pollId, optId, action) => votePoll(chat.id, pollId, optId, action)}
+                onVotePoll={handleVotePoll}
                 focusMessageId={focusedMessageId}
                 onFocusHandled={handleFocusHandled}
                 onRetryAI={retryAIResponse}
@@ -292,7 +302,7 @@ export default function ChatWindow({ chatId: propChatId }) {
                 )}
                 onSendMessage={(content, qId) => {
                     const result = sendMessage(chat.id, content, qId);
-                    if (result?.success === false) return result;
+                    if (result?.success !== true) return result;
                     if (content.startsWith('[STICKER:')) {
                         updateTaskProgress('task_sticker', 1);
                     } else if (!content.startsWith('[')) {
@@ -302,7 +312,7 @@ export default function ChatWindow({ chatId: propChatId }) {
                 }}
                 onSendSticker={(stickerUrl) => {
                     const result = sendMessage(chat.id, `[STICKER:${stickerUrl}]`);
-                    if (result?.success === false) return result;
+                    if (result?.success !== true) return result;
                     updateTaskProgress('task_sticker', 1);
                     return result;
                 }}

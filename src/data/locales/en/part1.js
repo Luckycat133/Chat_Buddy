@@ -73,6 +73,7 @@ export const enPart1 = {
   "send": "Send",
   "is_typing": "is typing...",
   "wait_for_ai_reply": "Please wait for this reply to finish. Your draft is still here.",
+  "message_send_unconfirmed": "Could not confirm the send. Check your chat before retrying. Your draft is still here.",
   "people_typing": "people typing...",
   "ai_capabilities": "AI Capabilities",
   "allow_reactions": "Allow AI Reactions",

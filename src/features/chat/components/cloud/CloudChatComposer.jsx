@@ -1,48 +1,46 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useRef, useLayoutEffect, useState } from 'react';
 import { Send } from 'lucide-react';
 import { useLanguage } from '../../../../context/LanguageContext';
 import { useDraft } from '../../hooks/useDraft';
+import { useCloudConversationScope } from '../../hooks/useCloudConversationScope';
 
-export default function CloudChatComposer({ conversationId, onSend, sendStatus }) {
+export default function CloudChatComposer(props) {
+  const scope = useCloudConversationScope(props.conversationId);
+  return <CloudComposerSession key={scope ?? props.conversationId ?? ''} {...props} draftKey={scope} />;
+}
+
+function CloudComposerSession({ draftKey, onSend, sendStatus }) {
   const { t } = useLanguage();
-  const { draftContent, updateDraftContent, clearDraft } = useDraft(conversationId);
-  const [inputValue, setInputValue] = useState(() => draftContent || '');
+  const {
+    draftContent: inputValue, updateDraftContent, beginSubmission, pendingCount,
+  } = useDraft(draftKey);
   const inputRef = useRef(null);
-  const draftSyncFrameRef = useRef(null);
-  const prevDraftContentRef = useRef(draftContent);
+  const [unexpectedFailure, setUnexpectedFailure] = useState(false);
 
-  useEffect(() => {
-    if (draftContent !== prevDraftContentRef.current) {
-      prevDraftContentRef.current = draftContent;
-      draftSyncFrameRef.current = requestAnimationFrame(() => {
-        setInputValue(draftContent || '');
-        draftSyncFrameRef.current = null;
-      });
+  useLayoutEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.style.height = 'auto';
+      inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 200)}px`;
     }
-    return () => {
-      if (draftSyncFrameRef.current !== null) {
-        cancelAnimationFrame(draftSyncFrameRef.current);
-      }
-    };
-  }, [draftContent]);
+  }, [inputValue]);
 
   const handleChange = (e) => {
-    const value = e.target.value;
-    setInputValue(value);
-    updateDraftContent(value);
-    e.target.style.height = 'auto';
-    e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+    setUnexpectedFailure(false);
+    updateDraftContent(e.target.value, null);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const trimmed = inputValue.trim();
-    if (!trimmed) return;
-    const result = await onSend(trimmed);
-    if (result?.success !== false) {
-      setInputValue('');
-      clearDraft();
-      if (inputRef.current) inputRef.current.style.height = 'auto';
+    const submission = beginSubmission();
+    if (!submission) return;
+    setUnexpectedFailure(false);
+    try {
+      const result = await onSend(submission.content.trim());
+      submission.finish(result?.success === true);
+      if (result?.success !== true && result?.success !== false) setUnexpectedFailure(true);
+    } catch {
+      submission.finish(false);
+      setUnexpectedFailure(true);
     }
   };
 
@@ -53,10 +51,11 @@ export default function CloudChatComposer({ conversationId, onSend, sendStatus }
     }
   };
 
-  const sending = sendStatus === 'sending';
+  const sending = pendingCount > 0 || sendStatus === 'sending';
 
   return (
     <div className="composer-wrap">
+      {unexpectedFailure && <p role="alert" className="text-sm text-[var(--color-text-muted)]">{t('message_send_unconfirmed')}</p>}
       <div className="composer-box glass-crystal">
         <form onSubmit={handleSubmit} className="flex items-end gap-2">
           <div className="composer-input-wrap flex-1">
@@ -69,6 +68,7 @@ export default function CloudChatComposer({ conversationId, onSend, sendStatus }
               placeholder={t('type_message')}
               className="composer-input resize-none overflow-y-auto"
               rows={1}
+              disabled={!draftKey}
               // Composer never disabled: the cloud contract allows burst
               // input, and failures are surfaced as retryable alerts instead
               // of locking the input.
@@ -78,7 +78,7 @@ export default function CloudChatComposer({ conversationId, onSend, sendStatus }
             type="submit"
             className="composer-send-btn"
             aria-label={t('send')}
-            disabled={!inputValue.trim()}
+            disabled={!draftKey || !inputValue.trim()}
           >
             {sending ? (
               <span className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />

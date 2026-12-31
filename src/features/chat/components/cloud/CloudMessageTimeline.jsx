@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useMemo } from 'react';
+import React, { useMemo } from 'react';
+import { useTimelineViewport } from '../../hooks/useTimelineViewport';
 import { cn } from '../../../../utils/cn';
 import { useLanguage } from '../../../../context/LanguageContext';
 import MessageTimeSeparator from '../MessageTimeSeparator';
@@ -94,13 +95,13 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, reply }) {
   );
 }
 
-export default function CloudMessageTimeline({ messages, actorMap, currentActorId, onRetry }) {
-  const { language, t } = useLanguage();
-  const messagesEndRef = useRef(null);
+export default function CloudMessageTimeline(props) {
+  return <CloudMessageTimelineSession key={props.conversationId ?? props.messages[0]?.conversationId ?? ''} {...props} />;
+}
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
-  }, [messages]);
+function CloudMessageTimelineSession({ messages, actorMap, currentActorId, onRetry }) {
+  const { language, t } = useLanguage();
+  const { viewportRef, contentRef, onScroll } = useTimelineViewport();
 
   const items = useMemo(() => {
     const visible = messages.filter(message => !message.deletedAt);
@@ -131,8 +132,11 @@ export default function CloudMessageTimeline({ messages, actorMap, currentActorI
   return (
     <div
       data-testid="cloud-message-timeline"
+      ref={viewportRef}
+      onScroll={onScroll}
       className="flex-1 overflow-y-auto p-4 pb-20 md:pb-4 custom-scrollbar"
     >
+      <div ref={contentRef} className={items.length === 0 ? 'h-full' : undefined}>
       {items.length === 0 && (
         <div className="h-full min-h-[40vh] flex flex-col items-center justify-center text-center px-8">
           <p className="text-sm text-[var(--color-text-muted)] mt-1">
@@ -154,7 +158,7 @@ export default function CloudMessageTimeline({ messages, actorMap, currentActorI
           />
         </React.Fragment>
       ))}
-      <div ref={messagesEndRef} />
+      </div>
     </div>
   );
 }

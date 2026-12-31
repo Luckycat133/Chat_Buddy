@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import MessageTimeline from './MessageTimeline';
 
@@ -667,4 +667,62 @@ describe('MessageTimeline', () => {
     expect(screen.getByTestId('image-lightbox')).toHaveTextContent('true');
     expect(onContextMenu).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps the reader in history across new messages and only follows after returning to the bottom', () => {
+    const chat = { id: 'chat-1', participants: ['user-me', 'ai-1'], polls: [], messages: [
+      { id: 'old', senderId: 'ai-1', content: 'Reading history', timestamp: '2026-12-31T00:00:00Z' },
+    ] };
+    const args = { currentUser, personas, typingIndicators: {}, onContextMenu: vi.fn(), onVotePoll: vi.fn() };
+    const view = render(<MessageTimeline chat={chat} {...args} />);
+    const scroller = view.container.firstElementChild;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => 1200 },
+      clientHeight: { configurable: true, get: () => 400 },
+    });
+    scroller.scrollTop = 100;
+    fireEvent.scroll(scroller);
+    const jump = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    jump.mockClear();
+    const next = { ...chat, messages: [...chat.messages, { ...chat.messages[0], id: 'new', content: 'New message' }] };
+    view.rerender(<MessageTimeline chat={next} {...args} />);
+    expect.soft(scroller.scrollTop).toBe(100);
+    expect(jump).not.toHaveBeenCalled();
+    scroller.scrollTop = 798;
+    fireEvent.scroll(scroller);
+    const third = { ...next, messages: [...next.messages, { ...next.messages[1], id: 'third', content: 'Third' }] };
+    view.rerender(<MessageTimeline chat={third} {...args} />);
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(800);
+    jump.mockRestore();
+  });
+
+  it('keeps focus highlighting temporary even when the router immediately acknowledges it', () => {
+    vi.useFakeTimers();
+    try {
+      const chat = { id: 'chat-1', participants: ['user-me', 'ai-1'], polls: [], messages: [
+        { id: 'm1', senderId: 'ai-1', content: 'Focus target', timestamp: '2026-12-31T00:00:00Z' },
+      ] };
+      const args = { currentUser, personas, typingIndicators: {}, onContextMenu: vi.fn(), onVotePoll: vi.fn(), onFocusHandled: vi.fn() };
+      const view = render(<MessageTimeline chat={chat} {...args} focusMessageId="m1" />);
+      const node = view.container.querySelector('[data-message-id="m1"]');
+      expect(node.className).toContain('ring-2');
+      expect(args.onFocusHandled).toHaveBeenCalledWith('m1');
+      view.rerender(<MessageTimeline chat={chat} {...args} focusMessageId={null} />);
+      act(() => vi.advanceTimersByTime(2201));
+      expect(node.className).not.toContain('ring-2');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('updates a memoized bubble when its sender or participant list changes', () => {
+    const base = { id: 'chat-1', participants: ['user-me', 'ai-1'], polls: [], messages: [
+      { id: 'm1', senderId: 'ai-1', content: 'Hello @Luna', timestamp: '2026-12-31T00:00:00Z' },
+    ] };
+    const args = { currentUser, personas, typingIndicators: {}, onContextMenu: vi.fn(), onVotePoll: vi.fn(), onMentionClick: vi.fn() };
+    const view = render(<MessageTimeline chat={base} {...args} />);
+    expect(screen.getByRole('button', { name: '@Luna' })).toBeInTheDocument();
+    const changed = { ...base, participants: ['user-me'], messages: [{ ...base.messages[0], senderId: 'user-me' }] };
+    view.rerender(<MessageTimeline chat={changed} {...args} />);
+    expect(screen.queryByRole('button', { name: '@Luna' })).not.toBeInTheDocument();
+    expect(view.container.querySelector('[data-message-id="m1"]').className).toContain('justify-end');
+  });
+
 });

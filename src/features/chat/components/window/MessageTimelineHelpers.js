@@ -59,20 +59,19 @@ export function buildPinnedMessageIds(pinnedMessages) {
 export function areMessageFieldsEqual(prevMsg, nextMsg) {
     if (prevMsg === nextMsg) return true;
     if (!prevMsg || !nextMsg) return false;
-    return (
-        prevMsg.id === nextMsg.id &&
-        prevMsg.type === nextMsg.type &&
-        prevMsg.status === nextMsg.status &&
-        prevMsg.content === nextMsg.content &&
-        prevMsg.timestamp === nextMsg.timestamp &&
-        prevMsg.editedAt === nextMsg.editedAt &&
-        prevMsg.recalled === nextMsg.recalled &&
-        prevMsg.quotedMessageId === nextMsg.quotedMessageId &&
-        areStringArraysEqual(prevMsg.readBy, nextMsg.readBy) &&
-        prevMsg.generatedFiles === nextMsg.generatedFiles &&
-        prevMsg.attachments === nextMsg.attachments &&
-        areReactionsEqual(prevMsg.reactions, nextMsg.reactions)
-    );
+    // The context-menu callback receives the complete message record. Keep
+    // unknown/new metadata observable as well as the fields rendered today.
+    const keys = new Set([...Object.keys(prevMsg), ...Object.keys(nextMsg)]);
+    for (const key of keys) {
+        if (key === 'readBy') {
+            if (!areStringArraysEqual(prevMsg[key], nextMsg[key])) return false;
+        } else if (key === 'reactions') {
+            if (!areReactionsEqual(prevMsg[key], nextMsg[key])) return false;
+        } else if (prevMsg[key] !== nextMsg[key]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 export function areMessageItemPropsEqual(prev, next) {
@@ -88,13 +87,17 @@ export function areMessageItemPropsEqual(prev, next) {
     if (!messageAndLayoutEqual) return false;
 
     return (
+        prev.chat?.id === next.chat?.id &&
         prev.chat?.polls === next.chat?.polls &&
+        prev.mentionParticipants === next.mentionParticipants &&
         prev.currentUser === next.currentUser &&
         prev.personas === next.personas &&
         prev.onContextMenu === next.onContextMenu &&
         prev.onVotePoll === next.onVotePoll &&
         prev.onMentionClick === next.onMentionClick &&
-        prev.highlightedMessageId === next.highlightedMessageId &&
+        prev.setMessageRef === next.setMessageRef &&
+        prev.setLightboxImage === next.setLightboxImage &&
+        (prev.highlightedMessageId === prev.msg.id) === (next.highlightedMessageId === next.msg.id) &&
         prev.language === next.language
     );
 }

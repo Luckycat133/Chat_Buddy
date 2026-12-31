@@ -1,32 +1,21 @@
-import React, { useRef, useEffect, useCallback, useState, lazy, Suspense, useMemo, memo } from 'react';
+import React, { useRef, useEffect, useCallback, useState, useMemo } from 'react';
 import { cn } from '../../../../utils/cn';
-import MessageTimeSeparator from '../MessageTimeSeparator';
-import { shouldShowTimeSeparator } from '../../../../utils/formatTime';
-import { downloadFile } from '../../../../utils/fileUtils';
-import { Paperclip, MoreHorizontal, Coins, Gamepad2 } from 'lucide-react';
 import { useLanguage } from '../../../../context/LanguageContext';
 import { useTheme } from '../../../../context/ThemeContext';
+import { useTimelineViewport } from '../../hooks/useTimelineViewport';
 import TypingBubble from './TypingBubble';
 import { ImageLightbox } from '../ImageMessage';
-import QuotedMessage from '../QuotedMessage';
-import PollMessage from '../PollMessage';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
-
-import { GeneratedFileMessage } from '../FileMessage';
-import VoicePlayer from '../VoicePlayer';
-import { getCharacterGlowClass, getCharacterThemeStyle } from '../CharacterTheme';
 import ToolResultCard from '../ToolResultCard';
-import TTSButton from '../TTSButton';
-// Skill Recommendation Bubble removed per user request
-
-const MARKDOWN_REMARK_PLUGINS = [remarkGfm];
-const MARKDOWN_REHYPE_PLUGINS = [rehypeKatex];
-
 import MessageTimelineItem from './MessageTimelineItem';
-export default function MessageTimeline({
+import {
+    buildMentionParticipants, buildStreamingAIIds, buildMessagesById, buildPinnedMessageIds,
+} from './MessageTimelineHelpers';
+
+export default function MessageTimeline(props) {
+    return <MessageTimelineSession key={props.chat?.id ?? ''} {...props} />;
+}
+
+function MessageTimelineSession({
     chat,
     currentUser,
     personas,
@@ -41,23 +30,19 @@ export default function MessageTimeline({
 }) {
     const { language, t } = useLanguage();
     const { bubbleStyle } = useTheme();
-    const messagesEndRef = useRef(null);
+    const { viewportRef, contentRef, onScroll, pauseFollow } = useTimelineViewport(Boolean(focusMessageId));
     const messageRefs = useRef(new Map());
 
     const [lightboxImage, setLightboxImage] = useState(null);
-    const [highlightedMessageId, setHighlightedMessageId] = useState(null);
+    const [highlight, setHighlight] = useState(null);
+    const highlightedMessageId = highlight?.id ?? null;
+    const handledFocusRef = useRef(null);
     
     const chatParticipants = chat?.participants;
     const mentionParticipants = useMemo(
-        () => chatParticipants?.map((pid) => (
-            pid === 'user-me' ? currentUser : personas?.find((persona) => persona.id === pid)
-        )).filter(Boolean) || [],
+        () => buildMentionParticipants(chatParticipants, currentUser, personas),
         [chatParticipants, currentUser, personas]
     );
-
-    useEffect(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
-    }, [chat?.messages]);
 
     const setMessageRef = useCallback((messageId, node) => {
         if (!messageId) return;
@@ -68,69 +53,55 @@ export default function MessageTimeline({
         messageRefs.current.delete(messageId);
     }, []);
 
+    // Highlight lifetime belongs to the selected target, not to the router
+    // request prop which is cleared as soon as the focus is acknowledged.
     useEffect(() => {
-        if (!focusMessageId) return;
+        if (!highlight) return undefined;
+        const timer = window.setTimeout(() => setHighlight(null), 2200);
+        return () => window.clearTimeout(timer);
+    }, [highlight]);
 
+    useEffect(() => {
+        if (!focusMessageId) {
+            handledFocusRef.current = null;
+            return undefined;
+        }
+        if (handledFocusRef.current === focusMessageId) return undefined;
         let rafId = null;
-        let timeoutId = null;
-
         const focusTargetMessage = () => {
             const targetNode = messageRefs.current.get(focusMessageId);
             if (!targetNode) return false;
-
+            handledFocusRef.current = focusMessageId;
+            pauseFollow();
             targetNode.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            setHighlightedMessageId(focusMessageId);
+            setHighlight({ id: focusMessageId });
             onFocusHandled?.(focusMessageId);
-
-            timeoutId = window.setTimeout(() => {
-                setHighlightedMessageId((prev) => (prev === focusMessageId ? null : prev));
-            }, 2200);
             return true;
         };
-
-        if (!focusTargetMessage()) {
-            rafId = window.requestAnimationFrame(focusTargetMessage);
-        }
-
+        if (!focusTargetMessage()) rafId = window.requestAnimationFrame(focusTargetMessage);
         return () => {
             if (rafId !== null) window.cancelAnimationFrame(rafId);
-            if (timeoutId !== null) window.clearTimeout(timeoutId);
         };
-    }, [focusMessageId, onFocusHandled]);
+    }, [focusMessageId, onFocusHandled, chat.messages, pauseFollow]);
 
-    const streamingAIIds = useMemo(
-        () => new Set(
-            chat.messages
-                .filter(message => message.type === 'ai_stream')
-                .map(message => message.senderId)
-        ),
-        [chat.messages]
-    );
-
-    const messagesById = useMemo(() => {
-        const map = new Map();
-        for (let i = 0; i < chat.messages.length; i += 1) {
-            const m = chat.messages[i];
-            if (m?.id) map.set(m.id, m);
-        }
-        return map;
-    }, [chat.messages]);
-
+    const streamingAIIds = useMemo(() => buildStreamingAIIds(chat.messages), [chat.messages]);
+    const messagesById = useMemo(() => buildMessagesById(chat.messages), [chat.messages]);
     const pinnedMessages = chat?.pinnedMessages;
-    const pinnedMessageIds = useMemo(
-        () => new Set(pinnedMessages || []),
-        [pinnedMessages]
-    );
+    const pinnedMessageIds = useMemo(() => buildPinnedMessageIds(pinnedMessages), [pinnedMessages]);
 
     return (
-        <div className="flex-1 overflow-y-auto p-3 pb-20 md:pb-4" data-bubble-style={bubbleStyle}>
+        <div ref={viewportRef} onScroll={onScroll} className="flex-1 overflow-y-auto p-3 pb-20 md:pb-4" data-bubble-style={bubbleStyle}>
+            <div ref={contentRef}>
             {chat.messages.map((msg, index) => {
                 if (msg.type === 'ai_error') {
                     return (
                         <div
                             key={`error-${msg.id}`}
                             role="alert"
-                            className="mx-auto my-3 flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-[var(--color-danger)]/30 bg-[var(--color-bg-white)] px-4 py-3 text-sm text-[var(--color-text-main)] shadow-sm"
+                            ref={node => setMessageRef(msg.id, node)}
+                            data-message-id={msg.id}
+                            className={cn("mx-auto my-3 flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-[var(--color-danger)]/30 bg-[var(--color-bg-white)] px-4 py-3 text-sm text-[var(--color-text-main)] shadow-sm",
+                                highlightedMessageId === msg.id && "ring-2 ring-[var(--color-primary)]/70")}
                         >
                             <span>{msg.content}</span>
                             <button
@@ -146,11 +117,11 @@ export default function MessageTimeline({
                 }
                 if (msg.type === 'tool_event') {
                     return (
-                        <ToolResultCard
-                            key={`tool-${msg.id}`}
-                            msg={msg}
-                            language={language}
-                        />
+                        <div key={`tool-${msg.id}`} data-message-id={msg.id}
+                            ref={node => setMessageRef(msg.id, node)}
+                            className={cn(highlightedMessageId === msg.id && "ring-2 ring-[var(--color-primary)]/70 rounded-2xl")}>
+                            <ToolResultCard msg={msg} language={language} />
+                        </div>
                     );
                 }
 
@@ -190,7 +161,7 @@ export default function MessageTimeline({
                 return ai ? <TypingBubble key={`type-${aiId}`} persona={ai} /> : null;
             })}
 
-            <div ref={messagesEndRef} />
+            </div>
 
             <ImageLightbox
                 url={lightboxImage}

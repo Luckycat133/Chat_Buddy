@@ -73,6 +73,7 @@ export const zhPart1 = {
   "send": "发送",
   "is_typing": "正在输入...",
   "wait_for_ai_reply": "请等这条回复完成后再发送，草稿已保留。",
+  "message_send_unconfirmed": "发送结果未确认，请先查看聊天再重试。草稿已保留。",
   "people_typing": "人正在输入...",
   "ai_capabilities": "AI 能力权限",
   "allow_reactions": "允许 AI 回复表情",

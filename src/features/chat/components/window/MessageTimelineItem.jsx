@@ -29,31 +29,7 @@ import TTSButton from '../TTSButton';
 const MARKDOWN_REMARK_PLUGINS = [remarkGfm];
 const MARKDOWN_REHYPE_PLUGINS = [rehypeKatex];
 
-function areStringArraysEqual(a, b) {
-    if (a === b) return true;
-    if (!Array.isArray(a) || !Array.isArray(b)) return false;
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-        if (a[i] !== b[i]) return false;
-    }
-    return true;
-}
-
-function areReactionsEqual(a, b) {
-    if (a === b) return true;
-    if (!a || !b) return false;
-    if (Array.isArray(a) || Array.isArray(b)) return areStringArraysEqual(a, b);
-    if (typeof a !== 'object' || typeof b !== 'object') return false;
-    const keysA = Object.keys(a);
-    const keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    for (let i = 0; i < keysA.length; i += 1) {
-        const key = keysA[i];
-        if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
-        if (!areStringArraysEqual(a[key], b[key])) return false;
-    }
-    return true;
-}
+import { areMessageItemPropsEqual, personaName } from './MessageTimelineHelpers';
 
 /**
  * T07: Highlight @mentions in message content
@@ -162,13 +138,6 @@ const LinkWithPreview = memo(function LinkWithPreview({ href, children, ...props
     );
 });
 
-function personaName(persona, language) {
-    return language === 'zh' ? (persona?.name_zh || persona?.name) : persona?.name;
-}
-
-/**
- * Message Item Component - Memoized to prevent unnecessary re-renders
- */
 const MessageTimelineItem = memo(function MessageTimelineItem({
     msg,
     prevTimestamp,
@@ -537,42 +506,6 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
             </div>
         </React.Fragment>
     );
-}, (prev, next) => {
-    // Custom comparison for memoization including mutable message fields and layout context
-    const prevPinned = Boolean(prev.isPinned ?? prev.msg.pinned);
-    const nextPinned = Boolean(next.isPinned ?? next.msg.pinned);
-
-    return (
-        prev.prevTimestamp === next.prevTimestamp &&
-        prev.quotedMsg === next.quotedMsg &&
-        prevPinned === nextPinned &&
-        prev.msg === next.msg || (
-            prev.prevTimestamp === next.prevTimestamp &&
-            prev.quotedMsg === next.quotedMsg &&
-            prevPinned === nextPinned &&
-            prev.msg.id === next.msg.id &&
-            prev.msg.type === next.msg.type &&
-            prev.msg.status === next.msg.status &&
-            prev.msg.content === next.msg.content &&
-            prev.msg.timestamp === next.msg.timestamp &&
-            prev.msg.editedAt === next.msg.editedAt &&
-            prev.msg.recalled === next.msg.recalled &&
-            prev.msg.quotedMessageId === next.msg.quotedMessageId &&
-            areStringArraysEqual(prev.msg.readBy, next.msg.readBy) &&
-            prev.msg.generatedFiles === next.msg.generatedFiles &&
-            prev.msg.attachments === next.msg.attachments &&
-            areReactionsEqual(prev.msg.reactions, next.msg.reactions)
-        )
-    ) && (
-        prev.chat?.polls === next.chat?.polls &&
-        prev.currentUser === next.currentUser &&
-        prev.personas === next.personas &&
-        prev.onContextMenu === next.onContextMenu &&
-        prev.onVotePoll === next.onVotePoll &&
-        prev.onMentionClick === next.onMentionClick &&
-        prev.highlightedMessageId === next.highlightedMessageId &&
-        prev.language === next.language
-    );
-});
+}, areMessageItemPropsEqual);
 
 export default MessageTimelineItem;

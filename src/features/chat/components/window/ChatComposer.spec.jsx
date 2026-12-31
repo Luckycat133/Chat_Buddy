@@ -14,7 +14,7 @@ vi.mock('../../../../context/LanguageContext', () => ({
   }),
 }));
 
-vi.mock('../../../../components/EmojiPicker', () => ({ default: () => null }));
+vi.mock('../../../../components/EmojiPicker', () => ({ default: ({ onSelect }) => <button onClick={() => onSelect('🙂')}>Pick fixture emoji</button> }));
 vi.mock('../../../../components/StickerPicker', () => ({ default: () => null }));
 vi.mock('../../../../components/FileUploader', () => ({ default: () => null }));
 
@@ -51,4 +51,66 @@ describe('ChatComposer', () => {
     expect(onSendMessage).toHaveBeenCalledWith('刚刚写好的消息', null);
     expect(input).toHaveValue('');
   });
+
+  it('does not flash or send the previous conversation draft when rapidly switching', () => {
+    const onSend = vi.fn(() => ({ success: true }));
+    const other = { ...chat, id: 'chat-2', name: 'Other' };
+    localStorage.setItem('chat-buddy:message-drafts', JSON.stringify({
+      'chat-2': { content: 'saved for B', quotedMessageId: null, savedAt: new Date().toISOString() },
+    }));
+    const view = render(<ChatComposer chat={chat} onSendMessage={onSend} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'unfinished for A' } });
+    view.rerender(<ChatComposer chat={other} onSendMessage={onSend} />);
+    expect.soft(screen.getByRole('textbox')).toHaveValue('saved for B');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', code: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('saved for B', null);
+    view.rerender(<ChatComposer chat={chat} onSendMessage={onSend} />);
+    expect(screen.getByRole('textbox')).toHaveValue('unfinished for A');
+  });
+
+  it('saves emoji and mention insertions in the same draft and restores an existing quote', () => {
+    const quote = { id: 'quote-a', senderId: 'ai-1', content: 'Quoted message' };
+    const thread = { ...chat, messages: [quote] };
+    const onSend = vi.fn(() => ({ success: true }));
+    const first = render(<ChatComposer chat={thread} quotedMessage={quote} onSendMessage={onSend} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '@' } });
+    fireEvent.click(screen.getByRole('button', { name: /露娜/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'emoji' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pick fixture emoji' }));
+    expect(screen.getByRole('textbox')).toHaveValue('@Luna 🙂');
+    first.unmount();
+    const saved = JSON.parse(localStorage.getItem('chat-buddy:message-drafts') || '{}');
+    expect.soft(saved[chat.id]).toMatchObject({ content: '@Luna 🙂', quotedMessageId: quote.id });
+    render(<ChatComposer chat={thread} onSendMessage={onSend} />);
+    expect.soft(screen.getByRole('textbox')).toHaveValue('@Luna 🙂');
+    expect(screen.getByText(/Quoted message/)).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', code: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('@Luna 🙂', quote.id);
+  });
+
+  it('persists a quote before text entry and cancels it without restoring it later', () => {
+    const quote = { id: 'quote-a', senderId: 'ai-1', content: 'Quote only' };
+    const thread = { ...chat, messages: [quote] };
+    const first = render(<ChatComposer chat={thread} quotedMessage={quote} />);
+    first.unmount();
+    const reopened = render(<ChatComposer chat={thread} />);
+    expect(screen.getByText(/Quote only/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'cancel' }));
+    expect(screen.queryByText(/Quote only/)).not.toBeInTheDocument();
+    reopened.unmount();
+    render(<ChatComposer chat={thread} />);
+    expect(screen.queryByText(/Quote only/)).not.toBeInTheDocument();
+  });
+
+
+  it('retains the draft when an ordinary send returns no confirmed local receipt', () => {
+    const onError = vi.fn();
+    const onSendMessage = vi.fn(() => undefined);
+    render(<ChatComposer chat={chat} onSendMessage={onSendMessage} onError={onError} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep this draft' } });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', code: 'Enter' });
+    expect(screen.getByRole('textbox')).toHaveValue('keep this draft');
+    expect(onError).toHaveBeenCalledWith('message_send_unconfirmed');
+  });
+
 });

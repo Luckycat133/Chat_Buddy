@@ -5,18 +5,21 @@ import { MIRA_WELCOME_MESSAGE_KEY } from '../../../shared/contracts/message';
 import { authedCloudFetch } from '../../api/cloud-adapter';
 import { useLanguage } from '../../context/LanguageContext';
 import { useCloudMessages } from './hooks/useCloudMessages';
+import { useCloudConversationScope } from './hooks/useCloudConversationScope';
 import CloudMessageTimeline from './components/cloud/CloudMessageTimeline';
 import CloudChatComposer from './components/cloud/CloudChatComposer';
 import WeatherCapabilitySheet from './components/cloud/WeatherCapabilitySheet';
 
 export default function CloudChatWindowRoute() {
   const { conversationId } = useParams();
+  const scope = useCloudConversationScope(conversationId);
   const [search] = useSearchParams();
   const from = Number(search.get('restoredFrom'));
   const firstSequence = Number.isSafeInteger(from) && from > 0 && from <= 2147483647 ? from : undefined;
-  // Remount per conversation: message/sending state can never bleed from
-  // one cloud conversation into the next.
-  return <CloudChatWindow key={`${conversationId ?? 'none'}:${firstSequence ?? ''}`} conversationId={conversationId} firstSequence={firstSequence} />;
+  // Remount for a different account/backend, conversation or read-only page.
+  // Sharing a conversation ID is not sharing the editor or rendered state.
+  const viewKey = JSON.stringify([scope, conversationId, firstSequence]);
+  return <CloudChatWindow key={viewKey} conversationId={conversationId} firstSequence={firstSequence} />;
 }
 
 function CloudChatWindow({ conversationId, firstSequence }) {
@@ -107,7 +110,7 @@ function CloudChatWindow({ conversationId, firstSequence }) {
           {messages.length === 100 && last < 2147483647 &&
             <Link to={`?restoredFrom=${last + 1}`}>{label('下一页', 'Next page')}</Link>}
         </header>
-        <CloudMessageTimeline messages={messages} actorMap={actorMap} currentActorId={currentActorId} />
+        <CloudMessageTimeline conversationId={conversationId} messages={messages} actorMap={actorMap} currentActorId={currentActorId} />
       </div>
     );
   }
@@ -141,6 +144,7 @@ function CloudChatWindow({ conversationId, firstSequence }) {
       />
 
       <CloudMessageTimeline
+        conversationId={conversationId}
         messages={messages}
         actorMap={actorMap}
         currentActorId={currentActorId}

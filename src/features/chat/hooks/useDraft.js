@@ -1,130 +1,221 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { storage } from '../../../services/storage/StorageService';
 
 const DRAFTS_KEY = 'message-drafts';
+const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const SAVE_DELAY_MS = 500;
+const READ_FAILED = Symbol('unreadable drafts');
+// Entries exist only for mounted editors or an outstanding send receipt.
+// They do not form a second, indefinite browser cache.
+const liveDrafts = new Map();
 
-/**
- * Load draft from storage
- */
-function loadDraftFromStorage(chatId) {
-    if (!chatId) return { content: '', quotedMessageId: null };
+function readDrafts() {
+    const value = storage.get(DRAFTS_KEY, {}, READ_FAILED);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
 
-    const drafts = storage.get(DRAFTS_KEY, {});
-    const chatDraft = drafts[chatId];
+function ownRecord(drafts, chatId) {
+    return drafts && chatId && Object.hasOwn(drafts, chatId) ? drafts[chatId] : null;
+}
 
-    if (chatDraft) {
-        // Check if draft is not too old (7 days)
-        const draftAge = Date.now() - new Date(chatDraft.savedAt).getTime();
-        const maxAge = 7 * 24 * 60 * 60 * 1000; // 7 days
+function recordMarker(drafts, chatId) {
+    return drafts ? JSON.stringify(ownRecord(drafts, chatId)) : READ_FAILED;
+}
 
-        if (draftAge < maxAge) {
-            return {
-                content: chatDraft.content || '',
-                quotedMessageId: chatDraft.quotedMessageId || null
-            };
-        } else {
-            // Remove expired draft
-            delete drafts[chatId];
-            storage.set(DRAFTS_KEY, drafts);
-        }
-    }
-    return { content: '', quotedMessageId: null };
+function isFresh(record) {
+    const savedAt = Date.parse(record?.savedAt);
+    return Number.isFinite(savedAt) && Date.now() - savedAt < MAX_AGE_MS;
+}
+
+function readDraft(chatId, drafts) {
+    const saved = ownRecord(drafts, chatId);
+    const valid = saved && isFresh(saved);
+    const content = valid && typeof saved.content === 'string' ? saved.content : '';
+    const quotedMessageId = valid && typeof saved.quotedMessageId === 'string' && saved.quotedMessageId
+        ? saved.quotedMessageId : null;
+    return { content, quotedMessageId, isRestored: Boolean(content || quotedMessageId), revision: 0, pendingCount: 0 };
 }
 
 /**
- * Hook for managing message drafts with auto-save
- * T07: Draft Auto-Save feature
- *
- * @param {string} chatId - Current chat ID
- * @returns {Object} Draft state and controls
+ * One conversation's editor lifetime. The browser storage format is
+ * unchanged; a revision is only a current-tab identity for typed content.
+ * Snapshot subscription is synchronous, so a switch has no deferred
+ * restoration frame that can overwrite new typing.
  */
-export function useDraft(chatId) {
-    const [draft, setDraft] = useState(() => loadDraftFromStorage(chatId));
-    const [isRestored, setIsRestored] = useState(false);
-    const saveTimeoutRef = useRef(null);
-    const prevChatIdRef = useRef(chatId);
+function createDraftSession(chatId) {
+    const initialDrafts = readDrafts();
+    let snapshot = readDraft(chatId, initialDrafts);
+    let lastStored = recordMarker(initialDrafts, chatId);
+    let timer = null;
+    let dirty = false;
+    let mounts = 0;
+    const listeners = new Set();
+    const pending = new Set();
 
-    // Load draft when chat changes
-    useEffect(() => {
-        if (!chatId) return;
+    const notify = () => listeners.forEach(listener => listener());
+    const matchesStorage = () => recordMarker(readDrafts(), chatId) === lastStored;
 
-        // Only reload if chatId actually changed
-        if (chatId !== prevChatIdRef.current) {
-            prevChatIdRef.current = chatId;
-            const loadedDraft = loadDraftFromStorage(chatId);
-            // Defer setState to avoid cascading renders
-            requestAnimationFrame(() => {
-                setDraft(loadedDraft);
-                setIsRestored(!!loadedDraft.content);
+    function cancelTimer() {
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+    }
+
+    function flush() {
+        cancelTimer();
+        if (!chatId || !dirty) return;
+        // Read immediately before writing so another conversation's draft
+        // saved since this editor opened is retained. A broken/unreadable
+        // existing store must not be replaced with a partial new object.
+        const available = readDrafts();
+        if (!available) return;
+        const drafts = { ...available };
+        const { content, quotedMessageId } = snapshot;
+        if (content.trim() || quotedMessageId) {
+            // Preserve exact meaningful text, including its whitespace.
+            Object.defineProperty(drafts, chatId, {
+                value: { content, quotedMessageId, savedAt: new Date().toISOString() },
+                enumerable: true, configurable: true, writable: true,
             });
+        } else {
+            delete drafts[chatId];
         }
-
-        return () => {
-            // Clear any pending save on unmount
-            if (saveTimeoutRef.current) {
-                clearTimeout(saveTimeoutRef.current);
-            }
-        };
-    }, [chatId]);
-
-    // Auto-save draft (debounced)
-    const saveDraft = useCallback((content, quotedMessageId = null) => {
-        if (!chatId) return;
-
-        // Clear existing timeout
-        if (saveTimeoutRef.current) {
-            clearTimeout(saveTimeoutRef.current);
-        }
-
-        // Set new timeout for debounced save
-        saveTimeoutRef.current = setTimeout(() => {
-            const drafts = storage.get(DRAFTS_KEY, {});
-
-            // Only save if there's content
-            if (content.trim() || quotedMessageId) {
-                drafts[chatId] = {
-                    content: content.trim(),
-                    quotedMessageId,
-                    savedAt: new Date().toISOString()
-                };
-            } else {
-                // Remove empty draft
-                delete drafts[chatId];
-            }
-
-            storage.set(DRAFTS_KEY, drafts);
-        }, 500); // 500ms debounce
-    }, [chatId]);
-
-    // Clear draft (call when message is sent)
-    const clearDraft = useCallback(() => {
-        if (!chatId) return;
-
-        // Clear pending save
-        if (saveTimeoutRef.current) {
-            clearTimeout(saveTimeoutRef.current);
-        }
-
-        const drafts = storage.get(DRAFTS_KEY, {});
-        delete drafts[chatId];
+        const expected = recordMarker(drafts, chatId);
         storage.set(DRAFTS_KEY, drafts);
+        // StorageService logs failures. Keep a rejected write dirty so the
+        // next lifecycle flush can retry rather than claiming it was stored.
+        const actual = recordMarker(readDrafts(), chatId);
+        if (actual === expected) {
+            lastStored = actual;
+            dirty = false;
+        }
+    }
 
-        setDraft({ content: '', quotedMessageId: null });
-        setIsRestored(false);
-    }, [chatId]);
+    function replace(content, quotedMessageId) {
+        snapshot = {
+            content, quotedMessageId, isRestored: false,
+            revision: snapshot.revision + 1, pendingCount: pending.size,
+        };
+        dirty = true;
+        notify();
+    }
 
-    // Update draft content immediately (for controlled input)
-    const updateDraftContent = useCallback((content, quotedMessageId) => {
-        setDraft({ content, quotedMessageId });
-        saveDraft(content, quotedMessageId);
-    }, [saveDraft]);
+    function updateDraftContent(content, quotedMessageId = snapshot.quotedMessageId) {
+        if (!mounts || !chatId) return;
+        const text = typeof content === 'string' ? content : '';
+        const quote = typeof quotedMessageId === 'string' && quotedMessageId ? quotedMessageId : null;
+        if (text === snapshot.content && quote === snapshot.quotedMessageId) return;
+        replace(text, quote);
+        cancelTimer();
+        timer = setTimeout(flush, SAVE_DELAY_MS);
+    }
+
+    function setQuotedMessageId(quotedMessageId) {
+        updateDraftContent(snapshot.content, quotedMessageId);
+    }
+
+    function clearDraft(expectedRevision) {
+        if (!mounts || !chatId ||
+            (expectedRevision !== undefined && snapshot.revision !== expectedRevision)) return false;
+        replace('', null);
+        flush();
+        return true;
+    }
+
+    function releaseUnused() {
+        if (!mounts && pending.size === 0 && liveDrafts.get(chatId) === session) {
+            liveDrafts.delete(chatId);
+        }
+    }
+
+    function publishPending() {
+        snapshot = { ...snapshot, pendingCount: pending.size };
+        notify();
+    }
+
+    function beginSubmission() {
+        const submitted = snapshot;
+        if (!mounts || !chatId || !submitted.content.trim() || pending.has(submitted.revision)) return null;
+        pending.add(submitted.revision);
+        publishPending();
+        return {
+            content: submitted.content,
+            finish(success) {
+                if (!pending.delete(submitted.revision)) return;
+                // A reopened editor may share the unchanged pending revision.
+                // A different revision, externally replaced detached storage
+                // or a newly mounted replacement session must stay untouched.
+                if (success && liveDrafts.get(chatId) === session &&
+                    snapshot.revision === submitted.revision && (mounts > 0 || matchesStorage())) {
+                    replace('', null);
+                    flush();
+                } else {
+                    publishPending();
+                }
+                releaseUnused();
+            },
+        };
+    }
+
+    const session = {
+        canReuse: () => mounts > 0 || matchesStorage(),
+        connect() {
+            mounts++;
+            if (chatId) liveDrafts.set(chatId, session);
+        },
+        disconnect() {
+            flush();
+            mounts = Math.max(0, mounts - 1);
+            releaseUnused();
+        },
+        getSnapshot: () => snapshot,
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+        flush,
+        updateDraftContent,
+        setQuotedMessageId,
+        clearDraft,
+        beginSubmission,
+    };
+    return session;
+}
+
+function currentDraftSession(chatId) {
+    const existing = liveDrafts.get(chatId);
+    // An editor remounted during a send shares the exact pending revision.
+    // If storage was independently replaced while detached, start afresh.
+    return existing?.canReuse() ? existing : createDraftSession(chatId);
+}
+
+export function useDraft(chatId) {
+    const session = useMemo(() => currentDraftSession(chatId), [chatId]);
+    const draft = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+
+    useLayoutEffect(() => {
+        session.connect();
+        const onHidden = () => {
+            if (document.visibilityState === 'hidden') session.flush();
+        };
+        window.addEventListener('pagehide', session.flush);
+        document.addEventListener('visibilitychange', onHidden);
+        return () => {
+            window.removeEventListener('pagehide', session.flush);
+            document.removeEventListener('visibilitychange', onHidden);
+            session.disconnect();
+        };
+    }, [session]);
 
     return {
         draftContent: draft.content,
         draftQuotedMessageId: draft.quotedMessageId,
-        isRestored,
-        updateDraftContent,
-        clearDraft,
-        saveDraft
+        pendingCount: draft.pendingCount,
+        isRestored: draft.isRestored,
+        getDraftSnapshot: session.getSnapshot,
+        updateDraftContent: session.updateDraftContent,
+        setQuotedMessageId: session.setQuotedMessageId,
+        clearDraft: session.clearDraft,
+        beginSubmission: session.beginSubmission,
+        saveDraft: session.updateDraftContent,
     };
 }

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useLayoutEffect } from 'react';
 import {
     Smile, Paperclip, Mic, Send, X,
     Image as ImageIcon, Gift, Heart,
@@ -27,19 +27,24 @@ const MenuButton = ({ icon: IconComponent, label, onClick, color = "text-[var(--
     </button>
 );
 
-export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSticker, quotedMessage: externalQuotedMessage, onCancelQuote, onOpenGift, onOpenRedPacket, onOpenGame, onOpenPoll, onError, isWaitingForReply = false }) {
+export default function ChatComposer(props) {
+    // Popups, recording controls and gesture state are conversation-owned.
+    return <ChatComposerSession key={props.chat?.id ?? ''} {...props} />;
+}
+
+function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, quotedMessage: externalQuotedMessage, onCancelQuote, onOpenGift, onOpenRedPacket, onOpenGame, onOpenPoll, onError, isWaitingForReply = false }) {
     const { t, language } = useLanguage();
     const { personas } = useChat();
 
-    // T07: Draft auto-save
     const {
-        draftContent,
+        draftContent: inputValue,
+        draftQuotedMessageId,
         updateDraftContent,
-        clearDraft
+        setQuotedMessageId,
+        clearDraft,
+        getDraftSnapshot,
     } = useDraft(chat?.id);
 
-    const [inputValue, setInputValue] = useState(() => draftContent || '');
-    const [internalQuotedMessage, setInternalQuotedMessage] = useState(null);
     const [isRecording, setIsRecording] = useState(false);
     const [showEmojiPicker, setShowEmojiPicker] = useState(false);
     const [showStickerPicker, setShowStickerPicker] = useState(false);
@@ -48,37 +53,31 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
     const inputRef = useRef(null);
     const [recordingStart, setRecordingStart] = useState(0);
     const [isRecordingMode, setIsRecordingMode] = useState(false);
-    const prevDraftContentRef = useRef(draftContent);
-    const draftSyncFrameRef = useRef(null);
 
     // Mention state
     const [showMentionDropdown, setShowMentionDropdown] = useState(false);
     const [mentionCandidates, setMentionCandidates] = useState([]);
     const [_mentionQuery, setMentionQuery] = useState('');
 
-    // T07: Sync input with draft when chat changes
-    useEffect(() => {
-        if (draftContent !== prevDraftContentRef.current) {
-            // Record the intended value before deferring. Otherwise a send can
-            // clear the draft while an older frame is still queued, and that
-            // stale frame restores the message that was just sent.
-            prevDraftContentRef.current = draftContent;
-            draftSyncFrameRef.current = requestAnimationFrame(() => {
-                setInputValue(draftContent || '');
-                draftSyncFrameRef.current = null;
-            });
+    // The draft owns the quote ID, not a second mutable preview object.
+    // Resolve only against this conversation's current, non-recalled history.
+    const selectedQuoteId = externalQuotedMessage?.id;
+    const selectedQuote = selectedQuoteId && chat?.messages?.find(message =>
+        message.id === selectedQuoteId && !message.recalled);
+    const selectedValidId = selectedQuote?.id;
+    useLayoutEffect(() => {
+        if (selectedValidId) setQuotedMessageId(selectedValidId);
+    }, [selectedValidId, setQuotedMessageId]);
+
+    const quotedMessage = chat?.messages?.find(message =>
+        message.id === draftQuotedMessageId && !message.recalled) || null;
+
+    useLayoutEffect(() => {
+        if (inputRef.current) {
+            inputRef.current.style.height = 'auto';
+            inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 120)}px`;
         }
-
-        return () => {
-            if (draftSyncFrameRef.current !== null) {
-                cancelAnimationFrame(draftSyncFrameRef.current);
-                draftSyncFrameRef.current = null;
-            }
-        };
-    }, [draftContent]);
-
-    // Combine external and internal quoted message
-    const quotedMessage = externalQuotedMessage || internalQuotedMessage;
+    }, [inputValue, isRecordingMode]);
 
     const headerInfo = (() => {
         if (!chat) return {};
@@ -101,10 +100,7 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
 
     const handleInputChange = (e) => {
         const val = e.target.value;
-        setInputValue(val);
-
-        // T07: Auto-save draft
-        updateDraftContent(val, quotedMessage?.id || null);
+        updateDraftContent(val);
 
         // Detect mention trigger '@'
         const lastChar = val.slice(-1);
@@ -126,7 +122,7 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
     };
 
     const handleMentionSelect = (persona) => {
-        setInputValue(prev => prev + (persona.name || 'User') + ' ');
+        updateDraftContent(getDraftSnapshot().content + (persona.name || 'User') + ' ');
         setShowMentionDropdown(false);
         inputRef.current?.focus();
     };
@@ -138,18 +134,19 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
             onError?.(t('wait_for_ai_reply'));
             return;
         }
-        const result = onSendMessage(submittedValue, quotedMessage?.id || null);
-        if (result?.success === false) {
-            onError?.(t('wait_for_ai_reply'));
+        const submitted = getDraftSnapshot();
+        let result;
+        try {
+            result = onSendMessage(submittedValue, quotedMessage?.id || null);
+        } catch {
+            onError?.(t('message_send_unconfirmed'));
             return;
         }
-        setInputValue('');
-        // T07: Clear draft on send
-        clearDraft();
-        // Clear internal quoted message
-        setInternalQuotedMessage(null);
-        // Call external cancel quote if exists
-        onCancelQuote?.();
+        if (result?.success !== true) {
+            onError?.(t(result?.error === 'ai_busy' ? 'wait_for_ai_reply' : 'message_send_unconfirmed'));
+            return;
+        }
+        if (clearDraft(submitted.revision)) onCancelQuote?.();
         closeAll();
     };
 
@@ -208,7 +205,7 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
     };
 
     const handleEmojiSelect = (emoji) => {
-        setInputValue(prev => prev + emoji);
+        updateDraftContent(getDraftSnapshot().content + emoji);
     };
 
     const handleStickerSelect = (stickerUrl) => {
@@ -240,10 +237,8 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
                     </div>
                     <button
                         onClick={() => {
-                            setInternalQuotedMessage(null);
+                            setQuotedMessageId(null);
                             onCancelQuote?.();
-                            // T07: Update draft to remove quoted message
-                            updateDraftContent(inputValue, null);
                         }}
                         className="p-2 hover:bg-[var(--color-bg-hover)] rounded-full text-[var(--color-text-muted)]
                             hover:text-[var(--color-danger)] transition-colors"
@@ -298,18 +293,12 @@ export default function ChatComposer({ chat, onSendMessage, onSendFile, onSendSt
                             <textarea
                                 ref={inputRef}
                                 value={inputValue}
-                                onChange={(e) => {
-                                    handleInputChange(e);
-                                    // Auto-resize
-                                    e.target.style.height = 'auto';
-                                    e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
-                                }}
+                                onChange={handleInputChange}
                                 onKeyDown={(e) => {
                                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                         e.preventDefault();
                                         handleSend(e, e.currentTarget.value);
-                                        // Reset height
-                                        if (inputRef.current) inputRef.current.style.height = 'auto';
+
                                     }
                                 }}
                                 aria-label={t('type_message')}

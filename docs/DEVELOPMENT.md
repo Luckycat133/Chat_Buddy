@@ -198,3 +198,39 @@ success/idle retirement, errors, deadlines and recovery. A production-build Chro
 comparison additionally checks actual SVG labels, node coordinates, edge paths,
 same-origin worker loading and idle termination. These checks do not certify live
 provider behavior, hosted deployment or iOS acceptance.
+
+### Conversation editor lifetime
+
+Local and cloud composers share a synchronous draft editor, rather than
+copying storage into a second input state on a delayed animation frame.
+Draft changes are debounced during typing, flushed on conversation change,
+editor unmount, a hidden document or page hide, and cleared only for the
+revision that received an explicit successful receipt. Unconfirmed sends
+retain the draft and ask the user to check before retrying. Emoji, mention and quote changes
+use the same editor. A quote ID is resolved against the currently loaded
+conversation; a missing or recalled target is not attached to a new message.
+
+The existing `chat-buddy:message-drafts` map and each record's
+`content`, `quotedMessageId` and `savedAt` fields remain readable.
+Local conversation IDs keep their existing keys. Cloud keys are scoped by
+configured backend, account, actor and conversation; only an identified
+session can restore its own cloud drafts. Old unscoped cloud drafts cannot
+be safely attributed to a particular account, so they remain in the local
+map but are not automatically adopted. No schema or archive version changes.
+Local storage remains best-effort browser data, not server-side draft sync.
+These ownership keys control composer restoration; they do not purge
+unrelated browser data from existing backups.
+
+An in-flight cloud submit holds only its current tab's draft revision until
+the receipt settles. Reopening the same unchanged draft cannot submit it a
+second time while its receipt is pending. A late successful receipt clears
+that same revision even after navigation; it does not clear newer typing,
+another owner/backend, or independently replaced detached storage. The
+ordinary server message API and its retry/receipt contract are unchanged.
+
+Conversation-keyed windows discard old menus, quotes, modal state, and
+cloud timeline state when the conversation or cloud owner changes. Local
+and cloud timelines follow their tails while readers stay near the bottom;
+incoming messages, streaming updates and delayed layout do not yank readers
+out of history. Explicit focus targets suspend following and their highlight
+expires independently of acknowledgement by the router.
