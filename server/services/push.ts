@@ -18,6 +18,8 @@ export interface PushSendInput {
   messageId?: string;
   title?: string;
   body?: string;
+  /** Transports should honour the worker’s bounded authorization window. */
+  signal?: AbortSignal;
 }
 
 export interface PushResult {

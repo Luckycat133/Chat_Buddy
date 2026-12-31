@@ -8,7 +8,7 @@ import { issueTokens } from '../auth/session.js';
 import { resetServerEnvForTests } from '../config.js';
 import { runCharacterInvitationTick } from '../workers/character-invitations.js';
 import {
-  accounts, actors, contactInvites, friendRequests, relationships,
+  accounts, actors, contactInvites, friendRequests, proactiveIntents, relationships,
   relationshipPreferences, worldEvents,
 } from '../../db/schema.js';
 import type { Database } from '../../db/index.js';
@@ -218,6 +218,23 @@ describe('contact consistency through the registered production routes', () => {
     const fresh = await requestFriend(a, b.actorId);
     expect(fresh.statusCode).toBe(201);
     expect(fresh.json().id).not.toBe(expired);
+  });
+
+  it('re-friending retires legacy unsent proactive work, without rewriting a prior sent receipt', async () => {
+    await seedRelationship('deleted');
+    const [legacyId, sentId] = [newId<string>(), newId<string>()];
+    await db.insert(proactiveIntents).values([legacyId, sentId].map((id, index) => ({
+      id, sourceActorId: a.actorId, targetActorId: b.actorId, sourceEventId: newId<string>(),
+      notBefore: new Date(Date.now() - 1000), expiresAt: new Date(Date.now() + 60_000),
+      reason: 'legacy queued before renewed consent', desiredEffect: 'fixture',
+      dedupeKey: `legacy-${id}`, status: index === 0 ? 'pending' as const : 'sent' as const,
+    })));
+    const fresh = await requestFriend(a, b.actorId);
+    expect(fresh.statusCode).toBe(201);
+    expect((await decide(b, fresh.json().id, 'accepted')).json().status).toBe('accepted');
+    const rows = await db.select().from(proactiveIntents);
+    expect(rows.find(row => row.id === legacyId)).toMatchObject({ status: 'cancelled', claimToken: null });
+    expect(rows.find(row => row.id === sentId)).toMatchObject({ status: 'sent' });
   });
 
   it('manual acceptance restores a retained deleted friendship instead of returning a false receipt', async () => {

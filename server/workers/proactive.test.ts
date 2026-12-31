@@ -9,10 +9,13 @@ import {
 import { seedSocialGraph } from '../test/fixtures.js';
 import {
   runProactiveTick,
+  PROACTIVE_CLAIM_LEASE_MS,
   type ProactiveMessageGenerator,
 } from './proactive.js';
 import { FailingPushPort, type PushPort, type PushSendInput } from '../services/push.js';
 import {
+  accounts,
+  devices,
   conversationMembers,
   conversations,
   messages,
@@ -26,6 +29,7 @@ import type { Database } from '../../db/index.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { issueTokens } from '../auth/session.js';
 import { buildServer } from '../index.js';
+import { cancelOutstandingProactive } from '../services/proactive-control.js';
 import { resetServerEnvForTests } from '../config.js';
 
 /**
@@ -66,6 +70,10 @@ interface Scene {
 
 async function seedProactiveScene(): Promise<Scene> {
   const seed = await seedSocialGraph(db);
+  await db.insert(devices).values({
+    accountId: seed.accountId, platform: 'ios', appVersion: '0.0.0',
+    notificationPermission: 'granted', pushTokenEncrypted: 'synthetic-test-push-token',
+  });
   const relId = newId<string>();
   await db.insert(relationships).values({
     id: relId,
@@ -233,6 +241,136 @@ describe('runProactiveTick (worker)', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('two real workers cannot claim the same live lease; abandoned ownership can be recovered and a stale result is fenced', async () => {
+    const scene = await seedProactiveScene();
+    const id = await seedIntent(scene);
+    const t0 = new Date();
+    let started!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const oldPush = new RecordingPushPort();
+    const newPush = new RecordingPushPort();
+    const abandoned = runProactiveTick(sdb, {
+      now: t0, pushPort: oldPush,
+      generateMessage: async () => { started(); await waiting; return 'stale worker'; },
+    });
+    try {
+      await entered;
+      const [claim] = await db.select().from(proactiveIntents).where(eq(proactiveIntents.id, id));
+      expect(claim).toMatchObject({ status: 'claimed', claimToken: expect.any(String), claimExpiresAt: new Date(t0.getTime() + PROACTIVE_CLAIM_LEASE_MS) });
+      let competingCalls = 0;
+      const concurrent = await runProactiveTick(sdb, {
+        now: new Date(t0.getTime() + 1000), generateMessage: async () => { competingCalls++; return 'duplicate'; },
+      });
+      expect(concurrent.claimed).toBe(0);
+      expect(competingCalls).toBe(0);
+      // As after a process crash, no completion has been recorded. Once
+      // the durable lease expires, another worker owns the only send.
+      const recovered = await runProactiveTick(sdb, {
+        now: new Date(t0.getTime() + PROACTIVE_CLAIM_LEASE_MS + 1), pushPort: newPush,
+        generateMessage: async () => 'recovered worker',
+      });
+      expect(recovered).toMatchObject({ claimed: 1, sent: 1 });
+      expect(await intentStatus(id)).toBe('sent');
+    } finally {
+      release();
+      await abandoned;
+    }
+    const rows = await db.select().from(messages);
+    expect(rows).toMatchObject([{ content: 'recovered worker' }]);
+    expect(await db.select().from(worldEvents).where(eq(worldEvents.type, 'proactive_message_sent'))).toHaveLength(1);
+    expect(oldPush.sends).toHaveLength(0);
+    expect(newPush.sends).toHaveLength(1);
+    const [final] = await db.select().from(proactiveIntents).where(eq(proactiveIntents.id, id));
+    expect(final).toMatchObject({ status: 'sent', claimToken: null, claimExpiresAt: null });
+  });
+
+  it('never automatically re-sends an unowned legacy claim or a committed historical receipt', async () => {
+    const scene = await seedProactiveScene();
+    const ambiguous = await seedIntent(scene, { status: 'claimed' });
+    const receipt = await seedIntent(scene);
+    const push = new RecordingPushPort();
+    await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator });
+    expect(await intentStatus(ambiguous)).toBe('failed');
+    expect(await intentStatus(receipt)).toBe('sent');
+    // A historical persisted receipt with a stale legacy claim is a
+    // recovery of status only, not permission to regenerate or push.
+    await db.update(proactiveIntents).set({ status: 'claimed', claimToken: null, claimExpiresAt: null })
+      .where(eq(proactiveIntents.id, receipt));
+    let generatorCalls = 0;
+    const recovered = await runProactiveTick(sdb, {
+      pushPort: push, generateMessage: async () => { generatorCalls++; return 'must not send'; },
+    });
+    expect(recovered.sent).toBe(0);
+    expect(generatorCalls).toBe(0);
+    expect(await intentStatus(receipt)).toBe('sent');
+    expect(await db.select().from(messages)).toHaveLength(1);
+    expect(push.sends).toHaveLength(1);
+  });
+
+  it('a message-only historical proactive receipt is ambiguous and must never be automatically replayed', async () => {
+    const scene = await seedProactiveScene();
+    const id = await seedIntent(scene);
+    await db.insert(messages).values({
+      conversationId: scene.conversationId, senderActorId: scene.characterActorId,
+      sequence: 1, clientIdempotencyKey: `proactive:${id}`, kind: 'text', content: 'historical message only',
+    });
+    const push = new RecordingPushPort();
+    let calls = 0;
+    await runProactiveTick(sdb, { pushPort: push, generateMessage: async () => { calls++; return 'must not replay'; } });
+    expect(calls).toBe(0);
+    expect(await intentStatus(id)).toBe('failed');
+    expect(await db.select().from(messages)).toMatchObject([{ content: 'historical message only' }]);
+    expect(push.sends).toHaveLength(0);
+  });
+
+  it('expiry crossing inside the final append rolls back both message and event before any push', async () => {
+    const scene = await seedProactiveScene();
+    const base = new Date('2026-09-25T12:00:00Z');
+    const id = await seedIntent(scene, {
+      notBefore: new Date(base.getTime() - 1000), expiresAt: new Date(base.getTime() + 1000),
+    });
+    let check = 0;
+    const push = new RecordingPushPort();
+    const result = await runProactiveTick(sdb, {
+      clock: () => new Date(base.getTime() + (++check >= 6 ? 2000 : 0)),
+      pushPort: push, generateMessage: fakeGenerator,
+    });
+    expect(result.sent).toBe(0);
+    expect(await intentStatus(id)).toBe('expired');
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(await db.select().from(worldEvents)).toHaveLength(0);
+    expect(push.sends).toHaveLength(0);
+  });
+
+  it('transaction failure returns only its own claim to pending and a retry commits one message', async () => {
+    const scene = await seedProactiveScene();
+    const id = await seedIntent(scene);
+    await pg.exec(`CREATE FUNCTION reject_message_event() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.type = 'proactive_message_sent' THEN RAISE EXCEPTION 'synthetic append failure'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER reject_message_event BEFORE INSERT ON world_events FOR EACH ROW EXECUTE FUNCTION reject_message_event();`);
+    const push = new RecordingPushPort();
+    const first = await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator });
+    expect(first).toMatchObject({ sent: 0, failed: 1 });
+    const [pending] = await db.select().from(proactiveIntents).where(eq(proactiveIntents.id, id));
+    expect(pending).toMatchObject({ status: 'pending', claimToken: null, claimExpiresAt: null });
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(push.sends).toHaveLength(0);
+    await pg.exec('DROP TRIGGER reject_message_event ON world_events');
+    expect((await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator })).sent).toBe(1);
+    expect(await db.select().from(messages)).toHaveLength(1);
+    expect(push.sends).toHaveLength(1);
+  });
+
+  it('an empty cancellation scope fails closed and cannot cancel either participant’s intents', async () => {
+    const first = await seedProactiveScene();
+    const second = await seedProactiveScene();
+    const [firstId, secondId] = await Promise.all([seedIntent(first), seedIntent(second)]);
+    await expect(cancelOutstandingProactive(sdb, undefined)).rejects.toThrow('explicit scope');
+    expect(await intentStatus(firstId)).toBe('pending');
+    expect(await intentStatus(secondId)).toBe('pending');
+  });
+
   it('respects not-before: a future intent is not claimed', async () => {
     const scene = await seedProactiveScene();
     const intentId = await seedIntent(scene, {
@@ -343,6 +481,80 @@ describe('runProactiveTick (worker)', () => {
     expect(await db.select().from(messages)).toHaveLength(0);
   });
 
+  it('direct-message denial also denies proactive contact before invoking generation', async () => {
+    const scene = await seedProactiveScene();
+    await db.insert(relationshipPreferences).values({
+      relationshipId: scene.relationshipId, ownerActorId: scene.humanActorId,
+      allowDirectMessage: false, allowProactiveMessage: true,
+    });
+    const id = await seedIntent(scene);
+    let calls = 0;
+    await runProactiveTick(sdb, { generateMessage: async () => { calls += 1; return FAKE_TEXT; } });
+    expect(calls).toBe(0);
+    expect(await intentStatus(id)).toBe('cancelled');
+    expect(await db.select().from(messages)).toHaveLength(0);
+  });
+
+  it('revalidates actual deadline and quiet policy after the generation returns', async () => {
+    const scene = await seedProactiveScene();
+    const now = new Date('2026-09-25T12:00:00Z');
+    const id = await seedIntent(scene, {
+      notBefore: new Date('2026-09-25T11:00:00Z'), expiresAt: new Date('2026-09-25T14:00:00Z'),
+    });
+    const push = new RecordingPushPort();
+    const first = await runProactiveTick(sdb, { now, pushPort: push, generateMessage: async () => {
+      await db.update(proactiveIntents).set({ quietHoursPolicy: { startMinute: 600, endMinute: 780 } }).where(eq(proactiveIntents.id, id));
+      return FAKE_TEXT;
+    } });
+    expect(first.sent).toBe(0);
+    const [deferred] = await db.select().from(proactiveIntents).where(eq(proactiveIntents.id, id));
+    expect(deferred).toMatchObject({ status: 'pending', notBefore: new Date('2026-09-25T13:00:00Z') });
+    const second = await runProactiveTick(sdb, { now: new Date('2026-09-25T13:01:00Z'), pushPort: push, generateMessage: async () => {
+      await db.update(proactiveIntents).set({ expiresAt: new Date('2026-09-25T13:00:30Z') }).where(eq(proactiveIntents.id, id));
+      return FAKE_TEXT;
+    } });
+    expect(second.sent).toBe(0);
+    expect(await intentStatus(id)).toBe('expired');
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(push.sends).toHaveLength(0);
+  });
+
+  it('cannot deliver after the target account is deleted while generation is in flight', async () => {
+    const scene = await seedProactiveScene();
+    const id = await seedIntent(scene);
+    const push = new RecordingPushPort();
+    const result = await runProactiveTick(sdb, { pushPort: push, generateMessage: async () => {
+      await db.update(accounts).set({ status: 'deleting' }).where(eq(accounts.id, scene.accountId));
+      return FAKE_TEXT;
+    } });
+    expect(result.sent).toBe(0);
+    expect(await intentStatus(id)).toBe('cancelled');
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(push.sends).toHaveLength(0);
+  });
+
+  it('denied device notification permission suppresses push without discarding the accepted message', async () => {
+    const scene = await seedProactiveScene();
+    await db.update(devices).set({ notificationPermission: 'denied', pushTokenEncrypted: null })
+      .where(eq(devices.accountId, scene.accountId));
+    const id = await seedIntent(scene);
+    const push = new RecordingPushPort();
+    const result = await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator });
+    expect(result.sent).toBe(1);
+    expect(await intentStatus(id)).toBe('sent');
+    expect(await db.select().from(messages)).toHaveLength(1);
+    expect(push.sends).toHaveLength(0);
+    // Absence of an eligible device is also no permission, not an
+    // implicit fallback to an actor-wide transport.
+    await db.delete(devices).where(eq(devices.accountId, scene.accountId));
+    const absent = await seedIntent(scene);
+    expect((await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator })).sent).toBe(1);
+    expect(await intentStatus(absent)).toBe('sent');
+    expect(await db.select().from(messages)).toHaveLength(2);
+    expect(push.sends).toHaveLength(0);
+    expect(await db.select().from(pushDeliveryAttempts)).toHaveLength(0);
+  });
+
   it('cancels without an accepted relationship (friend/DM state)', async () => {
     const scene = await seedProactiveScene();
     await db
@@ -388,6 +600,37 @@ describe('runProactiveTick (worker)', () => {
     expect(await db.select().from(messages)).toHaveLength(0);
     expect(push.sends).toHaveLength(0);
     expect(await db.select().from(pushDeliveryAttempts)).toHaveLength(0);
+  });
+
+  it('revocation between persistence and push suppresses transport; uncertain push receipt never requeues a sent message', async () => {
+    const scene = await seedProactiveScene();
+    const id = await seedIntent(scene);
+    await pg.exec(`CREATE FUNCTION revoke_after_message() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.type = 'proactive_message_sent' THEN UPDATE devices
+        SET notification_permission = 'denied', push_token_encrypted = NULL;
+      END IF; RETURN NEW; END $$;
+      CREATE TRIGGER revoke_after_message AFTER INSERT ON world_events FOR EACH ROW EXECUTE FUNCTION revoke_after_message();`);
+    const push = new RecordingPushPort();
+    expect((await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator })).sent).toBe(1);
+    expect(await intentStatus(id)).toBe('sent');
+    expect(push.sends).toHaveLength(0);
+    expect(await db.select().from(messages)).toHaveLength(1);
+    await pg.exec('DROP TRIGGER revoke_after_message ON world_events');
+    await db.update(devices).set({ notificationPermission: 'granted', pushTokenEncrypted: 'synthetic-test-push-token' })
+      .where(eq(devices.accountId, scene.accountId));
+    // A failure while recording the transport receipt must not put the
+    // intent back in a queue: external delivery may have already occurred.
+    await pg.exec(`CREATE FUNCTION reject_push_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$;
+      CREATE TRIGGER reject_push_audit BEFORE INSERT ON push_delivery_attempts FOR EACH ROW EXECUTE FUNCTION reject_push_audit();`);
+    const next = await seedIntent(scene);
+    expect((await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator })).sent).toBe(1);
+    expect(await intentStatus(next)).toBe('sent');
+    expect(push.sends).toHaveLength(1);
+    await pg.exec('DROP TRIGGER reject_push_audit ON push_delivery_attempts');
+    await runProactiveTick(sdb, { pushPort: push, generateMessage: fakeGenerator });
+    expect(push.sends).toHaveLength(1);
+    expect(await db.select().from(messages)).toHaveLength(2);
   });
 
   it('push failure records a failed attempt and keeps the message', async () => {
@@ -531,6 +774,118 @@ describe('proactive intent API', () => {
       id: first.json().id,
       deduped: true,
     });
+  });
+
+  it('intent creation and its event roll back together; retry produces exactly one receipt', async () => {
+    await pg.exec(`CREATE FUNCTION reject_proactive_created() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.type = 'proactive_intent_created' THEN RAISE EXCEPTION 'synthetic event failure'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER reject_proactive_created BEFORE INSERT ON world_events FOR EACH ROW EXECUTE FUNCTION reject_proactive_created();`);
+    const create = () => app.inject({ method: 'POST', url: '/v1/proactive-intents', headers: withAuth(token), payload: createPayload(scene) });
+    expect((await create()).statusCode).toBe(500);
+    expect(await db.select().from(proactiveIntents)).toHaveLength(0);
+    await pg.exec('DROP TRIGGER reject_proactive_created ON world_events');
+    expect((await create()).statusCode).toBe(201);
+    expect(await db.select().from(proactiveIntents)).toHaveLength(1);
+    expect(await db.select().from(worldEvents)).toHaveLength(1);
+  });
+
+  it('an in-flight intent can be cancelled by its participant and is not resurrected by the worker', async () => {
+    const id = await seedIntent(scene);
+    const push = new RecordingPushPort();
+    const result = await runProactiveTick(sdb, { pushPort: push, generateMessage: async () => {
+      const response = await app.inject({ method: 'POST', url: `/v1/proactive-intents/${id}/cancel`, headers: withAuth(token) });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().status).toBe('cancelled');
+      return FAKE_TEXT;
+    } });
+    expect(result.sent).toBe(0);
+    expect(await intentStatus(id)).toBe('cancelled');
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(push.sends).toHaveLength(0);
+  });
+
+  it('explicit owner consent revocation stops a claimed tick and re-enabling consent cannot revive it', async () => {
+    const id = await seedIntent(scene);
+    const setConsent = (allowProactiveMessage: boolean) => app.inject({
+      method: 'PATCH', url: `/v1/relationships/${scene.relationshipId}/preference`, headers: withAuth(token),
+      payload: { allowProactiveMessage },
+    });
+    const push = new RecordingPushPort();
+    let responseCode = 0;
+    await runProactiveTick(sdb, { pushPort: push, generateMessage: async () => {
+      responseCode = (await setConsent(false)).statusCode;
+      expect((await setConsent(true)).statusCode).toBe(200);
+      return FAKE_TEXT;
+    } });
+    expect(responseCode).toBe(200);
+    expect(await intentStatus(id)).toBe('cancelled');
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(push.sends).toHaveLength(0);
+  });
+
+  it('real account-deletion transaction cancels claimed and pending intents without further delivery', async () => {
+    const claimed = await seedIntent(scene);
+    const queued = await seedIntent(scene, { notBefore: new Date(Date.now() + 60_000) });
+    let responseCode = 0;
+    const push = new RecordingPushPort();
+    await runProactiveTick(sdb, { pushPort: push, generateMessage: async () => {
+      responseCode = (await app.inject({
+        method: 'POST', url: '/v1/account/delete', headers: withAuth(token),
+        payload: { confirmation: 'delete my account' },
+      })).statusCode;
+      return FAKE_TEXT;
+    } });
+    expect(responseCode).toBe(200);
+    expect(await intentStatus(claimed)).toBe('cancelled');
+    expect(await intentStatus(queued)).toBe('cancelled');
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(push.sends).toHaveLength(0);
+  });
+
+  it('the target due list omits private context and creation receipts are not graph-wide', async () => {
+    const id = await seedIntent(scene, { privateContext: { hidden: 'source-only secret' } });
+    const reply = await app.inject({ method: 'GET', url: '/v1/proactive-intents/due', headers: withAuth(token) });
+    expect(reply.statusCode).toBe(200);
+    expect(reply.json().items).toMatchObject([{ id }]);
+    expect(reply.body).not.toContain('source-only secret');
+    const created = await app.inject({ method: 'POST', url: '/v1/proactive-intents', headers: withAuth(token), payload: createPayload(scene) });
+    expect(created.statusCode).toBe(201);
+    const [event] = await db.select().from(worldEvents).where(eq(worldEvents.type, 'proactive_intent_created'));
+    expect(event?.visibilityPolicy).toEqual({ participants: [scene.humanActorId, scene.characterActorId] });
+  });
+
+  it('legacy unscoped proactive receipts are visible only to the actual intent participants, including across graphs', async () => {
+    const other = await seedSocialGraph(db);
+    const recipient = { authorization: `Bearer ${(await issueTokens(sdb, other.accountId)).accessToken}` };
+    const id = await seedIntent(scene, { targetActorId: other.humanActorId });
+    const eventId = newId<string>();
+    await db.insert(worldEvents).values({
+      id: eventId, socialGraphId: scene.graphId, actorId: scene.characterActorId,
+      type: 'proactive_intent_created', subjectActorIds: [other.humanActorId],
+      payload: { intentId: id, dedupeKey: 'legacy-private-receipt' },
+      visibilityPolicy: {}, idempotencyKey: `legacy-proactive:${eventId}`,
+    });
+    const unrelated = await app.inject({ method: 'GET', url: '/v1/sync', headers: withAuth(token) });
+    expect(unrelated.statusCode).toBe(200);
+    expect(unrelated.body).not.toContain('legacy-private-receipt');
+    const addressed = await app.inject({ method: 'GET', url: '/v1/sync', headers: recipient });
+    expect(addressed.statusCode).toBe(200);
+    expect(addressed.body).toContain('legacy-private-receipt');
+  });
+
+  it('forbids creating new contact behind a block but preserves a previous dedupe receipt', async () => {
+    const create = (key: string) => app.inject({ method: 'POST', url: '/v1/proactive-intents', headers: withAuth(token), payload: createPayload(scene, { dedupeKey: key }) });
+    const first = await create('existing-intent');
+    expect(first.statusCode).toBe(201);
+    const blocked = await app.inject({ method: 'POST', url: `/v1/actors/${scene.characterActorId}/block`, headers: withAuth(token), payload: {} });
+    expect(blocked.statusCode).toBe(200);
+    const replay = await create('existing-intent');
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual({ id: first.json().id, deduped: true });
+    const fresh = await create('new-behind-block');
+    expect(fresh.statusCode).toBe(403);
+    expect(await intentStatus(first.json().id)).toBe('cancelled');
+    expect(await db.select().from(proactiveIntents)).toHaveLength(1);
   });
 
   it('rejects an expiration before not-before', async () => {

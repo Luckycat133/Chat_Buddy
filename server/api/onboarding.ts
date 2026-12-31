@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -9,12 +9,14 @@ import {
   conversations,
   messages,
   personaTemplates,
-  relationships,
   worldEvents,
 } from '../../db/schema.js';
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
+import { withConversationWrite, type ConversationWriteTransaction } from '../services/conversation-writes.js';
+import { acceptRelationship, lockContactActors, requireActiveContact, singleRelationship } from '../services/contact-relationships.js';
+import { contactAccountsActive, readContactPreference } from '../services/contact-accounts.js';
 import { MIRA_WELCOME_MESSAGE_KEY } from '../../shared/contracts/message.js';
 
 /**
@@ -66,24 +68,17 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
       const db = request.server.db as Database;
       const actorId = requireActorId(request);
       const convo = await ensureOnboardingConversation(db, actorId);
-      if (convo.status !== 'active') throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
-      const [welcome] = await db
-        .select({ content: messages.content, sequence: messages.sequence,
-          lastReadSequence: conversationMembers.lastReadSequence })
-        .from(messages)
-        .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-        .innerJoin(conversationMembers, and(
-          eq(conversationMembers.conversationId, messages.conversationId),
-          eq(conversationMembers.actorId, actorId),
-        ))
-        .where(and(eq(messages.conversationId, convo.id),
-          eq(messages.clientIdempotencyKey, MIRA_WELCOME_MESSAGE_KEY), eq(conversations.status, 'active'), isNull(messages.deletedAt)))
-        .limit(1);
-      return {
-        conversationId: convo.id,
-        preview: welcome?.content ?? null,
-        unread: welcome != null && welcome.sequence > welcome.lastReadSequence,
-      };
+      return withConversationWrite(db, convo.id, async (tx, current) => {
+        const member = await requireOnboardingMember(tx, current, actorId);
+        const [welcome] = await tx.select({ content: messages.content, sequence: messages.sequence })
+          .from(messages).where(and(eq(messages.conversationId, convo.id),
+            eq(messages.clientIdempotencyKey, MIRA_WELCOME_MESSAGE_KEY), isNull(messages.deletedAt))).limit(1);
+        return {
+          conversationId: convo.id,
+          preview: welcome?.content ?? null,
+          unread: welcome != null && welcome.sequence > member.lastReadSequence,
+        };
+      });
     },
   );
 
@@ -93,25 +88,28 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
     async (request) => {
       const actorId = requireActorId(request);
       const { conversationId, messageId } = z.object({
-        conversationId: z.guid(),
-        messageId: z.guid(),
+        conversationId: z.guid().transform(id => id.toLowerCase()),
+        messageId: z.guid().transform(id => id.toLowerCase()),
       }).parse(request.body);
       const db = request.server.db as Database;
       const convo = await loadOnboardingConversation(db, actorId);
       if (convo?.id !== conversationId) {
         throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
       }
-      const [welcome] = await db.select({ sequence: messages.sequence }).from(messages)
-        .where(and(eq(messages.conversationId, conversationId), eq(messages.id, messageId),
-          eq(messages.clientIdempotencyKey, MIRA_WELCOME_MESSAGE_KEY), isNull(messages.deletedAt)))
-        .limit(1);
-      if (!welcome) throw new ApiError(ApiErrorCodes.NotFound, 'Welcome message not found');
-      // Update only this member's welcome receipt; never rewind a newer cursor.
-      await db.update(conversationMembers).set({
-        lastReadSequence: sql`greatest(${conversationMembers.lastReadSequence}, ${welcome.sequence})`,
-      }).where(and(eq(conversationMembers.conversationId, conversationId),
-        eq(conversationMembers.actorId, actorId), eq(conversationMembers.status, 'active')));
-      return { ok: true };
+      return withConversationWrite(db, conversationId, async (tx, current) => {
+        await requireOnboardingMember(tx, current, actorId);
+        const [welcome] = await tx.select({ sequence: messages.sequence }).from(messages)
+          .where(and(eq(messages.conversationId, conversationId), eq(messages.id, messageId),
+            eq(messages.clientIdempotencyKey, MIRA_WELCOME_MESSAGE_KEY), isNull(messages.deletedAt))).limit(1);
+        if (!welcome) throw new ApiError(ApiErrorCodes.NotFound, 'Welcome message not found');
+        const [updated] = await tx.update(conversationMembers).set({
+          lastReadSequence: sql`greatest(${conversationMembers.lastReadSequence}, ${welcome.sequence})`,
+        }).where(and(eq(conversationMembers.conversationId, conversationId),
+          eq(conversationMembers.actorId, actorId), eq(conversationMembers.status, 'active')))
+          .returning({ actorId: conversationMembers.actorId });
+        if (!updated) throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
+        return { ok: true };
+      });
     },
   );
 
@@ -128,25 +126,30 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
       const db = request.server.db as Database;
       const actorId = requireActorId(request);
       const convo = await ensureOnboardingConversation(db, actorId);
-      const snapshot = parseSnapshot(convo);
-      if (!ONBOARDING_STATES.includes(snapshot.state)) {
-        throw new ApiError(
-          ApiErrorCodes.ValidationFailed,
-          'Onboarding state corrupted',
-        );
-      }
-      const next: OnboardingSnapshot = {
-        state: body.to,
-        facts: { ...snapshot.facts, ...(body.facts ?? {}) },
-      };
-      // Persist by updating the conversation's public_name as opaque
-      // JSON. The actual chat messages continue normally; this field
-      // stores only the durable state machine snapshot.
-      await db
-        .update(conversations)
-        .set({ publicName: serializeSnapshot(next) })
-        .where(and(eq(conversations.id, convo.id), eq(conversations.status, 'active')));
-      return next;
+      return withConversationWrite(db, convo.id, async (tx, current) => {
+        await requireOnboardingMember(tx, current, actorId);
+        const active = await tx.select({ id: conversationMembers.actorId }).from(conversationMembers)
+          .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.status, 'active')));
+        const peer = active.find(member => member.id !== actorId);
+        if (active.length !== 2 || !peer) throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
+        if (!(await contactAccountsActive(tx, [actorId, peer.id], true))) throw new ApiError(ApiErrorCodes.Forbidden, 'Actor unavailable');
+        const locked = await lockContactActors(tx, [actorId, peer.id]);
+        requireActiveContact(locked.get(actorId));
+        requireActiveContact(locked.get(peer.id));
+        const rel = await singleRelationship(tx, actorId, peer.id);
+        await requireMiraConsent(tx, rel, actorId);
+        const snapshot = parseSnapshot(current!);
+        const next: OnboardingSnapshot = {
+          state: body.to, facts: { ...snapshot.facts, ...(body.facts ?? {}) },
+        };
+        // The snapshot read and merge use the same conversation lock. A
+        // concurrent device cannot replace facts from an earlier snapshot.
+        const [updated] = await tx.update(conversations).set({ publicName: serializeSnapshot(next) })
+          .where(and(eq(conversations.id, convo.id), eq(conversations.status, 'active')))
+          .returning({ id: conversations.id });
+        if (!updated) throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
+        return next;
+      });
     },
   );
 }
@@ -156,53 +159,88 @@ async function loadOnboardingConversation(
   actorId: string,
   includeUnavailable = false,
 ): Promise<typeof conversations.$inferSelect | null> {
-  const rows = await db
-    .select({ convo: conversations })
-    .from(conversationMembers)
-    .innerJoin(
-      conversations,
-      eq(conversationMembers.conversationId, conversations.id),
-    )
-    .where(
-      and(
-        eq(conversationMembers.actorId, actorId),
-        includeUnavailable ? undefined : eq(conversations.status, 'active'),
-        eq(conversations.type, 'direct'),
-        eq(conversations.createdByActorId, actorId),
-        sql`${conversations.publicName} LIKE 'onboarding:%'`,
-      ),
-    )
-    .orderBy(desc(conversations.createdAt))
-    .limit(1);
-  return rows[0]?.convo ?? null;
+  const rows = await db.select().from(conversations).where(and(
+    includeUnavailable ? undefined : eq(conversations.status, 'active'),
+    eq(conversations.type, 'direct'), eq(conversations.createdByActorId, actorId),
+    sql`${conversations.publicName} LIKE 'onboarding:%'`,
+    includeUnavailable ? undefined : sql`EXISTS (
+      SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = ${conversations.id}
+        AND cm.actor_id = ${actorId} AND cm.status = 'active'
+    )`,
+  )).orderBy(desc(conversations.createdAt), desc(conversations.id)).limit(1);
+  return rows[0] ?? null;
 }
 
-async function ensureOnboardingConversation(
-  db: Database,
+async function requireOnboardingMember(
+  tx: Pick<Database, 'select'>,
+  conversation: typeof conversations.$inferSelect | undefined,
   actorId: string,
-): Promise<typeof conversations.$inferSelect> {
-  return db.transaction(async (tx) => {
-    // Two tabs can bootstrap the same account concurrently. Lock its actor
-    // before looking for the first chat and creating message/relationship/event.
-    const [owner] = await tx.select({ graphId: actors.socialGraphId })
-      .from(actors).where(eq(actors.id, actorId)).for('update');
-    if (!owner) throw new ApiError(ApiErrorCodes.Forbidden, 'No actor bound to session');
-    const existing = await loadOnboardingConversation(tx, actorId, true);
-    if (existing && existing.status !== 'active') throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
-    if (existing) return existing;
+) {
+  if (!conversation || conversation.status !== 'active' || conversation.createdByActorId !== actorId ||
+      conversation.type !== 'direct' || !conversation.publicName?.startsWith('onboarding:')) {
+    throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
+  }
+  const [member] = await tx.select().from(conversationMembers).where(and(
+    eq(conversationMembers.conversationId, conversation.id), eq(conversationMembers.actorId, actorId),
+    eq(conversationMembers.status, 'active'),
+  ));
+  if (!member) throw new ApiError(ApiErrorCodes.NotFound, 'First contact not found');
+  return member;
+}
 
-    const miraTemplate = await loadMiraTemplate(tx);
-    if (!miraTemplate) {
-      throw new ApiError(ApiErrorCodes.Internal, 'Mira persona template not seeded');
+async function requireMiraConsent(
+  tx: ConversationWriteTransaction,
+  rel: Awaited<ReturnType<typeof singleRelationship>>,
+  ownerId: string,
+) {
+  if (rel?.state === 'blocked') throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
+  if (rel?.state !== 'accepted') throw new ApiError(ApiErrorCodes.Conflict, 'First contact needs accepted friendship');
+  const preference = await readContactPreference(tx, rel.id, ownerId);
+  if (preference?.allowDirectMessage === false) throw new ApiError(ApiErrorCodes.Forbidden, 'Direct messages disabled');
+}
+
+async function ensureOnboardingConversation(db: Database, actorId: string): Promise<typeof conversations.$inferSelect> {
+  return db.transaction(async tx => {
+    const [hint] = await tx.select().from(actors).where(eq(actors.id, actorId));
+    if (!hint || hint.type !== 'human') throw new ApiError(ApiErrorCodes.Forbidden, 'Only a human may initialize onboarding');
+    // Two-key advisory namespace is separate from per-conversation locks.
+    // Serialize Mira selection/creation across all first contacts in a graph.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('chat-buddy:onboarding'), hashtext(${hint.socialGraphId}))`);
+    const existing = await loadOnboardingConversation(tx, actorId, true);
+    if (existing) {
+      await requireOnboardingMember(tx, existing, actorId);
+      return existing; // Historical receipt; never create another welcome.
     }
-    const graphId = owner.graphId;
-    const [miraActor] = await tx.select().from(actors).where(and(
-      eq(actors.publicName, 'Mira'),
-      eq(actors.socialGraphId, graphId),
-      eq(actors.templateId, miraTemplate.id),
-      eq(actors.type, 'character'),
-    )).limit(1);
-    const miraActorId = miraActor?.id ?? (await createMiraActor(tx, miraTemplate.id, graphId));
+    const miraTemplate = await loadMiraTemplate(tx);
+    if (!miraTemplate) throw new ApiError(ApiErrorCodes.Internal, 'Mira persona template not seeded');
+    const graphId = hint.socialGraphId;
+    const candidates = await tx.select().from(actors).where(and(
+      eq(actors.socialGraphId, graphId), eq(actors.templateId, miraTemplate.id), eq(actors.type, 'character'),
+    )).orderBy(asc(actors.createdAt), asc(actors.id));
+    if (!(await contactAccountsActive(tx, [actorId], true))) throw new ApiError(ApiErrorCodes.Forbidden, 'Actor unavailable');
+    const locked = await lockContactActors(tx, [actorId, ...candidates.map(candidate => candidate.id)]);
+    requireActiveContact(locked.get(actorId));
+    if (locked.get(actorId)?.socialGraphId !== graphId) throw new ApiError(ApiErrorCodes.Conflict, 'Actor graph changed');
+
+    // Preserve any retained private relationship to this onboarding persona
+    // (including reversed legacy pairs); do not choose another duplicate
+    // to circumvent a prior block or unfriend.
+    const related: Array<{ miraId: string; relationship: NonNullable<Awaited<ReturnType<typeof singleRelationship>>> }> = [];
+    for (const candidate of candidates) {
+      const rel = await singleRelationship(tx, actorId, candidate.id);
+      if (rel?.state === 'blocked') throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
+      if (rel) related.push({ miraId: candidate.id, relationship: rel });
+    }
+    if (related.length > 1) throw new ApiError(ApiErrorCodes.Conflict, 'Conflicting retained first contacts');
+    const retained = related[0];
+    let miraActorId = retained?.miraId ?? candidates[0]?.id;
+    if (retained) await requireMiraConsent(tx, retained.relationship, actorId);
+    if (miraActorId) requireActiveContact(locked.get(miraActorId));
+    else miraActorId = await createMiraActor(tx, miraTemplate.id, graphId);
+    if (!retained) {
+      await acceptRelationship(tx, { a: actorId, b: miraActorId, initiatedBy: miraActorId,
+        graphId, now: new Date() }, undefined);
+    }
     const convoId = newId<string>();
     const eventId = newId<string>();
     const occurredAt = new Date();
@@ -231,25 +269,6 @@ async function ensureOnboardingConversation(
         joinedAt: new Date(),
       },
     ]);
-    // Seed a relationship between the user and Mira.
-    const [a, b] = [actorId, miraActorId].sort();
-    const relRows = await tx
-      .select()
-      .from(relationships)
-      .where(
-        and(eq(relationships.actorAId, a!), eq(relationships.actorBId, b!)),
-      )
-      .limit(1);
-    if (relRows.length === 0) {
-      await tx.insert(relationships).values({
-        id: newId<string>(),
-        socialGraphId: graphId,
-        actorAId: a!,
-        actorBId: b!,
-        state: 'accepted',
-        initiatedBy: miraActorId,
-      });
-    }
     await tx.insert(messages).values({
       conversationId: convoId,
       senderActorId: miraActorId,

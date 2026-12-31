@@ -1,4 +1,6 @@
+import { sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   jsonb,
@@ -160,6 +162,10 @@ export const proactiveIntents = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     priority: integer('priority').notNull().default(50),
     status: proactiveStatusEnum('status').notNull().default('pending'),
+    // The lease fences stale workers without holding a DB transaction
+    // across external generation. Nulls preserve older intent records.
+    claimToken: uuid('claim_token'),
+    claimExpiresAt: timestamp('claim_expires_at', { withTimezone: true }),
     quietHoursPolicy: jsonb('quiet_hours_policy').notNull().default({}),
     dedupeKey: text('dedupe_key').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true })
@@ -172,6 +178,7 @@ export const proactiveIntents = pgTable(
       table.targetActorId,
       table.dedupeKey,
     ),
+    pairedClaim: check('proactive_intents_claim_pair', sql`(${table.claimToken} IS NULL) = (${table.claimExpiresAt} IS NULL)`),
     dueIdx: index('proactive_intents_due_idx').on(
       table.status,
       table.notBefore,

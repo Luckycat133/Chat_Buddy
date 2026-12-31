@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
-import { desc, eq, or } from 'drizzle-orm';
+import { and, desc, eq, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
-import { actorReports, actors, relationshipPreferences, relationships } from '../../db/schema.js';
+import { actorReports, actors, proactiveIntents, relationshipPreferences, relationships } from '../../db/schema.js';
 import { requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { requireHumanActor } from './social-identity.js';
-import { changeRelationship } from '../services/contact-relationships.js';
+import { changeRelationship, lockContactActors } from '../services/contact-relationships.js';
+import { cancelOutstandingProactive } from '../services/proactive-control.js';
 import { registerSocialInviteRoutes } from './social-invites.js';
 
 export {
@@ -43,19 +44,33 @@ export function registerSocialRoutes(app: FastifyInstance): void {
     const db = request.server.db as Database;
     const ctx = await requireHumanActor(db, request.requestContext.actorId);
     const params = z.object({ id: z.guid() }).parse(request.params);
-    const body = z.object({ privateRemark: z.string().max(80).refine(v => !v.includes('\u0000')) }).parse(request.body);
-    const [existing] = await db.select().from(relationships).where(eq(relationships.id, params.id));
-    if (!existing || (existing.actorAId !== ctx.actorId && existing.actorBId !== ctx.actorId)) {
+    const body = z.object({
+      privateRemark: z.string().max(80).refine(v => !v.includes('\u0000')).optional(),
+      allowDirectMessage: z.boolean().optional(),
+      allowProactiveMessage: z.boolean().optional(),
+    }).refine(values => Object.values(values).some(v => v !== undefined), 'A preference is required').parse(request.body);
+    const [hint] = await db.select().from(relationships).where(eq(relationships.id, params.id));
+    if (!hint || (hint.actorAId !== ctx.actorId && hint.actorBId !== ctx.actorId)) {
       throw new ApiError(ApiErrorCodes.NotFound, 'Relationship not found');
     }
-
-    await db.insert(relationshipPreferences).values({
-      relationshipId: existing.id, ownerActorId: ctx.actorId, privateRemark: body.privateRemark,
-    }).onConflictDoUpdate({
-      target: [relationshipPreferences.relationshipId, relationshipPreferences.ownerActorId],
-      set: { privateRemark: body.privateRemark },
-    });
-    return { id: existing.id, privateRemark: body.privateRemark };
+    const peerId = hint.actorAId === ctx.actorId ? hint.actorBId : hint.actorAId;
+    return db.transaction(async tx => {
+      await lockContactActors(tx, [ctx.actorId, peerId]);
+      const [existing] = await tx.select().from(relationships).where(eq(relationships.id, hint.id));
+      if (!existing) throw new ApiError(ApiErrorCodes.NotFound, 'Relationship not found');
+      await tx.insert(relationshipPreferences).values({
+        relationshipId: existing.id, ownerActorId: ctx.actorId, ...body,
+      }).onConflictDoUpdate({
+        target: [relationshipPreferences.relationshipId, relationshipPreferences.ownerActorId],
+        set: body,
+      });
+      if (body.allowDirectMessage === false || body.allowProactiveMessage === false) {
+        await cancelOutstandingProactive(tx, and(
+          eq(proactiveIntents.sourceActorId, peerId), eq(proactiveIntents.targetActorId, ctx.actorId),
+        ));
+      }
+      return { id: existing.id, ...body };
+    }, { isolationLevel: 'read committed' });
   });
 
   app.post('/v1/actors/:actorId/block', { preHandler: requireAuth }, async (request) => {

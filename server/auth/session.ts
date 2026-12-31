@@ -5,6 +5,7 @@ import { accounts, devices, sessions } from '../../db/schema.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { serverEnv } from '../config.js';
 import { newId } from '../../shared/contracts/ids.js';
+import { cancelAccountProactive } from '../services/proactive-control.js';
 
 /**
  * Session tokens follow WEB_IMPLEMENTATION §14:
@@ -187,6 +188,7 @@ export async function requestAccountDeletion(db: Database, token: string): Promi
           .update(devices)
           .set({ notificationPermission: 'denied', pushTokenEncrypted: null })
           .where(eq(devices.accountId, accountId));
+        await cancelAccountProactive(tx, accountId);
         return now;
       }
     }

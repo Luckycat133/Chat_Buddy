@@ -14,6 +14,20 @@ function legacyParticipant(actorId: string) {
   )`;
 }
 
+/** Older proactive creation events used an empty policy. Derive their
+ * audience from the actual durable intent, never from its graph. */
+export function proactiveIntentEventParticipant(actorId: string) {
+  return sql`(
+    ${worldEvents.type} = 'proactive_intent_created'
+    AND EXISTS (
+      SELECT 1 FROM proactive_intents event_intent
+      WHERE event_intent.id::text = ${worldEvents.payload}->>'intentId'
+        AND event_intent.source_actor_id = ${worldEvents.actorId}
+        AND ${actorId}::uuid IN (event_intent.source_actor_id, event_intent.target_actor_id)
+    )
+  )`;
+}
+
 export function eventParticipantsVisible(actorId: string) {
   return sql`(
     (
@@ -27,6 +41,7 @@ export function eventParticipantsVisible(actorId: string) {
       NOT (${worldEvents.visibilityPolicy} ? 'sender' OR ${worldEvents.visibilityPolicy} ? 'recipient')
       OR ${legacyParticipant(actorId)}
     )
+    AND (${worldEvents.type} <> 'proactive_intent_created' OR ${proactiveIntentEventParticipant(actorId)})
   )`;
 }
 

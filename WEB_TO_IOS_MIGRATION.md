@@ -211,3 +211,56 @@ starting the new server/workers. Do not roll old and new writers against the
 same migrated schema: the old single-column preference upsert and unlocked
 social transitions are not compatible. The production migration command
 verifies the recorded journal and schema and is a no-op when already current.
+
+## First contact and proactive delivery consistency
+
+The existing onboarding routes keep their receipt fields. First-contact
+initialization serializes Mira selection within a graph and checks retained
+private contact state before accepting a new relationship or writing the
+welcome. A blocked/deleted/declined retained relationship cannot be bypassed
+by bootstrap selecting another Mira. A completed welcome may be read and
+replayed by its still-active owner without creating another message; a
+withdrawn membership or inactive conversation cannot create/reopen it.
+Concurrent advances merge facts from the committed onboarding snapshot under
+the conversation write lock.
+
+Proactive intent creation validates the actual accepted pair and the target's
+directional direct/proactive consent. Intent and creation event commit
+together; an existing dedupe key returns its prior receipt without new
+contact. The creation event (including legacy empty-policy receipts) follows its actual intent participants, and the
+due/inspector projections do not expose private context, dedupe keys or
+worker lease fields. A participant may cancel either pending or claimed work.
+Blocking/unfriending, explicit owner consent revocation and account deletion
+retire outstanding work without erasing sent history. Quiet windows are
+evaluated in the real local timezone across DST: an all-day/no-viable window
+does not create a fabricated send time. The worker rechecks deadline,
+quiet policy, accounts, accepted pair and current owner consent before its
+message transaction, even when generation took place earlier.
+
+Migration `0010_proactive_claim_lease` adds two nullable internal columns:
+`claim_token` and `claim_expires_at`. Existing rows, timestamps, dedupe keys,
+private context and statuses are retained. This lease is needed because the
+old `claimed` state had neither an owner nor start/deadline evidence: a retry
+could not distinguish a crashed worker from one still generating. The bounded
+lease avoids holding database transactions or locks across model generation.
+New claims have unique tokens and a 60-second lease (never beyond intent
+expiry). A stale owner cannot commit or requeue a successor's work. A new
+worker may recover an expired, fenced claim. Historic unleased `claimed`
+rows with a matching committed delivery event reconcile as `sent`; unresolved
+ones fail closed (or expire), including older message-only ambiguous
+receipts, with **no automatic regeneration/re-send**.
+A valid message, its event and `sent` status commit in one transaction.
+A post-commit push is permission-gated (active account, accepted pair,
+directional consent, quiet/deadline, notification/mute and granted device)
+and bounded. A failed, timed-out or uncertain push/audit receipt never requeues
+the message; it remains readable in chat. No real push can be retracted after
+delivery, and this protocol deliberately does not promise exactly-once
+transport across an external push-provider failure.
+
+As with the previous schema change, stop old workers/server writers and
+verify a backup before applying `npm run db:migrate`; do not mix older
+unfenced workers with the new lease protocol. Applying the migration again is
+a no-op. The ordinary server startup still does not automatically start this
+worker or enable a model/push transport. Tick/claim/receipt tests use synthetic
+model text and a stub push port; this is not production APNs, hosted scheduling
+or iOS notification acceptance.

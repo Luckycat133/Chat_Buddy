@@ -88,6 +88,17 @@ describe('nextQuietEnd', () => {
   });
 });
 
+describe('DST and an all-day quiet window', () => {
+  const policy = { startMinute: 0, endMinute: 420, timeZone: 'America/New_York' };
+  it('ends at 07:00 local across spring-forward and fall-back', () => {
+    expect(nextQuietEnd(new Date('2026-03-08T06:30:00Z'), policy)).toEqual(new Date('2026-03-08T11:00:00Z'));
+    expect(nextQuietEnd(new Date('2026-11-01T05:30:00Z'), policy)).toEqual(new Date('2026-11-01T12:00:00Z'));
+  });
+  it('does not manufacture a sendable instant where every local minute is quiet', () => {
+    expect(shiftOutOfQuietHours(new Date('2026-11-01T12:00:00Z'), { startMinute: 0, endMinute: 1440 })).toBeNull();
+  });
+});
+
 describe('shiftOutOfQuietHours', () => {
   const morning = { startMinute: 0, endMinute: 420 };
 

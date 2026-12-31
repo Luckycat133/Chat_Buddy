@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import { worldEvents } from '../../db/schema.js';
 import { decodeCursor, encodeCursor, INITIAL_SYNC_CURSOR } from '../services/sync-cursor.js';
-import { contactEventParticipant, conversationEventVisible, eventParticipantsVisible } from '../services/conversation-event-visibility.js';
+import { contactEventParticipant, conversationEventVisible, eventParticipantsVisible, proactiveIntentEventParticipant } from '../services/conversation-event-visibility.js';
 import { requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 
@@ -80,7 +80,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       // current membership/admission and explicit invitation checks.
       const inAuthorizedScope = sql`(
         ${worldEvents.conversationId} IS NOT NULL OR ${worldEvents.socialGraphId} = ${graphId}
-        OR ${contactEventParticipant(actorId)}
+        OR ${contactEventParticipant(actorId)} OR ${proactiveIntentEventParticipant(actorId)}
       )`;
 
       const events = await db

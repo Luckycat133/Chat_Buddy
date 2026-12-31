@@ -3,6 +3,7 @@ import type { Database } from '../../db/index.js';
 import { actors, conversationMembers, friendRequests, relationshipBlocks, relationships, worldEvents } from '../../db/schema.js';
 import { newId } from '../../shared/contracts/ids.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
+import { cancelOutstandingProactive, proactivePair } from './proactive-control.js';
 
 export type ContactTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Relationship = typeof relationships.$inferSelect;
@@ -93,6 +94,10 @@ export async function acceptRelationship(
 ): Promise<{ relationshipId: string; changed: boolean }> {
   if (existing?.state === 'blocked') throw new ApiError(ApiErrorCodes.ActorBlocked, 'Contact is blocked');
   if (existing?.state === 'accepted') return { relationshipId: existing.id, changed: false };
+  // Older deployments admitted intents even without accepted friendship.
+  // Re-establishing contact is fresh consent, not authorization to revive
+  // any pending/claimed work carried across that relationship boundary.
+  await cancelOutstandingProactive(tx, proactivePair(input.a, input.b));
   if (existing) {
     await tx.update(relationships).set({ state: 'accepted', initiatedBy: input.initiatedBy, updatedAt: input.now })
       .where(eq(relationships.id, existing.id));
@@ -183,7 +188,10 @@ export async function changeRelationship(
       let relationshipId: string;
       if (existing) {
         relationshipId = existing.id;
-        if (existing.state === 'blocked' && (await blockOwners(tx, existing)).includes(actorId)) return current;
+        if (existing.state === 'blocked' && (await blockOwners(tx, existing)).includes(actorId)) {
+          await cancelOutstandingProactive(tx, proactivePair(actorId, other));
+          return current;
+        }
         await tx.update(relationships).set({ state: 'blocked', updatedAt: now }).where(eq(relationships.id, existing.id));
       } else {
         relationshipId = newId<string>();
@@ -195,6 +203,7 @@ export async function changeRelationship(
       }
       await tx.insert(relationshipBlocks).values({ relationshipId, ownerActorId: actorId }).onConflictDoNothing();
       await retirePendingRequests(tx, actorId, other, now);
+      await cancelOutstandingProactive(tx, proactivePair(actorId, other));
       await emit('actor_blocked', { blockedActorId: other }, [actorId]);
       return { id: relationshipId, state: 'blocked' as const, idempotent: false };
     }
@@ -206,6 +215,7 @@ export async function changeRelationship(
       // Old deployments could leave pending requests behind a block. Make
       // removal of the block require fresh contact consent as well.
       await retirePendingRequests(tx, actorId, other, now);
+      await cancelOutstandingProactive(tx, proactivePair(actorId, other));
       await tx.delete(relationshipBlocks).where(and(
         eq(relationshipBlocks.relationshipId, existing.id), eq(relationshipBlocks.ownerActorId, actorId),
       ));
@@ -222,6 +232,7 @@ export async function changeRelationship(
     }
     await tx.update(relationships).set({ state: 'deleted', updatedAt: now }).where(eq(relationships.id, existing.id));
     await retirePendingRequests(tx, actorId, other, now);
+    await cancelOutstandingProactive(tx, proactivePair(actorId, other));
     await emit('friendship_deleted', { formerState: existing.state }, [actorId, other]);
     return { id: existing.id, state: 'deleted' as const, idempotent: false };
   }, { isolationLevel: 'read committed' });

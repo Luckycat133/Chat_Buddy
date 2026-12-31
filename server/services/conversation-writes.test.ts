@@ -5,6 +5,7 @@ import { createDatabase, type Database } from '../../db/index.js';
 import {
   conversationMembers,
   conversations,
+  devices,
   memoryItems,
   messageBursts,
   messages,
@@ -126,6 +127,12 @@ describe('shared conversation writer', () => {
     const b = await seedConversation(second, first);
     const burstA = await ingest(a, 'initial-a');
     const burstB = await ingest(b, 'initial-b');
+    // Exercise the actual transport-failure path without weakening the
+    // production permission gate: only this intended recipient has a grant.
+    await db.insert(devices).values({
+      accountId: second.accountId, platform: 'ios', appVersion: 'fixture',
+      notificationPermission: 'granted', pushTokenEncrypted: 'synthetic-test-push-token',
+    });
     const intentId = newId<string>();
     const now = new Date();
     await db.insert(proactiveIntents).values({
@@ -186,10 +193,14 @@ describe('shared conversation writer', () => {
     expect(model).toHaveBeenCalledTimes(callsAfterCommit);
     expect(await runTick()).toMatchObject({ claimed: 0, sent: 0 });
     expect(push).toHaveBeenCalledTimes(1);
+    expect(push).toHaveBeenCalledWith(expect.objectContaining({
+      actorId: second.humanActorId, intentId, conversationId: a.id,
+    }));
     const [intent] = await db.select().from(proactiveIntents).where(eq(proactiveIntents.id, intentId));
     expect(intent?.status).toBe('sent');
-    const [attempt] = await db.select().from(pushDeliveryAttempts).where(eq(pushDeliveryAttempts.intentId, intentId));
-    expect(attempt?.ok).toBe(false);
+    const attempts = await db.select().from(pushDeliveryAttempts).where(eq(pushDeliveryAttempts.intentId, intentId));
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({ actorId: second.humanActorId, channel: 'apns', ok: false });
 
     const sync = (sc: Scene) => app.inject({ method: 'GET', url: '/v1/sync', headers: sc.headers });
     const [member, graphOwner] = await Promise.all([sync(a), sync(b)]);

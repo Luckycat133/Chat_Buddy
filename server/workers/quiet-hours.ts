@@ -24,7 +24,8 @@ export interface QuietHoursPolicy {
   timeZone?: string;
 }
 
-const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
+const MAX_QUIET_SCAN_MINUTES = 3 * 1440;
 
 /** Cached Intl formatters; zone → formatter (validated at creation). */
 const zoneFormatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -65,42 +66,6 @@ export function parseTimeZone(raw: unknown): string | null {
   return zoneFormatter(trimmed) ? trimmed : null;
 }
 
-interface ZoneParts {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-}
-
-function zoneParts(t: Date, timeZone: string): ZoneParts {
-  const formatter = zoneFormatter(timeZone)!;
-  const parts = formatter.formatToParts(t);
-  const get = (type: string): number => {
-    const part = parts.find((p) => p.type === type);
-    return part ? Number.parseInt(part.value, 10) : 0;
-  };
-  return {
-    year: get('year'),
-    month: get('month'),
-    day: get('day'),
-    hour: get('hour'),
-    minute: get('minute'),
-    second: get('second'),
-  };
-}
-
-/**
- * Offset (ms) that must be added to a UTC-based wall-clock reading in
- * `timeZone` to obtain the real instant. Two-pass handles DST edges.
- */
-function zoneOffsetMs(t: Date, timeZone: string): number {
-  const p = zoneParts(t, timeZone);
-  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
-  return asUtc - t.getTime();
-}
-
 /**
  * Parse an unknown policy value. Returns null when absent/empty/invalid,
  * meaning "no quiet hours apply". A valid window with an unsupported
@@ -123,33 +88,9 @@ export function parseQuietHoursPolicy(raw: unknown): QuietHoursPolicy | null {
 
 function minutesOfDay(t: Date, timeZone?: string): number {
   if (!timeZone) return t.getUTCHours() * 60 + t.getUTCMinutes();
-  const p = zoneParts(t, timeZone);
-  return p.hour * 60 + p.minute;
-}
-
-function startOfUtcDay(t: Date): number {
-  return Date.UTC(
-    t.getUTCFullYear(),
-    t.getUTCMonth(),
-    t.getUTCDate(),
-    0,
-    0,
-    0,
-    0,
-  );
-}
-
-/** Epoch ms of local midnight in `timeZone` for the day containing `t`. */
-function startOfZonedDay(t: Date, timeZone: string): number {
-  const p = zoneParts(t, timeZone);
-  const wallMidnightUtc = Date.UTC(p.year, p.month - 1, p.day, 0, 0, 0, 0);
-  // Two-pass correction for DST edges: recompute from the original wall
-  // clock each pass (never cumulative) until the offset reading is stable.
-  let candidate = wallMidnightUtc;
-  for (let i = 0; i < 2; i += 1) {
-    candidate = wallMidnightUtc - zoneOffsetMs(new Date(candidate), timeZone);
-  }
-  return candidate;
+  const parts = zoneFormatter(timeZone)!.formatToParts(t);
+  const read = (type: string) => Number(parts.find(part => part.type === type)?.value ?? 0);
+  return read('hour') * 60 + read('minute');
 }
 
 /** True when `t` falls inside the quiet window (user-local basis). */
@@ -166,39 +107,23 @@ export function inQuietHours(t: Date, policy: QuietHoursPolicy): boolean {
  * The instant the quiet window containing `t` ends. Returns `t` itself
  * when `t` is not inside a quiet window.
  */
-export function nextQuietEnd(t: Date, policy: QuietHoursPolicy): Date {
+export function nextQuietEnd(t: Date, policy: QuietHoursPolicy): Date | null {
   if (!inQuietHours(t, policy)) return t;
-  const m = minutesOfDay(t, policy.timeZone);
-  const dayStart = policy.timeZone
-    ? startOfZonedDay(t, policy.timeZone)
-    : startOfUtcDay(t);
-  const todayEnd = new Date(dayStart + policy.endMinute * 60_000);
-  if (policy.startMinute < policy.endMinute) {
-    // Same-day window: it necessarily ends today.
-    return todayEnd;
+  if (policy.startMinute === 0 && policy.endMinute === 1440) return null;
+  // Search real instants, not a local midnight plus a fixed number of
+  // milliseconds: DST dates have missing/repeated wall-clock minutes.
+  // This finds the first actually allowed minute, not an early/late UTC
+  // approximation. Three days also bounds unusual timezone transitions.
+  let candidate = Math.floor(t.getTime() / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
+  for (let i = 0; i < MAX_QUIET_SCAN_MINUTES; i++, candidate += MINUTE_MS) {
+    const next = new Date(candidate);
+    if (!inQuietHours(next, policy)) return next;
   }
-  // Wrapping window.
-  if (m >= policy.startMinute) {
-    // Window started today, ends tomorrow.
-    return new Date(dayStart + DAY_MS + policy.endMinute * 60_000);
-  }
-  // Window started yesterday, ends today.
-  return todayEnd;
+  return null;
 }
 
-/**
- * Push `notBefore` forward until it is outside the quiet window.
- * Bounded iterations guard against pathological policies.
- */
-export function shiftOutOfQuietHours(
-  notBefore: Date,
-  policy: QuietHoursPolicy | null,
-): Date {
-  if (!policy) return notBefore;
-  let current = notBefore;
-  for (let i = 0; i < 3; i += 1) {
-    if (!inQuietHours(current, policy)) return current;
-    current = nextQuietEnd(current, policy);
-  }
-  return current;
+/** A null result describes an all-day/unresolvable quiet policy, not a
+ * fabricated schedulable instant. The caller must decline or expire it. */
+export function shiftOutOfQuietHours(notBefore: Date, policy: QuietHoursPolicy | null): Date | null {
+  return policy ? nextQuietEnd(notBefore, policy) : notBefore;
 }

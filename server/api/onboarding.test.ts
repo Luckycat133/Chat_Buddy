@@ -12,6 +12,7 @@ import {
   actors,
   conversationMembers,
   conversations,
+  messages,
   personaTemplates,
   relationships,
   worldEvents,
@@ -123,6 +124,98 @@ describe('onboarding initial world-event snapshot', () => {
     });
     expect(read.statusCode).toBe(200);
     expect((await bootstrap()).json()).toEqual({ ...initial, unread: false });
+  });
+
+  it('does not create a first contact or welcome after Mira was blocked, including a reversed retained pair', async () => {
+    const id = newId<string>();
+    const [a, b] = [seed.humanActorId, seed.characterActorId].sort();
+    await db.insert(relationships).values({
+      id, socialGraphId: seed.graphId, actorAId: b!, actorBId: a!,
+      state: 'blocked', initiatedBy: seed.humanActorId,
+    });
+    const bootstrap = await app.inject({ method: 'POST', url: '/v1/onboarding/bootstrap', headers: bearer(ownerToken) });
+    expect(bootstrap.statusCode).toBe(403);
+    expect(bootstrap.json().error.code).toBe('ACTOR_BLOCKED');
+    expect(await db.select().from(conversations)).toHaveLength(0);
+    expect(await db.select().from(messages)).toHaveLength(0);
+    expect(await db.select().from(worldEvents)).toHaveLength(0);
+    expect(await db.select().from(relationships)).toMatchObject([{ id, state: 'blocked' }]);
+  });
+
+  it('retained deleted first-contact history is not replaced by a new accepted relationship or welcome', async () => {
+    const id = newId<string>();
+    const [a, b] = [seed.humanActorId, seed.characterActorId].sort();
+    await db.insert(relationships).values({
+      id, socialGraphId: seed.graphId, actorAId: a!, actorBId: b!, state: 'deleted', initiatedBy: seed.humanActorId,
+    });
+    const response = await app.inject({ method: 'POST', url: '/v1/onboarding/bootstrap', headers: bearer(ownerToken) });
+    expect(response.statusCode).toBe(409);
+    expect(await db.select().from(relationships)).toMatchObject([{ id, state: 'deleted' }]);
+    expect(await db.select().from(conversations)).toHaveLength(0);
+    expect(await db.select().from(messages)).toHaveLength(0);
+  });
+
+  it('one graph initializes one Mira under simultaneous first-contact bootstraps from different humans', async () => {
+    await db.delete(actors).where(eq(actors.id, seed.characterActorId));
+    await pg.exec(`CREATE FUNCTION slow_mira_creation() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_sleep(0.15); RETURN NEW; END $$;
+      CREATE TRIGGER slow_mira_creation BEFORE INSERT ON actors FOR EACH ROW EXECUTE FUNCTION slow_mira_creation();`);
+    const bootstrap = (token: string) => app.inject({ method: 'POST', url: '/v1/onboarding/bootstrap', headers: bearer(token) });
+    const both = await Promise.all([bootstrap(ownerToken), bootstrap(strangerToken)]);
+    expect(both.map(r => r.statusCode)).toEqual([200, 200]);
+    const miras = await db.select().from(actors)
+      .where(and(eq(actors.socialGraphId, seed.graphId), eq(actors.templateId, seed.templateId)));
+    expect(miras).toHaveLength(1);
+    expect(await db.select().from(relationships)).toHaveLength(2);
+    expect(await db.select().from(messages)).toMatchObject([
+      { senderActorId: miras[0]?.id }, { senderActorId: miras[0]?.id },
+    ]);
+  });
+
+  it('concurrent advances merge committed facts instead of losing the other device’s facts', async () => {
+    const boot = await app.inject({ method: 'POST', url: '/v1/onboarding/bootstrap', headers: bearer(ownerToken) });
+    expect(boot.statusCode).toBe(200);
+    await pg.exec(`CREATE FUNCTION slow_snapshot_update() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_sleep(0.15); RETURN NEW; END $$;
+      CREATE TRIGGER slow_snapshot_update BEFORE UPDATE OF public_name ON conversations FOR EACH ROW EXECUTE FUNCTION slow_snapshot_update();`);
+    const advance = (facts: Record<string, string>) => app.inject({
+      method: 'POST', url: '/v1/onboarding/advance', headers: bearer(ownerToken),
+      payload: { to: 'learn_need', facts },
+    });
+    const responses = await Promise.all([advance({ name: 'Mina' }), advance({ preference: 'Quiet' })]);
+    expect(responses.map(r => r.statusCode)).toEqual([200, 200]);
+    const final = await app.inject({ method: 'GET', url: '/v1/onboarding', headers: bearer(ownerToken) });
+    expect(final.json().facts).toEqual({ name: 'Mina', preference: 'Quiet' });
+  });
+
+  it('retains a historical receipt after blocking, but rejects new onboarding writes and withdrawn membership', async () => {
+    const bootstrap = () => app.inject({ method: 'POST', url: '/v1/onboarding/bootstrap', headers: bearer(ownerToken) });
+    const first = await bootstrap();
+    expect(first.statusCode).toBe(200);
+    const conversationId = first.json().conversationId;
+    const [welcome] = await db.select().from(messages).where(eq(messages.conversationId, conversationId));
+    const blocked = await app.inject({
+      method: 'POST', url: `/v1/actors/${seed.characterActorId}/block`, headers: bearer(ownerToken), payload: {},
+    });
+    expect(blocked.statusCode).toBe(200);
+    expect((await bootstrap()).json()).toEqual(first.json());
+    const advance = await app.inject({
+      method: 'POST', url: '/v1/onboarding/advance', headers: bearer(ownerToken),
+      payload: { to: 'learn_name', facts: { name: 'should not be recorded' } },
+    });
+    expect(advance.statusCode).toBe(403);
+    await db.update(conversationMembers).set({ status: 'removed' }).where(and(
+      eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.actorId, seed.humanActorId),
+    ));
+    expect((await bootstrap()).statusCode).toBe(404);
+    const read = await app.inject({
+      method: 'POST', url: '/v1/onboarding/read', headers: bearer(ownerToken),
+      payload: { conversationId, messageId: welcome!.id },
+    });
+    expect(read.statusCode).toBe(404);
+    expect(await db.select().from(messages)).toHaveLength(1);
+    const [record] = await db.select().from(conversations).where(eq(conversations.id, conversationId));
+    expect(record?.publicName).not.toContain('should not be recorded');
   });
 
   it('creates the conversation and private event in one successful transaction', async () => {

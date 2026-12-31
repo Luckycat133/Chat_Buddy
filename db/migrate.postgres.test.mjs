@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,10 +79,12 @@ async function assertLatest(client) {
     to_regclass('public.actor_reports_graph_idx') is not null as report_index,
     to_regclass('public.account_portable_merge_quotas') is not null as archive_quota_table,
     to_regclass('public.relationship_blocks') is not null as block_ownership_table,
+    (select count(*)::int from information_schema.columns where table_schema = 'public'
+      and table_name = 'proactive_intents' and column_name in ('claim_token', 'claim_expires_at')) as lease_fields,
     to_regclass('public.contact_invites_creator_idx') is not null as existing_invite_index,
     (select count(*)::int from information_schema.columns where table_schema = 'public'
       and table_name = 'sessions' and column_name in ('access_token_hash', 'user_agent', 'last_seen_at')) as session_fields`;
-  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, block_ownership_table: true, existing_invite_index: true, session_fields: 3 });
+  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, block_ownership_table: true, lease_fields: 2, existing_invite_index: true, session_fields: 3 });
   assert.equal((await receipts(client)).length, history.length);
 }
 
@@ -194,7 +197,7 @@ test('upgrades the recorded 0008 social data without losing directional consent 
   const events = await client`select * from world_events order by id`;
   const prefs = await client`select * from relationship_preferences`;
 
-  assert.match((await cli(url)).stdout, /migrations applied: 1\b/);
+  assert.match((await cli(url)).stdout, new RegExp(`migrations applied: ${history.length - 9}\\b`));
   await assertLatest(client);
   assert.deepEqual((await receipts(client)).slice(0, before.length), [...before]);
   assert.deepEqual([...await client`select * from relationships order by id`], [...rels]);
@@ -215,4 +218,172 @@ test('upgrades the recorded 0008 social data without losing directional consent 
   assert.deepEqual([...await receipts(client)], checkpoint);
   assert.deepEqual([...await client`select relationship_id, owner_actor_id from relationship_blocks order by relationship_id, owner_actor_id`],
     [...blocks].sort((x, y) => x.relationship_id.localeCompare(y.relationship_id) || x.owner_actor_id.localeCompare(y.owner_actor_id)));
+});
+
+/** Minimal real contact, with explicit synthetic push permission. */
+async function proactiveFixture(client) {
+  const [graph] = await client`insert into social_graphs default values returning id`;
+  const [account] = await client`insert into accounts (display_name) values ('Disposable proactive fixture') returning id`;
+  const [human] = await client`insert into actors (social_graph_id, account_id, type, public_name)
+    values (${graph.id}, ${account.id}, 'human', 'Human') returning id`;
+  const [character] = await client`insert into actors (social_graph_id, type, public_name)
+    values (${graph.id}, 'character', 'Character') returning id`;
+  await client`insert into relationships (social_graph_id, actor_a_id, actor_b_id, state, initiated_by)
+    values (${graph.id}, ${human.id}, ${character.id}, 'accepted', ${human.id})`;
+  const [conversation] = await client`insert into conversations (social_graph_id, type, created_by_actor_id)
+    values (${graph.id}, 'direct', ${human.id}) returning id`;
+  await client`insert into conversation_members (conversation_id, actor_id, status, joined_at)
+    values (${conversation.id}, ${human.id}, 'active', now()), (${conversation.id}, ${character.id}, 'active', now())`;
+  await client`insert into devices (account_id, platform, app_version, notification_permission, push_token_encrypted)
+    values (${account.id}, 'ios', 'fixture', 'granted', 'synthetic-test-token')`;
+  const time = new Date();
+  async function intent(status = 'pending') {
+    const id = randomUUID();
+    await client`insert into proactive_intents
+      (id, source_actor_id, target_actor_id, source_event_id, reason, private_context, desired_effect,
+       not_before, expires_at, priority, status, quiet_hours_policy, dedupe_key)
+      values (${id}, ${character.id}, ${human.id}, ${randomUUID()}, 'fixture reason',
+        ${JSON.stringify({ note: 'preserve private data' })}::jsonb, 'fixture effect',
+        ${new Date(time.getTime() - 1000).toISOString()}::timestamptz,
+        ${new Date(time.getTime() + 3600_000).toISOString()}::timestamptz,
+        50, ${status}, '{}'::jsonb, ${'fixture-' + id})`;
+    return id;
+  }
+  return { graph: graph.id, account: account.id, human: human.id, character: character.id,
+    conversation: conversation.id, time, intent };
+}
+
+test('upgrades recorded 0009 intents in place, preserving legacy claimed/terminal records and no-op replay', async t => {
+  const { client, url } = await createFixture(t);
+  const folder = await mkdtemp(join(tmpdir(), 'chat-buddy-proactive-0009-'));
+  try {
+    const previous = history.slice(0, 10);
+    assert.equal(previous.at(-1).tag, '0009_social_relationship_ownership');
+    await mkdir(join(folder, 'meta'));
+    await writeFile(join(folder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, 10) }));
+    await Promise.all(previous.map(entry => writeFile(join(folder, `${entry.tag}.sql`), entry.sql)));
+    await migrate(drizzle(client), { migrationsFolder: folder });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+  const fixture = await proactiveFixture(client);
+  for (const state of ['pending', 'claimed', 'sent', 'cancelled', 'expired', 'failed']) await fixture.intent(state);
+  const before = await receipts(client);
+  const original = await client`select * from proactive_intents order by id`;
+  assert.match((await cli(url)).stdout, new RegExp(`migrations applied: ${history.length - 10}\\b`));
+  await assertLatest(client);
+  const migrated = await client`select * from proactive_intents order by id`;
+  assert.deepEqual([...migrated.map(({ claim_token, claim_expires_at, ...rest }) => {
+    assert.equal(claim_token, null);
+    assert.equal(claim_expires_at, null);
+    return rest;
+  })], [...original].map(row => ({ ...row })));
+  assert.deepEqual((await receipts(client)).slice(0, before.length), [...before]);
+
+  // A partially written lease must never become an apparently owned claim.
+  const [claimed] = await client`select id from proactive_intents where status = 'claimed'`;
+  await assert.rejects(client`update proactive_intents set claim_token = ${randomUUID()} where id = ${claimed.id}`,
+    /proactive_intents_claim_pair/);
+  const finalReceipts = [...await receipts(client)];
+  assert.match((await cli(url)).stdout, /migrations applied: 0\b/);
+  assert.deepEqual([...await receipts(client)], finalReceipts);
+  assert.deepEqual([...await client`select * from proactive_intents order by id`], [...migrated]);
+});
+
+const WORKER_PROCESS = `
+import { createDatabase } from './db/index.ts';
+import { runProactiveTick } from './server/workers/proactive.ts';
+const url = new URL(process.env.PROACTIVE_FIXTURE_URL);
+if (!['127.0.0.1','localhost','[::1]'].includes(url.hostname) || !url.pathname.startsWith('/cb_r5_')) throw new Error('Disposable fixture only');
+const db = createDatabase({ databaseUrl: url.href, max: 2, pooled: false });
+const result = await runProactiveTick(db, {
+  now: new Date(process.env.PROACTIVE_FIXTURE_NOW),
+  generateMessage: async () => {
+    if (process.env.PROACTIVE_FIXTURE_STAGE === 'crash') {
+      process.stdout.write('CLAIM_DURABLE\\n');
+      await new Promise(() => {});
+    }
+    return 'Recovered once, no remote provider';
+  },
+});
+process.stdout.write('RESULT ' + JSON.stringify(result) + '\\n', () => process.exit(0));
+`;
+
+function workerProcess(t, url, now, stage) {
+  const proc = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', WORKER_PROCESS], {
+    env: { ...process.env, NODE_ENV: 'test', PROACTIVE_FIXTURE_URL: url,
+      PROACTIVE_FIXTURE_NOW: now.toISOString(), PROACTIVE_FIXTURE_STAGE: stage },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '', error = '';
+  proc.stdout.on('data', chunk => { output += chunk.toString(); });
+  proc.stderr.on('data', chunk => { error += chunk.toString(); });
+  const exited = once(proc, 'close');
+  t.after(async () => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); await exited; });
+  return { proc, exited, text: () => output, stderr: () => error };
+}
+
+async function waitForClaim(worker) {
+  let timer;
+  try {
+    await new Promise((resolve, reject) => {
+      if (worker.text().includes('CLAIM_DURABLE')) return resolve();
+      worker.proc.stdout.on('data', () => {
+        if (worker.text().includes('CLAIM_DURABLE')) resolve();
+      });
+      worker.exited.then(([code, signal]) => reject(new Error(`Worker exited before durable claim ${code}/${signal}: ${worker.stderr()}`)));
+      timer = setTimeout(() => reject(new Error('Timed out waiting for durable claim')), 25_000);
+    });
+  } finally { clearTimeout(timer); }
+}
+
+test('a real worker process can be killed after durable claim, and a new process recovers exactly once', { timeout: 60_000 }, async t => {
+  const { client, url } = await createFixture(t);
+  await migrate(drizzle(client), { migrationsFolder: './db/migrations' });
+  const fixture = await proactiveFixture(client);
+  const id = await fixture.intent();
+  const workers = [];
+  function startWorker(now, stage) {
+    const worker = workerProcess(t, url, now, stage);
+    workers.push(worker);
+    return worker;
+  }
+  try {
+    const crashed = startWorker(fixture.time, 'crash');
+    await waitForClaim(crashed);
+    const [claimed] = await client`select status, claim_token, extract(epoch from claim_expires_at) * 1000 as lease_millis from proactive_intents where id = ${id}`;
+    assert.equal(claimed.status, 'claimed');
+    assert.ok(claimed.claim_token);
+    const leaseExpiry = new Date(Number(claimed.lease_millis));
+    assert.ok(Number.isFinite(leaseExpiry.getTime()) && leaseExpiry > fixture.time);
+    crashed.proc.kill('SIGKILL');
+    assert.deepEqual(await crashed.exited, [null, 'SIGKILL']);
+    assert.equal((await client`select * from messages`).length, 0);
+    assert.equal((await client`select * from push_delivery_attempts`).length, 0);
+
+    // A genuinely new process observes the old lease expired, fences it,
+    // then commits the message and receipt atomically. No provider or APNs.
+    const afterLease = new Date(leaseExpiry.getTime() + 1000);
+    const recovered = startWorker(afterLease, 'recover');
+    assert.deepEqual(await recovered.exited, [0, null], recovered.stderr());
+    assert.match(recovered.text(), /"sent":1/);
+    const [final] = await client`select status, claim_token, claim_expires_at from proactive_intents where id = ${id}`;
+    assert.deepEqual({ ...final }, { status: 'sent', claim_token: null, claim_expires_at: null });
+    assert.deepEqual([...await client`select content from messages`].map(row => row.content), ['Recovered once, no remote provider']);
+    assert.equal((await client`select id from world_events where type = 'proactive_message_sent'`).length, 1);
+    assert.equal((await client`select id from push_delivery_attempts where intent_id = ${id}`).length, 1);
+
+    const replay = startWorker(afterLease, 'recover');
+    assert.deepEqual(await replay.exited, [0, null], replay.stderr());
+    assert.match(replay.text(), /"sent":0/);
+    assert.equal((await client`select * from messages`).length, 1);
+    assert.equal((await client`select * from push_delivery_attempts`).length, 1);
+  } finally {
+    // Stop any child before createFixture drops the isolated database, even
+    // if a test assertion failed before the intentional process kill.
+    for (const worker of workers) {
+      if (worker.proc.exitCode === null && worker.proc.signalCode === null) worker.proc.kill('SIGKILL');
+    }
+    await Promise.allSettled(workers.map(worker => worker.exited));
+  }
 });
