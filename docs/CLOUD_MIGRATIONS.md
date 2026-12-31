@@ -57,3 +57,64 @@ non-demo graph, the existing seed command failed because it still tried to write
 actors to its fixed demo graph ID. The local evidence does not include a new
 GitHub Actions run, a deployment, or reconciliation of an actual pre-existing
 database.
+
+## 0011: group history admission
+
+Group members admitted by the new writers store an **exclusive** message
+sequence boundary, captured inside the transaction holding the conversation
+write lock. The group creator starts at `-1`; an accepted invitation stores
+the highest existing sequence (including soft-deleted messages). A new
+admission with no messages also stores `-1`. Readmission establishes a new
+boundary, while replay of a terminal invitation does not change it. Only
+group readers use the boundary; it is independent of last-read state. The
+current writers keep allocated message rows (including soft deletions).
+Any future hard-erasure or sequence compaction path must preserve a
+monotonic sequence allocator before use with a durable admission boundary.
+Generated messages can carry display times in the future, so those times
+must not authorize history for a later invitee.
+
+Migration `0011_group_admission_history` only adds a nullable integer, a range
+check, and a receipt lookup index. The index uses a bounded 36-character
+message ID prefix so oversized malformed historical JSON cannot prevent
+migration; readers also compare the entire ID. No old message, invitation, receipt,
+membership, or existing migration is rewritten. Legacy memberships keep
+their inclusive admission-time rule; a correctly associated earlier durable
+message receipt can deny a misleading future display timestamp. Absent
+admission time remains fail closed. Legacy rows without a sequence boundary
+or corroborating receipt have incomplete historical evidence: the migration
+does not invent a cutoff or delete otherwise eligible old history.
+
+Deployment order:
+
+1. Back up the intended database using the normal deployment procedure.
+2. Stop all older API and worker instances and prevent traffic during the
+   schema/version switch. Do not mix old admission/visibility code with the
+   new version or run writers that bypass the conversation lock.
+3. Run `npm run db:migrate` with the intended database configuration. The
+   receipt index is built in the migration transaction, so allow a maintenance
+   window appropriate for the existing event table.
+4. Start the new API and workers together after migration success. Repeating
+   the migration should apply zero migrations. Earlier service versions do
+   not enforce the new admission rule; a code-only rollback requires keeping
+   traffic stopped until a compatible authorization version is available.
+
+The same history predicate governs group message pages, quote target
+projection/validation, portable live export, message and burst receipts,
+and prompt/message-memory provenance. Existing direct conversation rules
+and explicit invitation receipts are not replaced. The native test suite
+creates its own disposable database and observes both orders of actual
+PostgreSQL lock contention:
+
+```sh
+CHAT_BUDDY_GROUP_HISTORY_TEST_PG_URL='postgres://fixture:...@127.0.0.1:5432/postgres' \
+  npx vitest run --project server --maxWorkers=1 server/api/group-history-admission.test.ts
+```
+
+This is a per-conversation admission fix, not a redesign of global delta
+sync. Conversation write receipts use a clock stamp after acquiring the
+lock, but `(occurred_at, id)` is still an event-time cursor, not a global
+commit-order log. If an earlier-timestamped transaction in one conversation
+or another event subsystem commits after a client has advanced past that
+key, the existing global cursor can miss that event. That requires a
+separate cursor/replay design; 0011 also does not purge messages that an old
+client already cached under the incorrect history rule.

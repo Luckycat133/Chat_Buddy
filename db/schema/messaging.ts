@@ -1,4 +1,6 @@
+import { sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   jsonb,
@@ -56,12 +58,16 @@ export const conversationMembers = pgTable(
       onDelete: 'set null',
     }),
     joinedAt: timestamp('joined_at', { withTimezone: true }),
+    // Exclusive sequence boundary captured under the conversation write lock.
+    // NULL retains legacy time-based admission; -1 means no existing message.
+    historyAfterSequence: integer('history_after_sequence'),
     leftAt: timestamp('left_at', { withTimezone: true }),
     lastReadSequence: integer('last_read_sequence').notNull().default(0),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.conversationId, table.actorId] }),
     statusIdx: index('conversation_members_status_idx').on(table.status),
+    historyBoundary: check('conversation_members_history_boundary', sql`${table.historyAfterSequence} >= -1`),
   }),
 );
 

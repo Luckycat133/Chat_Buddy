@@ -225,8 +225,10 @@ export async function isMemoryPermittedInConversation(
   db: Database,
   input: { memory: typeof memoryItems.$inferSelect; conversationId: string },
 ): Promise<boolean> {
-  const audience = await readPromptAudience(db, input.conversationId);
-  return audience !== null && memoryAuthorizer(db, audience)(input.memory, input.memory.ownerActorId);
+  return db.transaction(async tx => {
+    const audience = await readPromptAudience(tx, input.conversationId);
+    return audience !== null && memoryAuthorizer(tx, audience)(input.memory, input.memory.ownerActorId);
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
 async function renderMemories(

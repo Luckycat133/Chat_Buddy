@@ -41,6 +41,17 @@ function isMessageCollision(error: unknown): boolean {
   return false;
 }
 
+/** Call under withConversationWrite, before admitting a new group member.
+ * Include tombstoned messages so their allocated sequences cannot become
+ * eligible after a readmission. -1 also preserves a legitimate legacy seq 0. */
+export async function groupAdmissionBoundary(tx: ConversationWriteTransaction, conversationId: string) {
+  const [row] = await tx.select({
+    sequence: sql<number>`greatest(-1, coalesce(max(${messages.sequence}), -1))`,
+  }).from(messages).where(eq(messages.conversationId, conversationId));
+  if (!row) throw new Error('Cannot establish group admission boundary');
+  return row.sequence;
+}
+
 export async function findMessageByKey(db: Pick<Database, 'select'>, conversationId: string, key: string) {
   const [row] = await db.select().from(messages).where(and(
     eq(messages.conversationId, conversationId),
@@ -114,6 +125,8 @@ export async function appendConversationMessage(
     visibilityPolicy: { conversation: conversation.id },
     causedByEventId: event?.causedByEventId,
     idempotencyKey: event?.idempotencyKey ?? `message_sent:${id}`,
+    // Transaction start may precede the acquisition of the conversation lock.
+    occurredAt: sql`clock_timestamp()`,
   });
   return message!;
 }

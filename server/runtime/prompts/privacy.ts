@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../../db/index.js';
 import {
@@ -14,6 +14,7 @@ import {
   relationships,
   worldEvents,
 } from '../../../db/schema.js';
+import { messageReceiptMatches, messageVisibleSinceAdmission } from '../../services/message-history.js';
 
 type Reader = Pick<Database, 'select' | 'selectDistinct'>;
 type Memory = typeof memoryItems.$inferSelect;
@@ -28,6 +29,10 @@ export async function readPromptAudience(db: Reader, conversationId: string) {
       type: actors.type,
       status: actors.status,
       joinedAt: conversationMembers.joinedAt,
+      // Preserve PostgreSQL microseconds for new admission epochs. JS Date
+      // alone cannot distinguish two rapid readmissions in one millisecond.
+      exactJoinedAt: sql<string | null>`to_char(${conversationMembers.joinedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      historyAfterSequence: conversationMembers.historyAfterSequence,
     })
     .from(conversations)
     .innerJoin(conversationMembers, eq(conversations.id, conversationMembers.conversationId))
@@ -60,7 +65,9 @@ export async function readPromptAudience(db: Reader, conversationId: string) {
     conversationId,
     graphId,
     type: conversationType,
-    members: rows.map(({ id, name, type, joinedAt }) => ({ id, name, type, joinedAt })),
+    members: rows.map(({ id, name, type, joinedAt, exactJoinedAt, historyAfterSequence }) => ({
+      id, name, type, joinedAt, exactJoinedAt, historyAfterSequence,
+    })),
     // Opposite-order legacy rows are ambiguous even if one is accepted.
     relationshipId:
       conversationType !== 'group' && edges.length === 1 && edges[0]?.state === 'accepted'
@@ -72,14 +79,18 @@ export async function readPromptAudience(db: Reader, conversationId: string) {
 export type PromptAudience = NonNullable<Awaited<ReturnType<typeof readPromptAudience>>>;
 
 export function visiblePromptMessages(audience: PromptAudience) {
-  // A new group member did not witness messages before their own admission.
-  // All recipients of a generated reply must have been eligible for the input.
-  const joinedTimes = audience.members.map((member) => member.joinedAt?.getTime());
-  const groupHistory = audience.type !== 'group'
-    ? undefined
-    : joinedTimes.some((time) => time === undefined)
-      ? sql`false`
-      : gte(messages.createdAt, new Date(Math.max(...joinedTimes as number[])));
+  // Every recipient of a generated reply must have been eligible for the
+  // input. Keep the exact same predicate as history/export/event projection,
+  // against the membership rows in this read snapshot.
+  const groupHistory = audience.type !== 'group' ? undefined : sql`NOT EXISTS (
+    SELECT 1 FROM conversation_members prompt_member
+    WHERE prompt_member.conversation_id = ${messages.conversationId}
+      AND prompt_member.status = 'active'
+      AND NOT coalesce(${messageVisibleSinceAdmission(messages, {
+        joinedAt: sql`prompt_member.joined_at`,
+        historyAfterSequence: sql`prompt_member.history_after_sequence`,
+      }, sql`${audience.graphId}::uuid`)}, false)
+  )`;
   return and(
     eq(messages.conversationId, audience.conversationId),
     eq(messages.status, 'accepted'),
@@ -96,6 +107,7 @@ function visibleMessageEvents(audience: PromptAudience) {
     eq(worldEvents.conversationId, audience.conversationId),
     eq(worldEvents.type, 'message_sent'),
     sql`${worldEvents.visibilityPolicy}->>'conversation' = ${audience.conversationId}`,
+    audience.type === 'group' ? messageReceiptMatches(messages) : undefined,
   );
 }
 
@@ -155,7 +167,11 @@ const generatedScopeSchema = z.object({
   origin: z.literal('generation'),
   conversationId: id,
   relationshipId: id.nullable(),
-  members: z.array(z.object({ id, joinedAt: z.string().datetime().nullable() })),
+  members: z.array(z.object({
+    id, joinedAt: z.string().datetime().nullable(),
+    // Already persisted generated memories need not have this field.
+    historyAfterSequence: z.number().int().min(-1).nullable().optional(),
+  })),
   messageIds: z.array(id),
   memoryIds: z.array(id),
   narrativeVersion: z.number().int().positive().nullable(),
@@ -163,6 +179,12 @@ const generatedScopeSchema = z.object({
 });
 
 export type GeneratedScope = z.infer<typeof generatedScopeSchema>;
+
+function admissionTime(audience: PromptAudience, member: PromptAudience['members'][number]) {
+  return audience.type === 'group' && member.historyAfterSequence !== null
+    ? member.exactJoinedAt
+    : member.joinedAt?.toISOString() ?? null;
+}
 
 export function capturePromptScope(
   audience: PromptAudience,
@@ -172,7 +194,11 @@ export function capturePromptScope(
     origin: 'generation',
     conversationId: audience.conversationId,
     relationshipId: audience.relationshipId,
-    members: audience.members.map(({ id, joinedAt }) => ({ id, joinedAt: joinedAt?.toISOString() ?? null })),
+    members: audience.members.map(member => ({
+      id: member.id,
+      joinedAt: admissionTime(audience, member),
+      ...(audience.type === 'group' ? { historyAfterSequence: member.historyAfterSequence } : {}),
+    })),
     ...sources,
   };
 }
@@ -192,9 +218,10 @@ export async function isPromptScopeCurrent(
   ) {
     return false;
   }
-  if (scope.members.length !== audience.members.length || scope.members.some(({ id, joinedAt }, index) => {
+  if (scope.members.length !== audience.members.length || scope.members.some(({ id, joinedAt, historyAfterSequence }, index) => {
     const member = audience.members[index];
-    return id !== member?.id || joinedAt !== (member.joinedAt?.toISOString() ?? null);
+    return !member || id !== member.id || joinedAt !== admissionTime(audience, member) ||
+      (audience.type === 'group' && (historyAfterSequence ?? null) !== member.historyAfterSequence);
   })) return false;
   if (scope.narrativeVersion !== null && (await readPromptNarrative(db, audience))?.version !== scope.narrativeVersion) {
     return false;

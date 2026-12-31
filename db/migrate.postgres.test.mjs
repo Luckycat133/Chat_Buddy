@@ -82,9 +82,13 @@ async function assertLatest(client) {
     (select count(*)::int from information_schema.columns where table_schema = 'public'
       and table_name = 'proactive_intents' and column_name in ('claim_token', 'claim_expires_at')) as lease_fields,
     to_regclass('public.contact_invites_creator_idx') is not null as existing_invite_index,
+    to_regclass('public.world_events_message_receipt_idx') is not null as message_receipt_index,
+    (select count(*)::int from information_schema.columns where table_schema = 'public'
+      and table_name = 'conversation_members' and column_name = 'history_after_sequence'
+      and data_type = 'integer' and is_nullable = 'YES') as admission_field,
     (select count(*)::int from information_schema.columns where table_schema = 'public'
       and table_name = 'sessions' and column_name in ('access_token_hash', 'user_agent', 'last_seen_at')) as session_fields`;
-  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, block_ownership_table: true, lease_fields: 2, existing_invite_index: true, session_fields: 3 });
+  assert.deepEqual({ ...checkpoint }, { delivery_table: true, report_index: true, archive_quota_table: true, block_ownership_table: true, lease_fields: 2, existing_invite_index: true, message_receipt_index: true, admission_field: 1, session_fields: 3 });
   assert.equal((await receipts(client)).length, history.length);
 }
 
@@ -386,4 +390,89 @@ test('a real worker process can be killed after durable claim, and a new process
     }
     await Promise.allSettled(workers.map(worker => worker.exited));
   }
+});
+
+test('upgrades a recorded 0010 without inventing admission boundaries or changing history', async t => {
+  const { client, url } = await createFixture(t);
+  const folder = await mkdtemp(join(tmpdir(), 'chat-buddy-admission-0010-'));
+  try {
+    const previous = history.slice(0, 11);
+    assert.equal(previous.at(-1).tag, '0010_proactive_claim_lease');
+    await mkdir(join(folder, 'meta'));
+    await writeFile(join(folder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, 11) }));
+    await Promise.all(previous.map(entry => writeFile(join(folder, `${entry.tag}.sql`), entry.sql)));
+    await migrate(drizzle(client), { migrationsFolder: folder });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+
+  const [graph] = await client`insert into social_graphs default values returning id`;
+  async function actor(type) {
+    const [row] = await client`insert into actors (social_graph_id, type, public_name)
+      values (${graph.id}, ${type}, 'Disposable admission fixture') returning id`;
+    return row.id;
+  }
+  const [host, existing, pending, unknown] = await Promise.all([
+    actor('human'), actor('character'), actor('human'), actor('human'),
+  ]);
+  async function conversation(type) {
+    const [row] = await client`insert into conversations (social_graph_id, type, created_by_actor_id)
+      values (${graph.id}, ${type}, ${host}) returning id`;
+    return row.id;
+  }
+  const group = await conversation('group');
+  const direct = await conversation('direct');
+  await client`insert into conversation_members (conversation_id, actor_id, status, role, joined_at, last_read_sequence)
+    values (${group}, ${host}, 'active', 'moderator', '2026-10-01T00:00:00.123456Z', 17),
+      (${group}, ${existing}, 'active', 'member', '2026-10-01T00:00:02.654321Z', 9),
+      (${group}, ${pending}, 'invited', 'member', null, 0),
+      (${group}, ${unknown}, 'active', 'member', null, 2),
+      (${direct}, ${host}, 'active', 'member', null, 3)`;
+  const [message] = await client`insert into messages
+    (conversation_id, sender_actor_id, sequence, client_idempotency_key, kind, content, created_at)
+    values (${group}, ${existing}, 0, 'legacy-seq-zero', 'text', 'Preserve earlier message',
+      '2026-10-01T00:00:10.123456Z') returning id`;
+  await client`insert into messages
+    (conversation_id, sender_actor_id, sequence, client_idempotency_key, kind, content, deleted_at)
+    values (${group}, ${host}, 19, 'legacy-soft-delete', 'text', 'Preserve tombstone', now())`;
+  await client`insert into world_events
+    (social_graph_id, type, actor_id, conversation_id, payload, visibility_policy, occurred_at, idempotency_key)
+    values (${graph.id}, 'message_sent', ${existing}, ${group},
+      ${JSON.stringify({ messageId: message.id, sequence: 0 })}::jsonb,
+      ${JSON.stringify({ conversation: group })}::jsonb,
+      '2026-10-01T00:00:01.654321Z', 'legacy-admission-receipt')`;
+  // Old malformed payloads are not constrained by the message schema.
+  // Use low-compressibility 12.8KB of text to catch oversized btree keys.
+  await client`insert into world_events
+    (social_graph_id, type, actor_id, conversation_id, payload, idempotency_key)
+    values (${graph.id}, 'message_sent', ${host}, ${group},
+      jsonb_build_object('messageId', (select string_agg(md5(n::text), '') from generate_series(1, 400) n)),
+      'legacy-malformed-long-receipt')`;
+  const oldLedger = [...await receipts(client)];
+  // JSONB preserves full timestamp precision, unlike JS Date conversion.
+  const snapshot = () => client`select
+    (select jsonb_agg(to_jsonb(cm) - 'history_after_sequence' order by conversation_id, actor_id)
+      from conversation_members cm) as members,
+    (select jsonb_agg(to_jsonb(m) order by id) from messages m) as messages,
+    (select jsonb_agg(to_jsonb(e) order by id) from world_events e) as events`;
+  const before = [...await snapshot()];
+  assert.match((await cli(url)).stdout, /migrations applied: 1\b/);
+  await assertLatest(client);
+  assert.deepEqual([...await snapshot()], before);
+  assert.deepEqual((await receipts(client)).slice(0, 11), oldLedger);
+  const [unknownBoundaries] = await client`select count(*)::int as count from conversation_members
+    where history_after_sequence is null`;
+  assert.equal(unknownBoundaries.count, 5);
+  await client`update conversation_members set history_after_sequence = -1 where conversation_id = ${group} and actor_id = ${host}`;
+  await client`update conversation_members set history_after_sequence = 19 where conversation_id = ${group} and actor_id = ${existing}`;
+  await assert.rejects(client`update conversation_members set history_after_sequence = -2 where conversation_id = ${group}`,
+    { code: '23514' });
+  const boundaries = [...await client`select conversation_id, actor_id, history_after_sequence from conversation_members
+    order by conversation_id, actor_id`];
+  const ledger = [...await receipts(client)];
+  assert.match((await cli(url)).stdout, /migrations applied: 0\b/);
+  assert.deepEqual([...await receipts(client)], ledger);
+  assert.deepEqual([...await client`select conversation_id, actor_id, history_after_sequence from conversation_members
+    order by conversation_id, actor_id`], boundaries);
+  assert.deepEqual([...await snapshot()], before);
 });

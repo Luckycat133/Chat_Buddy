@@ -1,6 +1,6 @@
 import { revokeOrdinaryConversationReplies } from '../services/reply-turn-registry.js';
 import type { FastifyInstance } from 'fastify';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -15,14 +15,15 @@ import { ApiError, ApiErrorCodes } from '../errors.js';
 import { ensureSameTemplateIdentityLink } from './social-identity.js';
 import { findRelationship, lockContactActors, requireActiveContact } from '../services/contact-relationships.js';
 import { newId } from '../../shared/contracts/ids.js';
-import { withConversationWrite } from '../services/conversation-writes.js';
+import { groupAdmissionBoundary, withConversationWrite } from '../services/conversation-writes.js';
 import { InvitationStatus } from '../../shared/contracts/enums.js';
 
 /**
  * Group invitation endpoints per WEB_IMPLEMENTATION §17 + DOMAIN_ARCHITECTURE §4.13.
  *
  * Decisions can be 'accepted' or 'declined'. On accept, the member row is
- * promoted to `active` and `joined_at` is stamped; on decline, the row
+ * promoted to `active` and its admission boundary is captured under the
+ * conversation lock; on decline, the row
  * moves to `declined` and the world event records the decision code.
  *
  * Same-template identity resolution: once a group holds two active
@@ -150,6 +151,8 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
               status: 'invited',
               invitedByActorId: actorId,
               leftAt: null,
+              joinedAt: null,
+              historyAfterSequence: null,
             },
           });
         await tx.insert(groupInvitations).values({
@@ -174,6 +177,7 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
           },
           visibilityPolicy: { conversation: conv.id },
           idempotencyKey: `invite_sent:${invitationId}`,
+          occurredAt: sql`clock_timestamp()`,
         });
         return { id: invitationId, idempotent: false };
       });
@@ -270,19 +274,26 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
           body.decision === 'accepted'
             ? InvitationStatus.Accepted
             : InvitationStatus.Declined;
-        const now = new Date();
+        // Capture the maximum allocated message sequence while admission and
+        // every append are serialized. Never derive this from display dates
+        // or lastReadSequence (which a reader can change).
+        const historyAfterSequence = body.decision === 'accepted' && conversation.type === 'group'
+          ? await groupAdmissionBoundary(tx, conversation.id)
+          : null;
         await tx
           .update(groupInvitations)
           .set({
             status: newStatus,
-            decidedAt: now,
+            decidedAt: sql`clock_timestamp()`,
             decisionReasonCode: body.reasonCode ?? null,
           })
           .where(eq(groupInvitations.id, params.id));
 
         const [updatedMember] = await tx
           .update(conversationMembers)
-          .set(body.decision === 'accepted' ? { status: 'active', joinedAt: now } : { status: 'declined' })
+          .set(body.decision === 'accepted'
+            ? { status: 'active', joinedAt: sql`clock_timestamp()`, historyAfterSequence }
+            : { status: 'declined' })
           .where(memberWhere)
           .returning({ actorId: conversationMembers.actorId });
         if (!updatedMember) throw new ApiError(ApiErrorCodes.Conflict, 'Invitation membership unavailable');
@@ -302,6 +313,7 @@ export function registerGroupInvitationRoutes(app: FastifyInstance): void {
           },
           visibilityPolicy: { conversation: inv.conversationId },
           idempotencyKey: `invite_decided:${inv.id}:${body.decision}`,
+          occurredAt: sql`clock_timestamp()`,
         });
 
         return {

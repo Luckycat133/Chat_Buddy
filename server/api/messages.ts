@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, eq, getTableColumns, gte, isNull, ne, or } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, gte, isNull, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -217,6 +217,7 @@ export function registerMessageRoutes(app: FastifyInstance): void {
           payload: { burstId: open.id, reason: body.reason },
           visibilityPolicy: { conversation: conversation.id },
           idempotencyKey: `burst_closed:${open.id}`,
+          occurredAt: sql`clock_timestamp()`,
         });
         return open.id;
       });

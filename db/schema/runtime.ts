@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   doublePrecision,
@@ -198,6 +199,11 @@ export const worldEvents = pgTable(
       table.idempotencyKey,
     ),
     typeIdx: index('world_events_type_idx').on(table.type),
+    // Bound the index width even for malformed legacy JSON. The reader
+    // also compares the complete messageId, so a prefix is not authority.
+    messageReceiptIdx: index('world_events_message_receipt_idx')
+      .on(table.conversationId, table.actorId, sql`left(${table.payload}->>'messageId', 36)`, table.occurredAt)
+      .where(sql`${table.type} IN ('message_sent', 'proactive_message_sent')`),
   }),
 );
 

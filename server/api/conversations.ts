@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -116,7 +116,8 @@ export function registerConversationRoutes(app: FastifyInstance): void {
           actorId,
           status: 'active',
           role: 'moderator',
-          joinedAt: new Date(),
+          joinedAt: body.type === 'group' ? sql`clock_timestamp()` : new Date(),
+          historyAfterSequence: body.type === 'group' ? -1 : null,
         });
         for (const inviteeId of body.inviteeActorIds) {
           if (inviteeId === actorId) continue;
@@ -155,6 +156,7 @@ export function registerConversationRoutes(app: FastifyInstance): void {
           payload: { type: body.type, publicName: body.publicName ?? null },
           visibilityPolicy: { invited: body.inviteeActorIds },
           idempotencyKey: `group_proposed:${id}`,
+          occurredAt: sql`clock_timestamp()`,
         });
       });
 
