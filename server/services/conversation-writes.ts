@@ -11,7 +11,7 @@ export function conversationAdvisoryKey(conversationId: string): string {
   return (value & ((1n << 63n) - 1n)).toString();
 }
 
-/** Serialize human, generated and proactive message/burst writes per conversation. */
+/** Serialize message/burst writes and group-invitation membership transitions per conversation. */
 export async function withConversationWrite<T>(
   db: Database,
   conversationId: string,
