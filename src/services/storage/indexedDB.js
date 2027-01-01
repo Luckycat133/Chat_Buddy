@@ -18,6 +18,18 @@ export const imageStoreSchema = {
     }
 };
 
+export const agentStoreSchema = {
+    dbName: 'chat-buddy-agents',
+    version: 1,
+    storeName: 'custom-agents',
+    ensureSchema: db => {
+        if (!db.objectStoreNames.contains('custom-agents')) {
+            const store = db.createObjectStore('custom-agents', { keyPath: 'id' });
+            store.createIndex('byCreatedAt', 'createdAt', { unique: false });
+        }
+    }
+};
+
 export function isBrowserIndexedDBAvailable() {
     return typeof window !== 'undefined' && Boolean(window.indexedDB);
 }

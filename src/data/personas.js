@@ -7,6 +7,7 @@
  */
 
 import { TASK_AGENTS } from './taskAgents';
+import { LOCAL_CUSTOM_PERSONAS_KEY } from '../core/agents/agentAuthority';
 
 export const INITIAL_PERSONAS = [
     {
@@ -340,7 +341,7 @@ INITIAL_PERSONAS.forEach(persona => {
 });
 
 // Phase 4: Custom personas storage
-const CUSTOM_PERSONAS_KEY = 'chat-buddy-custom-personas';
+const CUSTOM_PERSONAS_KEY = LOCAL_CUSTOM_PERSONAS_KEY;
 
 /**
  * Get custom personas from localStorage
@@ -350,7 +351,8 @@ export function getCustomPersonas() {
     if (typeof window === 'undefined') return [];
     try {
         const stored = localStorage.getItem(CUSTOM_PERSONAS_KEY);
-        return stored ? JSON.parse(stored) : [];
+        const parsed = stored ? JSON.parse(stored) : [];
+        return Array.isArray(parsed) ? parsed : [];
     } catch (e) {
         console.error('[Personas] Error loading custom personas:', e);
         return [];
@@ -404,8 +406,24 @@ export function deleteCustomPersona(personaId) {
  * @returns {Array} Combined array of social companions, task specialists, and custom personas
  */
 export function getAllPersonas() {
-    const customPersonas = getCustomPersonas();
-    return [...INITIAL_PERSONAS, ...TASK_AGENTS, ...customPersonas];
+    const base = [...INITIAL_PERSONAS, ...TASK_AGENTS];
+    const ids = new Set(base.map(persona => persona.id));
+    const customPersonas = [];
+    for (const row of getCustomPersonas()) {
+        if (!row || typeof row.id !== 'string' || !row.id || row.id === 'user-me' || Object.hasOwn(Object.prototype, row.id) || row.id === 'prototype' ||
+            ids.has(row.id) || typeof row.name !== 'string' || !row.name.trim()) continue;
+        ids.add(row.id);
+        // The previous raw list is still exportable. Never replace a built-in
+        // identity or let malformed display fields prevent local startup.
+        customPersonas.push({ ...row, name_zh: typeof row.name_zh === 'string' ? row.name_zh : row.name,
+            personality: typeof row.personality === 'string' ? row.personality : '',
+            personality_zh: typeof row.personality_zh === 'string' ? row.personality_zh : '',
+            systemPrompt: typeof row.systemPrompt === 'string' ? row.systemPrompt : undefined,
+            style: typeof row.style === 'string' ? row.style : '',
+            color: typeof row.color === 'string' ? row.color : '',
+            avatar: typeof row.avatar === 'string' ? row.avatar : null });
+    }
+    return [...base, ...customPersonas];
 }
 
 /**

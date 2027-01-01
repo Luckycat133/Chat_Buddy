@@ -524,6 +524,16 @@ describe('ChatEngine', () => {
     expect(engine.editingIndicators['chat-1']).toBeUndefined();
   });
 
+  it('R27 a scheduled greeting from an edited assistant cannot fire under its replacement identity', () => {
+    const engine = createEngineWithChats([{ id: 'topic', participants: ['user-me', 'ai-1'],
+      messages: [{ id: 'old', senderId: 'user-me', content: 'old', timestamp: '2020-01-01T00:00:00Z' }] }]);
+    const previous = engine.personas.find(p => p.id === 'ai-1');
+    engine._handleAISchedule('topic', previous, 1);
+    engine.addPersona({ ...previous, systemPrompt: 'Edited local prompt' });
+    vi.advanceTimersByTime(60_000);
+    expect(engine.chats[0].messages.map(message => message.id)).toEqual(['old']);
+  });
+
   it('test_when_persona_registration_and_callbacks_change_should_update_runtime_state', () => {
     // Given
     const engine = createEngineWithChats([]);

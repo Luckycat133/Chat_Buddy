@@ -87,7 +87,7 @@ function _mergeDirectChatCluster(cluster, currentUserId = 'user-me') {
   };
 }
 
-export function dedupeDirectSocialChats(chats = [], personas = [], currentUserId = 'user-me') {
+export function dedupeDirectSocialChats(chats = [], personas = [], currentUserId = 'user-me', { requireKnownPeer = personas.length > 0 } = {}) {
   if (!Array.isArray(chats) || chats.length === 0) {
     return { chats: [], changed: false };
   }
@@ -98,7 +98,11 @@ export function dedupeDirectSocialChats(chats = [], personas = [], currentUserId
 
   chats.forEach((chat) => {
     const peerId = getDirectPeerId(chat, currentUserId);
-    if (!peerId || isTaskParticipant(peerId, personas, currentUserId)) {
+    // A missing persona is not proof of a social DM. In the live startup
+    // and rehydration paths a task assistant may be temporarily unavailable
+    // or deleted; its separate topics must never be merged.
+    if (!peerId || isTaskParticipant(peerId, personas, currentUserId) ||
+        (requireKnownPeer && !personas.some(persona => persona?.id === peerId))) {
       passthrough.push(chat);
       return;
     }

@@ -135,6 +135,33 @@ describe('ChatEngine', () => {
     vi.useRealTimers();
   });
 
+  it.each(['local', 'indexedDB'])('R27 cold %s hydration preserves both independent local custom-assistant topics', async source => {
+    const id = 'custom-agent-old';
+    const topics = ['topic-one', 'topic-two'].map((topic, index) => ({ id: topic, name: topic,
+      participants: ['user-me', id], messages: [{ id: `message-${index}`, senderId: 'user-me', content: topic, timestamp: '2024-01-01T00:00:00Z' }] }));
+    if (source === 'local') seedCanonicalChats(topics);
+    else mocks.chatStorage.loadChats.mockResolvedValueOnce(topics);
+    const engine = new ChatEngine(); createdEngines.push(engine);
+    await engine.init([...personas]);
+    expect(engine.chats.map(chat => chat.id).sort()).toEqual(['topic-one', 'topic-two']);
+    expect(engine.chats.flatMap(chat => chat.messages.map(message => message.content)).sort()).toEqual(['topic-one', 'topic-two']);
+  });
+
+  it('R27 persona changes publish immutable snapshots without mutating the caller’s base catalog', () => {
+    const initial = [{ id: 'ai-one', name: 'One', agentType: 'social-companion' }];
+    const engine = new ChatEngine(); createdEngines.push(engine); engine.init(initial);
+    const before = engine.getState(); const listener = vi.fn(); engine.subscribe(listener);
+    engine.addPersona({ id: 'custom-agent-one', name: 'Custom', agentType: 'task-specialist' });
+    expect(initial).toHaveLength(1);
+    expect(before.personas).toEqual(initial);
+    expect(engine.getState().personas.map(persona => persona.id)).toEqual(['ai-one', 'custom-agent-one']);
+    expect(listener).toHaveBeenCalled();
+    const added = engine.getState().personas;
+    engine.removePersona('custom-agent-one');
+    expect(added).toHaveLength(2);
+    expect(engine.getState().personas).toEqual(initial);
+  });
+
   it('test_when_legacy_storage_key_exists_should_migrate_and_store_metadata', () => {
     // Given
     mocks.store.set('chat-buddy:chat-buddy-chats', [

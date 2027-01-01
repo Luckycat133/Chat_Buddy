@@ -85,6 +85,8 @@ export async function hydrateChatsFromIndexedDB({
     hasConcurrentMutation,
     getCurrentChats,
     personas,
+    getPersonas = () => personas,
+    requireKnownPeer = Boolean(personas?.length),
     currentUserId = 'user-me',
 }) {
     await chatStorage.migrateFromLocalStorage(storageKeyCandidates);
@@ -112,7 +114,7 @@ export async function hydrateChatsFromIndexedDB({
         });
     }
 
-    const dedupedChats = dedupeDirectSocialChats(normalized, personas, currentUserId).chats;
+    const dedupedChats = dedupeDirectSocialChats(normalized, getPersonas(), currentUserId, { requireKnownPeer }).chats;
     if (!isCurrentGeneration()) return { status: 'aborted', chats: null };
     if (hasConcurrentMutation()) {
         return persistLocalMutationIfCurrent({

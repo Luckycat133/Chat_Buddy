@@ -581,6 +581,41 @@ successful new background. A complete Web v2 backup is the existing way to
 transfer the actual image rows, and remains compatible with historical
 inline and referenced configurations. No schema or archive version changes.
 
+### Local custom task assistants and independent topics
+
+The browser-local task assistant catalog still uses the existing
+`chat-buddy-agents` / `custom-agents` IndexedDB store and its original row
+shape. It is not the hosted actor directory. Read/write/delete receipts wait
+for native transaction completion; creates use fresh insert-only IDs, and
+edits/deletes compare the editor's original structured-cloned record in the
+same transaction, including a restored row with an unchanged timestamp.
+Only editor fields are patched; existing ID, creation time, old avatar and
+unknown record fields remain. A stale editor cannot overwrite or re-create a
+removed assistant. No new tool authority is inferred from an absent setting.
+
+The global chat provider reads the committed local catalog before engine
+startup, regardless of entry route. The same published persona snapshot is
+used by list, workspace and engine; visiting the Moments share sheet does
+not start a second engine. Reconciliation preserves unchanged persona object
+identities, while edit/delete/restore retires affected turns, late callbacks
+and schedules. A catalog read error is not a valid empty result. Malformed
+or duplicate/immutable-ID-conflicting imported rows stay in raw backups but
+cannot replace the live built-in catalog. An unavailable assistant's previous
+conversations remain viewable through a retained-topics link in the assistant
+catalog, even when the hosted Chats landing screen is active. Local custom assistant IDs are recognized as
+task topics even when their catalog record is absent; an incomplete catalog
+cannot authorize merging unknown peers' separate histories. This prevents
+future incorrect consolidation, not reconstruction of topics merged by an
+older build. Switching workspaces cannot retain another assistant's topic.
+
+Local assistant mutation cooperates with the browser backup-maintenance
+lock. An explicitly replaced or cleared assistant store invalidates the
+current runtime catalog, including same-ID replacements. Same-origin
+notifications carry only the affected identifier; without Web Locks the
+same-tab guard and per-IDB-transaction atomicity remain, and focus refresh
+provides best-effort recovery without cross-tab exclusion. The Web v1/v2
+archive format and hosted runtime remain unchanged.
+
 ### Local Web v1/v2 backup maintenance
 
 The Settings **Export Data** download and cloud account-and-browser export

@@ -13,7 +13,7 @@ export function checkAutoNaming(engine, chat) {
 export function startPresenceUpdates(engine, personas) {
     engine._updatePresence(personas);
     engine._presenceInterval = setInterval(() => {
-        engine._updatePresence(personas);
+        engine._updatePresence(engine.personas);
     }, 60_000);
 }
 

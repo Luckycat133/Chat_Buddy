@@ -6,6 +6,7 @@ import { useDocuments } from '../../context/DocumentContext';
 import { useSocial } from '../../context/SocialContext';
 import { formatFileSize } from '../../utils/fileUtils';
 import { getBookmarks } from './services/BookmarkService';
+import { getDirectPeerId, isTaskParticipant } from '../../core/chat/ChatNormalizer';
 
 // Sub-components (always loaded)
 import ChatHeader from './components/window/ChatHeader';
@@ -39,15 +40,15 @@ const ModalLoadingFallback = () => (
     </div>
 );
 
-export default function ChatWindow({ chatId: propChatId }) {
+export default function ChatWindow({ chatId: propChatId, assistantUnavailable = false }) {
     const { id: paramChatId } = useParams();
     const id = propChatId || paramChatId;
     // Same-conversation route changes (e.g. search) retain the editor;
     // different conversations never inherit menus, quotes or modal state.
-    return <ChatWindowSession key={id ?? ''} id={id} />;
+    return <ChatWindowSession key={id ?? ''} id={id} assistantUnavailable={assistantUnavailable} />;
 }
 
-function ChatWindowSession({ id }) {
+function ChatWindowSession({ id, assistantUnavailable }) {
     const location = useLocation();
     const navigate = useNavigate();
     const { chats, personas, currentUser, sendMessage, queueLocalMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
@@ -277,6 +278,9 @@ function ChatWindowSession({ id }) {
     const isDM = chat?.participants?.length === 2;
     const otherParticipantId = isDM ? chat.participants.find(p => p !== 'user-me') : null;
     const characterStyle = otherParticipantId ? getCharacterThemeStyle(otherParticipantId) : {};
+    const directPeer = getDirectPeerId(chat, currentUser?.id || 'user-me');
+    const missingTaskAssistant = Boolean(directPeer && !personas.some(persona => persona.id === directPeer) &&
+        (assistantUnavailable || isTaskParticipant(directPeer, personas)));
 
     // No chat selected - render loading/error state instead of full chat UI
     if (!chat) {
@@ -313,10 +317,10 @@ function ChatWindowSession({ id }) {
                 onVotePoll={handleVotePoll}
                 focusMessageId={focusedMessageId}
                 onFocusHandled={handleFocusHandled}
-                onRetryAI={retryAIResponse}
+                onRetryAI={missingTaskAssistant ? undefined : retryAIResponse}
             />
 
-            <ChatComposer
+            {missingTaskAssistant ? <p role="status" className="px-4 py-3 text-sm text-[var(--color-text-muted)] bg-[var(--color-bg-white)] border-t border-[var(--color-border)]">{t('agent_history_retained')}</p> : <ChatComposer
                 chatId={chat.id}
                 chat={chat}
                 personas={personas}
@@ -349,7 +353,7 @@ function ChatWindowSession({ id }) {
                 onOpenPoll={() => setShowPoll(true)}
                 onSendFile={handleFileSelect}
                 onError={showToast}
-            />
+            />}
 
             {/* Overlays */}
             {selectedMessage && (

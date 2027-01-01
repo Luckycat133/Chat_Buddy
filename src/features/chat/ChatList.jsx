@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, memo, Suspense } from 'react';
+import { isTaskParticipant } from '../../core/chat/ChatNormalizer';
+import { isCustomAgentId } from '../../core/agents/agentRecords';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Search, Pin, Circle, Trash2, MessageSquarePlus, Sparkles, X } from 'lucide-react';
 import { useChat } from './context/ChatContext';
@@ -214,9 +216,10 @@ export default function ChatList() {
                 }
                 // Determine type based on AI agent type
                 type = ai.agentType === 'task-specialist' ? 'task' : 'social';
-            } else if (typeof aiId === 'string' && aiId.startsWith('agent-')) {
-                // Keep historical/removed task agents out of normal chat list.
-                type = 'task';
+            } else if (isTaskParticipant(aiId, personas)) {
+                // Deleted local assistants' history was previously visible
+                // in this list. Keep it reachable in All, not the social tab.
+                type = isCustomAgentId(aiId) ? 'retained-task' : 'task';
             }
         }
         return { 
@@ -242,7 +245,7 @@ export default function ChatList() {
             entries,
             normalizedSearch,
             activeTab,
-            ({ meta }) => meta.type === 'social',
+            ({ meta }) => meta.type === 'social' || meta.type === 'retained-task',
         );
     }, [chats, getChatMetadata, searchTerm, activeTab, friendMeta, personas]);
 

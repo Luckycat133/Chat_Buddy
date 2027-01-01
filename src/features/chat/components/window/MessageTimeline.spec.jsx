@@ -247,6 +247,13 @@ describe('MessageTimeline', () => {
     expect(screen.getByTestId('typing-ai-1')).toBeInTheDocument();
   });
 
+  it('R27 retains an old assistant error without offering a retry when that assistant is unavailable', () => {
+    const chat = { id: 'chat-1', participants: ['user-me', 'ai-1'], messages: [{ id: 'old-error', senderId: 'ai-1', type: 'ai_error', content: 'Retained error', timestamp: new Date().toISOString() }] };
+    renderTimeline(chat);
+    expect(screen.getByRole('alert')).toHaveTextContent('Retained error');
+    expect(screen.queryByRole('button', { name: 'retry' })).not.toBeInTheDocument();
+  });
+
   it('test_when_ai_reply_failed_should_render_an_accessible_retry_action', () => {
     helpers.language = 'zh';
     const onRetryAI = vi.fn();

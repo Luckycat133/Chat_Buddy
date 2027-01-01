@@ -1,3 +1,4 @@
+import { sameAgentRecord } from '../agents/agentRecords';
 import { storage } from '../../services/storage/StorageService';
 import { AIPipeline } from './AIPipeline';
 import { dedupeDirectSocialChats } from './ChatDeduplicator';
@@ -38,6 +39,7 @@ import {
     buildMarkedReadChatUpdate,
     buildPinnedMessageChatUpdate,
     cancelSchedulesForChat,
+    cancelSchedulesForPersona,
     ChatTurnControllerRegistry,
     clearAllScheduledMessages,
     deriveTaskAutoTitle,
@@ -124,13 +126,14 @@ export class ChatEngine {
         const hydrationGeneration = ++this._hydrationGeneration;
         this._mutationRevision = 0;
         this._replyTriggers.clear();
-        this.personas = personas;
+        this.personas = [...personas];
         this.chats = this._loadChatsWithMigration();
         const hydration = this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
         const { chats: dedupedChats, changed } = dedupeDirectSocialChats(
             this.chats,
             this.personas,
-            this.currentUserId
+            this.currentUserId,
+            { requireKnownPeer: true }
         );
         if (changed) {
             this.chats = dedupedChats;
@@ -138,7 +141,7 @@ export class ChatEngine {
         }
         console.log('[ChatEngine] Initialized with', this.chats.length, 'chats');
 
-        this._startPresenceUpdates(personas);
+        this._startPresenceUpdates(this.personas);
         this._startGreetingChecker();
         this._notify();
         return hydration.then(() => hydrationGeneration === this._hydrationGeneration);
@@ -157,6 +160,8 @@ export class ChatEngine {
             hasConcurrentMutation: () => this._mutationRevision !== revisionAtStart,
             getCurrentChats: () => this.chats,
             personas: this.personas,
+            getPersonas: () => this.personas,
+            requireKnownPeer: true,
             currentUserId: this.currentUserId,
         });
         if (result.status === 'replaced' && result.chats) {
@@ -181,24 +186,37 @@ export class ChatEngine {
         return () => this.listeners.delete(callback);
     }
 
+    // The catalog is an immutable published snapshot. Retain the exact
+    // object for unchanged personas so an ordinary refresh cannot revoke
+    // an unrelated active AI turn; changed/removed rows lose authority first.
+    replacePersonaCatalog(catalog) {
+        const previous = new Map(this.personas.map(persona => [persona.id, persona]));
+        const next = [], seen = new Set();
+        for (const persona of catalog) {
+            if (!persona?.id || seen.has(persona.id)) continue;
+            seen.add(persona.id);
+            const old = previous.get(persona.id);
+            next.push(old && sameAgentRecord(old, persona) ? old : persona);
+        }
+        if (next.length === this.personas.length && next.every((persona, index) => persona === this.personas[index])) return;
+        const nextById = new Map(next.map(persona => [persona.id, persona]));
+        this.personas = next;
+        for (const [id, old] of previous) if (nextById.get(id) !== old) this._revokePersonaTurns(id);
+        this._updatePresence(next);
+    }
+
     addPersona(persona) {
         if (!persona?.id) return;
-        const idx = this.personas.findIndex((p) => p.id === persona.id);
-        if (idx === -1) this.personas.push(persona);
-        else if (this.personas[idx] !== persona) {
-            this.personas[idx] = persona;
-            this._revokePersonaTurns(persona.id);
-        }
+        const exists = this.personas.some(row => row.id === persona.id);
+        this.replacePersonaCatalog(exists ? this.personas.map(row => row.id === persona.id ? persona : row) : [...this.personas, persona]);
     }
 
     removePersona(personaId) {
-        const next = this.personas.filter(p => p.id !== personaId);
-        if (next.length === this.personas.length) return;
-        this.personas = next;
-        this._revokePersonaTurns(personaId);
+        this.replacePersonaCatalog(this.personas.filter(persona => persona.id !== personaId));
     }
 
     _revokePersonaTurns(personaId) {
+        cancelSchedulesForPersona(this._scheduledMessages, personaId);
         for (const turn of this._turnRegistry.abortPersonaTurns(personaId)) {
             settleTurnState(this, turn.chatId, turn.aiId);
         }
@@ -237,6 +255,7 @@ export class ChatEngine {
     getState() {
         return {
             chats: this.chats,
+            personas: this.personas,
             typingIndicators: { ...this.typingIndicators },
             editingIndicators: { ...this.editingIndicators },
             presenceMap: { ...this.presenceMap },
@@ -540,7 +559,9 @@ export class ChatEngine {
             ai,
             minutes,
             getChat: (id) => this.chats.find((c) => c.id === id),
-            onSendProactive: (id, text, senderId) => this.sendMessage(id, text, senderId),
+            onSendProactive: (id, text, senderId) => {
+                if (this.personas.some(persona => persona === ai)) this.sendMessage(id, text, senderId);
+            },
         });
     }
 

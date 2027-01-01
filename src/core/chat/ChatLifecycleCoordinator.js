@@ -96,21 +96,22 @@ export class ChatTurnControllerRegistry {
     }
 }
 
-export function cancelSchedulesForChat(scheduledMessages, chatId) {
-    const prefix = `${chatId}:`;
-    for (const [key, timeoutId] of scheduledMessages.entries()) {
-        if (key.startsWith(prefix)) {
-            clearTimeout(timeoutId);
+function cancelSchedulesMatching(scheduledMessages, predicate) {
+    for (const [key, entry] of scheduledMessages.entries()) {
+        if (predicate(entry)) {
+            clearTimeout(entry.timeoutId);
             scheduledMessages.delete(key);
         }
     }
 }
-
+export function cancelSchedulesForChat(scheduledMessages, chatId) {
+    cancelSchedulesMatching(scheduledMessages, entry => entry.chatId === String(chatId));
+}
+export function cancelSchedulesForPersona(scheduledMessages, personaId) {
+    cancelSchedulesMatching(scheduledMessages, entry => entry.aiId === String(personaId));
+}
 export function clearAllScheduledMessages(scheduledMessages) {
-    for (const timeoutId of scheduledMessages.values()) {
-        clearTimeout(timeoutId);
-    }
-    scheduledMessages.clear();
+    cancelSchedulesMatching(scheduledMessages, () => true);
 }
 
 export function scheduleProactiveChatMessage({
@@ -126,13 +127,15 @@ export function scheduleProactiveChatMessage({
     const parsedMinutes = Number.isFinite(numericMinutes)
         ? Math.max(1, Math.min(numericMinutes, 24 * 60))
         : 1;
-    const scheduleKey = `${chatId}:${ai.id}`;
+    const scheduleKey = buildCompositeTurnKey(chatId, ai.id);
     const existing = scheduledMessages.get(scheduleKey);
-    if (existing) clearTimeout(existing);
+    if (existing) clearTimeout(existing.timeoutId);
 
     console.log(`[ChatEngine] Scheduling proactive msg for ${ai.name} in ${parsedMinutes}m`);
 
-    const timeoutId = setTimeout(() => {
+    const entry = { chatId: String(chatId), aiId: String(ai.id), timeoutId: null };
+    entry.timeoutId = setTimeout(() => {
+        if (scheduledMessages.get(scheduleKey) !== entry) return;
         scheduledMessages.delete(scheduleKey);
         const chat = getChat(chatId);
         if (!chat || !Array.isArray(chat.messages) || chat.messages.length === 0) return;
@@ -146,7 +149,7 @@ export function scheduleProactiveChatMessage({
         }
     }, parsedMinutes * 60 * 1000);
 
-    scheduledMessages.set(scheduleKey, timeoutId);
+    scheduledMessages.set(scheduleKey, entry);
 }
 
 export function resolveOrCreateChatRecord(

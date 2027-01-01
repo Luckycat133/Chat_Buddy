@@ -3,7 +3,7 @@
  * Create or edit a custom AI agent.
  * iOS 26 Liquid Glass design — reusable from AgentsPage and future character creation.
  */
-import React, { useState } from 'react';
+import React, { useState, useRef, useLayoutEffect, useCallback } from 'react';
 import { X, Bot, Sparkles, Trash2 } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { useLanguage } from '../context/LanguageContext';
@@ -44,13 +44,24 @@ export default function AgentEditorModal(props) {
 
 function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
     const { language, t } = useLanguage();
-    const trapRef = useFocusTrap(true, onClose);
+    const lifetime = useRef({ active: false, operation: null });
+    useLayoutEffect(() => {
+        const life = lifetime.current;
+        life.active = true;
+        return () => { life.active = false; life.operation = null; };
+    }, []);
+    const close = useCallback(() => {
+        lifetime.current.active = false;
+        lifetime.current.operation = null;
+        onClose?.();
+    }, [onClose]);
+    const trapRef = useFocusTrap(true, close);
 
     const [name, setName]           = useState(() => agent?.name || '');
     const [nameZh, setNameZh]       = useState(() => agent?.name_zh || '');
     const [personality, setPersonality] = useState(() => agent?.personality || '');
     const [systemPrompt, setSystemPrompt] = useState(() => agent?.systemPrompt || '');
-    const [selectedSkills, setSelectedSkills] = useState(() => agent?.skills || []);
+    const [selectedSkills, setSelectedSkills] = useState(() => Array.isArray(agent?.skills) ? agent.skills : []);
     const [color, setColor]         = useState(() => agent?.color || GRADIENT_OPTIONS[0].value);
     const [saving, setSaving]       = useState(false);
     const [error, setError]         = useState('');
@@ -63,36 +74,42 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
         );
     };
 
-    const handleSave = async () => {
-        const trimmedName = name.trim();
-        if (!trimmedName) { setError(language === 'zh' ? '请输入助手名称' : 'Name is required'); return; }
-        if (!systemPrompt.trim()) { setError(language === 'zh' ? '请输入系统提示词' : 'System prompt is required'); return; }
-
+    const run = async (work, fallback) => {
+        const life = lifetime.current;
+        if (!life.active || life.operation) return;
+        const ticket = {};
+        life.operation = ticket;
+        const current = () => life.active && life.operation === ticket;
         setSaving(true);
         setError('');
         try {
-            await onSave({
-                ...(agent || {}),
-                name: trimmedName,
-                name_zh: nameZh.trim() || trimmedName,
-                personality: personality.trim(),
-                systemPrompt: systemPrompt.trim(),
-                skills: selectedSkills,
-                color,
-            });
-            onClose();
-        } catch (e) {
-            setError(e.message || 'Save failed');
+            await work();
+            if (current()) close();
+        } catch (error) {
+            if (current()) {
+                const keys = ['agent_name_required', 'agent_prompt_required', 'agent_conflict', 'local_data_busy', 'agent_storage_unavailable'];
+                setError(t(keys.includes(error?.message) ? error.message : fallback));
+            }
         } finally {
-            setSaving(false);
+            if (current()) { life.operation = null; setSaving(false); }
         }
     };
-
-    const handleDelete = async () => {
-        if (!agent?.id) return;
+    const handleSave = () => {
+        if (!lifetime.current.active || lifetime.current.operation) return;
+        const trimmedName = name.trim();
+        if (!trimmedName) { setError(t('agent_name_required')); return; }
+        if (!systemPrompt.trim()) { setError(t('agent_prompt_required')); return; }
+        return run(() => onSave({
+            ...(agent?.id ? { id: agent.id } : {}),
+            name: trimmedName, name_zh: nameZh.trim() || trimmedName,
+            personality: personality.trim(), systemPrompt: systemPrompt.trim(),
+            skills: selectedSkills, color,
+        }), 'agent_save_failed');
+    };
+    const handleDelete = () => {
+        if (!agent?.id || !lifetime.current.active || lifetime.current.operation) return;
         if (!window.confirm(language === 'zh' ? `确定删除「${agent.name}」吗？` : `Delete "${agent.name}"?`)) return;
-        await onDelete(agent.id);
-        onClose();
+        return run(() => onDelete(agent.id), 'agent_delete_failed');
     };
 
     const selectedGradient = GRADIENT_OPTIONS.find(g => g.value === color) || GRADIENT_OPTIONS[0];
@@ -100,7 +117,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
     return (
         <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="agent-editor-title">
             {/* Backdrop */}
-            <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+            <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={close} />
 
             {/* Sheet */}
             <div ref={trapRef} tabIndex={-1} className={cn(
@@ -126,7 +143,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                             {language === 'zh' ? '定义专属 AI 助手的角色和能力' : 'Define a specialized AI assistant'}
                         </p>
                     </div>
-                    <button type="button" onClick={onClose} aria-label={t('close')} className="min-h-11 min-w-11 p-2 rounded-xl hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] transition-colors">
+                    <button type="button" onClick={close} aria-label={t('close')} className="min-h-11 min-w-11 p-2 rounded-xl hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] transition-colors">
                         <X size={18} />
                     </button>
                 </div>
@@ -141,6 +158,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                             </span>
                             <input
                                 autoFocus
+                                disabled={saving}
                                 value={name}
                                 onChange={e => setName(e.target.value)}
                                 placeholder={t('agent_editor_name_placeholder')}
@@ -152,6 +170,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                                 {t('agent_editor_name_zh')}
                             </span>
                             <input
+                                disabled={saving}
                                 value={nameZh}
                                 onChange={e => setNameZh(e.target.value)}
                                 placeholder={t('agent_editor_name_zh_placeholder')}
@@ -166,6 +185,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                             {t('agent_editor_desc')}
                         </span>
                         <input
+                            disabled={saving}
                             value={personality}
                             onChange={e => setPersonality(e.target.value)}
                             placeholder={t('agent_editor_desc_placeholder')}
@@ -180,6 +200,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                             {t('agent_editor_system_prompt')} *
                         </span>
                         <textarea
+                            disabled={saving}
                             value={systemPrompt}
                             onChange={e => setSystemPrompt(e.target.value)}
                             rows={6}
@@ -197,6 +218,8 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                             {GRADIENT_OPTIONS.map(g => (
                                 <button
                                     key={g.value}
+                                    type="button"
+                                    disabled={saving}
                                     onClick={() => setColor(g.value)}
                                     title={g.label}
                                     aria-label={g.label}
@@ -230,6 +253,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                                                     <button
                                                         key={s.id}
                                                         type="button"
+                                                        disabled={saving}
                                                         onClick={() => toggleSkill(s.id)}
                                                         aria-pressed={active}
                                                         className={cn(
@@ -251,7 +275,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                     </div>
 
                     {error && (
-                        <p className="text-sm text-red-400 font-medium">{error}</p>
+                        <p role="alert" className="text-sm text-red-400 font-medium">{error}</p>
                     )}
                 </div>
 
@@ -261,6 +285,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                         <button
                             type="button"
                             onClick={handleDelete}
+                            disabled={saving}
                             aria-label={t('delete')}
                             className="min-h-11 min-w-11 p-2.5 rounded-xl text-red-400 hover:bg-red-400/10 transition-colors"
                             title={t('delete')}
@@ -271,7 +296,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                     <div className="flex-1" />
                     <button
                         type="button"
-                        onClick={onClose}
+                        onClick={close}
                         className="min-h-11 px-4 py-2 rounded-xl text-sm font-semibold text-[var(--color-text-muted)] hover:bg-[var(--color-bg-hover)] transition-colors"
                     >
                         {t('cancel')}

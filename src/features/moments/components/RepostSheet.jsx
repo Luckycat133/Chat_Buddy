@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { Check, Repeat2, Send, X } from 'lucide-react';
-import { useChatService } from '../../chat/hooks/useChatService';
+import { useChat } from '../../chat/context/ChatContext';
 import { useMoments } from '../context/MomentsContext';
 import { useLanguage } from '../../../context/LanguageContext';
 
 export default function RepostSheet({ post, authorName, onClose }) {
-    const { chats, sendMessage } = useChatService();
+    const { chats, sendMessage } = useChat();
     const { incrementShare, repostPost } = useMoments();
     const { t, language } = useLanguage();
     const [sentTo, setSentTo] = useState(null);

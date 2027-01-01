@@ -1,6 +1,7 @@
-import { isBrowserIndexedDBAvailable, mainStoreSchema, imageStoreSchema } from '../services/storage/indexedDB.js';
+import { isBrowserIndexedDBAvailable, mainStoreSchema, imageStoreSchema, agentStoreSchema } from '../services/storage/indexedDB.js';
 import { DOCUMENT_MIGRATION_KEY, DOCUMENTS_KEY, DOCUMENT_INDEX_KEY, notifyDocumentsChanged } from '../services/storage/documentAuthority.js';
 import { GLOBAL_BACKGROUND_KEY, CHAT_BACKGROUNDS_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, notifyBackgroundsChanged } from '../services/storage/backgroundAuthority.js';
+import { LOCAL_CUSTOM_PERSONAS_KEY, notifyAgentsChanged } from '../core/agents/agentAuthority.js';
 import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, withLocalBackupOperation } from './localBackupStore.js';
 import { importPortablePreferences } from './portablePreferences';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
@@ -249,7 +250,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); } });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -383,7 +384,7 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false, touchesBackgrounds = false;
+    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') return importPortablePreferences(data);
@@ -392,6 +393,8 @@ export function importData(file, onImportSessionReset) {
             Object.hasOwn(localStorageData, DOCUMENTS_KEY) || Object.hasOwn(localStorageData, DOCUMENT_INDEX_KEY);
         touchesBackgrounds = Array.isArray(indexedDBData?.[imageStoreSchema.dbName]?.[imageStoreSchema.storeName]) ||
             Object.hasOwn(localStorageData, GLOBAL_BACKGROUND_KEY) || Object.hasOwn(localStorageData, CHAT_BACKGROUNDS_KEY);
+        touchesAgents = Array.isArray(indexedDBData?.[agentStoreSchema.dbName]?.[agentStoreSchema.storeName]) ||
+            Object.hasOwn(localStorageData, LOCAL_CUSTOM_PERSONAS_KEY);
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); });
 }

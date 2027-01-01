@@ -1,179 +1,90 @@
-/**
- * Domain Layer: Agent Store
- * Persists user-defined custom agents in IndexedDB.
- * Complements the built-in taskAgents.js definitions.
- *
- * Custom Agent schema:
- * {
- *   id: string (e.g. 'custom-agent-xxx'),
- *   name: string,
- *   name_zh: string,
- *   avatar: string (url or base64),
- *   personality: string,
- *   style: string,
- *   systemPrompt: string,
- *   skills: string[],
- *   color: string,
- *   agentType: 'task-specialist',
- *   category: 'custom',
- *   isCustom: true,
- *   createdAt: number,
- *   updatedAt: number
- * }
- */
+/** Existing custom-agents store; no new schema or archive fields. */
+import { agentStoreSchema, isBrowserIndexedDBAvailable, openDatabase } from '../../services/storage/indexedDB.js';
+import { withLocalDataMutation } from '../../config/localBackupStore.js';
+import { agentRecordFromDraft, isLocalTaskAgentRecord, sameAgentRecord } from './agentRecords.js';
+import { notifyAgentsChanged } from './agentAuthority.js';
 
-const DB_NAME = 'chat-buddy-agents';
-const DB_VERSION = 1;
-const STORE_NAME = 'custom-agents';
+function transaction(db, mode, enqueue) {
+    if (!db) return Promise.reject(new Error('agent_storage_unavailable'));
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(agentStoreSchema.storeName, mode);
+        let result, failure;
+        const abort = error => {
+            failure = error;
+            try { tx.abort(); } catch { reject(error); }
+        };
+        const guarded = callback => (...args) => { try { callback(...args); } catch (error) { abort(error); } };
+        tx.oncomplete = () => failure ? reject(failure) : resolve(result);
+        tx.onabort = () => reject(failure || tx.error || new Error('agent_transaction_aborted'));
+        tx.onerror = event => abort(event?.target?.error || tx.error || new Error('agent_transaction_failed'));
+        guarded(() => enqueue(tx.objectStore(agentStoreSchema.storeName), value => { result = value; }, guarded))();
+    });
+}
 
 class AgentStore {
-    constructor() {
-        this._db = null;
-        this._initPromise = null;
-    }
-
-    // ─── Init ──────────────────────────────────────────────────────────────────
-
     async init() {
-        if (this._db) return this._db;
-        if (this._initPromise) return this._initPromise;
-
-        this._initPromise = new Promise((resolve, reject) => {
-            const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-            request.onupgradeneeded = (event) => {
-                const db = event.target.result;
-                if (!db.objectStoreNames.contains(STORE_NAME)) {
-                    const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-                    store.createIndex('byCreatedAt', 'createdAt', { unique: false });
-                }
-            };
-
-            request.onsuccess = (event) => {
-                this._db = event.target.result;
-                resolve(this._db);
-            };
-
-            request.onerror = (event) => {
-                console.error('[AgentStore] Failed to open IndexedDB:', event.target.error);
-                reject(event.target.error);
-            };
-        });
-
+        if (!isBrowserIndexedDBAvailable()) return null;
+        if (!this._initPromise) {
+            const opening = openDatabase(agentStoreSchema, { rejectBlocked: true });
+            this._initPromise = opening;
+            const reset = () => { if (this._initPromise === opening) this._initPromise = null; };
+            opening.then(db => {
+                if (!db) { reset(); return; }
+                db.onversionchange = () => { db.close(); reset(); };
+                db.onclose = reset;
+            }, reset);
+        }
         return this._initPromise;
     }
 
-    // ─── Write ─────────────────────────────────────────────────────────────────
-
-    /**
-     * Save (create or update) a custom agent.
-     * If agent.id exists, it performs an update; otherwise creates with a fresh id.
-     * @param {Object} agentData
-     * @returns {Promise<string>} The saved agent id
-     */
-    async saveAgent(agentData) {
-        const db = await this.init();
-        const now = Date.now();
-
-        const record = {
-            // Defaults for required fields
-            agentType: 'task-specialist',
-            category: 'custom',
-            responseDelay: { min: 2000, max: 4000 },
-            readDelay: { min: 1000, max: 2000 },
-            typingSpeed: 'normal',
-            toolsEnabled: false,
-            tools: [],
-            skills: [],
-            ...agentData,
-            // Always stamp timestamps
-            updatedAt: now,
-            createdAt: agentData.createdAt || now,
-            // Always mark custom
-            isCustom: true,
-        };
-
-        // Auto-generate id if new
-        if (!record.id) {
-            record.id = 'custom-agent-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
-        }
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            const req = store.put(record);
-            req.onsuccess = () => resolve(record.id);
-            req.onerror = () => reject(req.error);
-        });
+    /** Create is insert-only. An edit must own the exact record the editor
+     * opened; compare and patch in the same read/write transaction. */
+    async saveAgent(draft, { expectedRecord } = {}) {
+        const editing = Boolean(draft?.id);
+        const id = editing ? draft.id : `custom-agent-${crypto.randomUUID()}`;
+        if (editing && (!expectedRecord || expectedRecord.id !== id)) throw new Error('agent_conflict');
+        const result = await withLocalDataMutation(async () => transaction(await this.init(), 'readwrite', (store, finish, guard) => {
+            if (!editing) { store.add(agentRecordFromDraft(draft, id)); finish(id); return; }
+            const request = store.get(id);
+            request.onsuccess = guard(() => {
+                const current = request.result;
+                if (!isLocalTaskAgentRecord(current) || !sameAgentRecord(current, expectedRecord)) throw new Error('agent_conflict');
+                store.put(agentRecordFromDraft(draft, id, current));
+                finish(id);
+            });
+        }));
+        notifyAgentsChanged(id);
+        return result;
     }
 
-    // ─── Read ──────────────────────────────────────────────────────────────────
-
-    /**
-     * Get all custom agents, sorted by creation date (newest first).
-     * @returns {Promise<Array>}
-     */
     async getAllAgents() {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readonly');
-                const store = tx.objectStore(STORE_NAME);
-                const req = store.getAll();
-                req.onsuccess = () => {
-                    const agents = (req.result || []).sort((a, b) => b.createdAt - a.createdAt);
-                    resolve(agents);
-                };
-                req.onerror = () => reject(req.error);
+        return withLocalDataMutation(async () => transaction(await this.init(), 'readonly', (store, finish, guard) => {
+            const request = store.getAll();
+            request.onsuccess = guard(() => {
+                if (!Array.isArray(request.result)) throw new Error('agent_storage_invalid');
+                const time = value => typeof value === 'number' && Number.isFinite(value) ? value : typeof value === 'string' ? Date.parse(value) || 0 : 0;
+                finish([...request.result].sort((a, b) => time(b?.createdAt) - time(a?.createdAt)));
             });
-        } catch (err) {
-            console.error('[AgentStore] getAllAgents failed:', err);
-            return [];
-        }
+        }));
     }
 
-    /**
-     * Get a single custom agent by id.
-     * @param {string} agentId
-     * @returns {Promise<Object|null>}
-     */
-    async getAgentById(agentId) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readonly');
-                const store = tx.objectStore(STORE_NAME);
-                const req = store.get(agentId);
-                req.onsuccess = () => resolve(req.result || null);
-                req.onerror = () => reject(req.error);
-            });
-        } catch (err) {
-            console.error('[AgentStore] getAgentById failed:', err);
-            return null;
-        }
+    async getAgentById(id) {
+        return withLocalDataMutation(async () => transaction(await this.init(), 'readonly', (store, finish, guard) => {
+            const request = store.get(id);
+            request.onsuccess = guard(() => finish(request.result ?? null));
+        }));
     }
 
-    // ─── Delete ────────────────────────────────────────────────────────────────
-
-    /**
-     * Permanently delete a custom agent by id.
-     * @param {string} agentId
-     * @returns {Promise<void>}
-     */
-    async deleteAgent(agentId) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                const store = tx.objectStore(STORE_NAME);
-                const req = store.delete(agentId);
-                req.onsuccess = () => resolve();
-                req.onerror = () => reject(req.error);
+    async deleteAgent(id, { expectedRecord } = {}) {
+        if (!expectedRecord || expectedRecord.id !== id) throw new Error('agent_conflict');
+        await withLocalDataMutation(async () => transaction(await this.init(), 'readwrite', (store, _finish, guard) => {
+            const request = store.get(id);
+            request.onsuccess = guard(() => {
+                if (!isLocalTaskAgentRecord(request.result) || !sameAgentRecord(request.result, expectedRecord)) throw new Error('agent_conflict');
+                store.delete(id);
             });
-        } catch (err) {
-            console.error('[AgentStore] deleteAgent failed:', err);
-        }
+        }));
+        notifyAgentsChanged(id);
     }
 }
-
 export const agentStore = new AgentStore();

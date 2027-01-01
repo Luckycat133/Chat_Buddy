@@ -104,14 +104,14 @@ function MessageTimelineSession({
                                 highlightedMessageId === msg.id && "ring-2 ring-[var(--color-primary)]/70")}
                         >
                             <span>{msg.content}</span>
-                            <button
+                            {onRetryAI && <button
                                 type="button"
                                 className="min-h-11 shrink-0 rounded-full bg-[var(--color-primary)] px-4 font-semibold text-white transition-opacity hover:opacity-90"
                                 onClick={() => onRetryAI?.(chat.id, msg.id)}
                                 aria-label={t('retry')}
                             >
                                 {t('retry')}
-                            </button>
+                            </button>}
                         </div>
                     );
                 }

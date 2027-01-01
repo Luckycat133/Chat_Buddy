@@ -1,35 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, Search, MessageSquare, Sparkles, Plus, Pencil } from 'lucide-react';
 import { useChat } from '../features/chat/context/ChatContext';
 import { useLanguage } from '../context/LanguageContext';
 import { cn } from '../utils/cn';
 import { getTaskSpecialists } from '../data/personas';
-import { agentStore } from '../core/agents/AgentStore';
-import { chatEngine } from '../core/chat/ChatEngine';
 import AgentEditorModal from '../components/AgentEditorModal';
+import { isCustomAgentId } from '../core/agents/agentRecords';
+import { getDirectPeerId } from '../core/chat/ChatNormalizer';
 
 export default function AgentsPage() {
     const navigate = useNavigate();
-    useChat();
+    const { localAgentCatalog, refreshCustomAgents, saveCustomAgent, deleteCustomAgent, chats, personas } = useChat();
     const { t, language } = useLanguage();
     const [searchTerm, setSearchTerm] = useState('');
 
-    // T13: Custom agents state
-    const [customAgents, setCustomAgents] = useState([]);
-    const [editorOpen, setEditorOpen]   = useState(false);
-    const [editingAgent, setEditingAgent] = useState(null); // null = create mode
-
-    // Load custom agents from IndexedDB on mount and register with ChatEngine
-    useEffect(() => {
-        agentStore.getAllAgents().then(agents => {
-            setCustomAgents(agents);
-            agents.forEach(a => chatEngine.addPersona(a));
-        });
-    }, []);
-
+    // One application-wide committed catalog, not a page-local copy.
+    const entries = localAgentCatalog?.entries || [];
+    const catalogReady = localAgentCatalog?.status === 'ready';
+    const [editorOpen, setEditorOpen] = useState(false);
+    const [editingAgent, setEditingAgent] = useState(null); // owns the original raw record receipt
     const builtinAgents = Array.isArray(getTaskSpecialists()) ? getTaskSpecialists() : [];
-    const allAgents = [...builtinAgents, ...(Array.isArray(customAgents) ? customAgents : [])];
+    const allAgents = [...builtinAgents, ...entries.map(entry => entry.agent)];
 
     const filteredAgents = allAgents.filter(agent => {
         const agentName = language === 'zh' ? (agent.name_zh || agent.name) : agent.name;
@@ -37,6 +29,22 @@ export default function AgentsPage() {
         const searchLower = searchTerm.toLowerCase();
         return agentName.toLowerCase().includes(searchLower) || (desc || '').toLowerCase().includes(searchLower);
     });
+
+    // Deleted or temporarily unavailable local task assistants do not own
+    // their conversations' deletion. Leave a visible route to those topics
+    // even in hosted mode where the legacy chats list isn't the landing page.
+    const retained = new Map();
+    if (localAgentCatalog?.status !== 'loading') {
+        const activeIds = new Set((personas || []).map(persona => persona.id));
+        for (const chat of chats || []) {
+            const id = getDirectPeerId(chat);
+            if (!isCustomAgentId(id) || activeIds.has(id)) continue;
+            const entry = retained.get(id) || { id, name: chat.name || t('agent_unavailable'), count: 0 };
+            entry.count++;
+            retained.set(id, entry);
+        }
+    }
+    const retainedTopics = [...retained.values()].filter(entry => !searchTerm.trim() || entry.name.toLowerCase().includes(searchTerm.toLowerCase()));
 
     const skillKeyMap = {
         'code-generation': 'skill_code_generation',
@@ -69,28 +77,21 @@ export default function AgentsPage() {
 
     const openCreate = (e) => {
         e.stopPropagation();
+        if (!catalogReady) return;
         setEditingAgent(null);
         setEditorOpen(true);
     };
 
     const openEdit = (e, agent) => {
         e.stopPropagation();
-        setEditingAgent(agent);
+        const entry = entries.find(item => item.agent.id === agent.id);
+        if (!catalogReady || !entry) return;
+        setEditingAgent(entry);
         setEditorOpen(true);
     };
 
-    const handleSave = async (agentData) => {
-        const savedId = await agentStore.saveAgent(agentData);
-        const saved = await agentStore.getAgentById(savedId);
-        chatEngine.addPersona(saved);
-        setCustomAgents(await agentStore.getAllAgents());
-    };
-
-    const handleDelete = async (agentId) => {
-        await agentStore.deleteAgent(agentId);
-        chatEngine.removePersona(agentId);
-        setCustomAgents(await agentStore.getAllAgents());
-    };
+    const handleSave = draft => saveCustomAgent(draft, editingAgent?.raw);
+    const handleDelete = id => deleteCustomAgent(id, editingAgent?.raw);
 
     return (
         <div className="h-full w-full flex flex-col bg-[var(--color-bg-app)] relative">
@@ -117,6 +118,7 @@ export default function AgentsPage() {
                     <button
                         type="button"
                         onClick={openCreate}
+                        disabled={!catalogReady}
                         aria-label={t('create_agent')}
                         className="shrink-0 mt-1 min-h-11 flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-on-primary)] font-bold text-sm shadow-glow transition-all duration-200 hover:-translate-y-0.5 active:scale-95"
                     >
@@ -125,6 +127,12 @@ export default function AgentsPage() {
                     </button>
                 </div>
 
+                {localAgentCatalog?.status === 'loading' && <p role="status" className="max-w-7xl mx-auto mb-4 text-sm text-[var(--color-text-muted)]">{t('agent_catalog_loading')}</p>}
+                {localAgentCatalog?.status === 'error' && <div role="alert" className="max-w-7xl mx-auto mb-4 flex items-center gap-2 text-sm text-[var(--color-danger)]">
+                    {t('agent_catalog_error')}
+                    <button type="button" className="underline" onClick={() => void refreshCustomAgents()}>{t('agent_catalog_retry')}</button>
+                </div>}
+                {!!(localAgentCatalog?.rejected || localAgentCatalog?.adjusted) && <p role="status" className="max-w-7xl mx-auto mb-4 text-sm text-[var(--color-text-muted)]">{t('agent_catalog_historical_warning')}</p>}
                 {/* Floating Search Island */}
                 <div className="max-w-7xl mx-auto mb-10 sticky top-4 z-30 animate-fade-slide-up stagger-2">
                     <div className="glass-crystal rounded-full p-2 pl-6 flex items-center shadow-floating ring-1 ring-[var(--color-border-aurora)]">
@@ -205,6 +213,7 @@ export default function AgentsPage() {
                                             <button
                                                 type="button"
                                                 onClick={(e) => openEdit(e, agent)}
+                                                disabled={!catalogReady}
                                                 className="relative z-20 glass rounded-full min-w-11 min-h-11 flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transform translate-y-2 group-hover:translate-y-0 focus:translate-y-0 transition-all duration-300 hover:bg-white/20"
                                                 title={t('btn_edit')}
                                                 aria-label={`${t('btn_edit')} ${displayName}`}
@@ -265,7 +274,15 @@ export default function AgentsPage() {
                     })}
                 </div>
 
-                {filteredAgents.length === 0 && (
+                {retainedTopics.length > 0 && <section className="max-w-7xl mx-auto mt-6 space-y-2" aria-label={t('agent_retained_heading')}>
+                    <h2 className="text-lg font-semibold text-[var(--color-text-main)]">{t('agent_retained_heading')}</h2>
+                    {retainedTopics.map(entry => <button key={entry.id} type="button" onClick={() => handleChat(entry.id)}
+                        aria-label={t('agent_retained_open', { name: entry.name })}
+                        className="w-full glass-crystal rounded-xl p-3 text-left flex justify-between items-center">
+                        <span>{entry.name}</span><span className="text-xs text-[var(--color-text-muted)]">{t('agent_retained_count', { count: entry.count })}</span>
+                    </button>)}
+                </section>}
+                {catalogReady && filteredAgents.length === 0 && retainedTopics.length === 0 && (
                     <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] animate-fade-in">
                         <div className="w-24 h-24 rounded-full bg-[var(--color-bg-active)] flex items-center justify-center mb-6 animate-float">
                             <Bot size={48} className="opacity-50" />
@@ -286,7 +303,7 @@ export default function AgentsPage() {
             {/* Agent Editor Modal (outside scroll container) */}
             <AgentEditorModal
                 isOpen={editorOpen}
-                agent={editingAgent}
+                agent={editingAgent?.agent || null}
                 onSave={handleSave}
                 onDelete={handleDelete}
                 onClose={() => setEditorOpen(false)}

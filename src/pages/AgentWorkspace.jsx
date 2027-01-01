@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, MessageSquare, Plus } from 'lucide-react';
+import { ArrowLeft, MessageSquare, Plus, Bot } from 'lucide-react';
 import { useChat } from '../features/chat/context/ChatContext';
 import { useLanguage } from '../context/LanguageContext';
 import { cn } from '../utils/cn';
@@ -10,14 +10,15 @@ import { formatChatListTime } from '../utils/formatTime';
 export default function AgentWorkspace() {
     const { agentId } = useParams();
     const navigate = useNavigate();
-    const { chats, createChat, personas } = useChat();
+    const { chats, createChat, personas, localAgentCatalog, refreshCustomAgents } = useChat();
     const { t, language } = useLanguage();
 
-    const [selectedChatId, setSelectedChatId] = useState(null);
+    const [selection, setSelection] = useState(null);
     const localizedNewTopicName = t('agent_new_topic') || (language === 'zh' ? '新话题' : 'New Topic');
 
     // Find agent details
-    const agent = personas.find(p => p.id === agentId);
+    const agent = personas.find(p => p.id === agentId && p.agentType === 'task-specialist');
+    const catalogStatus = localAgentCatalog?.status || 'ready';
 
     // Filter chats for this agent
     const agentChats = useMemo(() => {
@@ -31,11 +32,15 @@ export default function AgentWorkspace() {
             });
     }, [chats, agentId]);
 
+    // A mounted route can change its agent ID without remounting. Never
+    // display the prior workspace's topic or a now-absent chat.
+    const selectedChatId = selection?.agentId === agentId && agentChats.some(chat => chat.id === selection.chatId) ? selection.chatId : null;
+    const unavailable = !agent;
     // Handle creating a new chat
     const handleNewChat = () => {
         if (!agent) return;
         const newId = createChat(localizedNewTopicName, [agentId], agent.avatar);
-        setSelectedChatId(newId);
+        if (newId) setSelection({ agentId, chatId: newId });
     };
 
     const normalizeTopicTitle = (name) => {
@@ -57,16 +62,15 @@ export default function AgentWorkspace() {
         return value;
     };
 
-    if (!agent) {
-        return (
-            <div className="flex items-center justify-center h-full text-[var(--color-text-muted)]">
-                {t('agent_not_found') || 'Agent not found'}
-            </div>
-        );
+    if (!agent && !agentChats.length) {
+        return <div className="flex flex-col gap-2 items-center justify-center h-full text-[var(--color-text-muted)]">
+            <p role={catalogStatus === 'error' ? 'alert' : 'status'}>{t(catalogStatus === 'loading' ? 'agent_catalog_loading' : catalogStatus === 'error' ? 'agent_catalog_error' : 'agent_not_found')}</p>
+            {catalogStatus === 'error' && <button type="button" onClick={() => void refreshCustomAgents()} className="underline">{t('agent_catalog_retry')}</button>}
+            <button type="button" onClick={() => navigate('/agents')} className="underline">{t('back')}</button>
+        </div>;
     }
 
-    const displayName = language === 'zh' ? (agent.name_zh || agent.name) : agent.name;
-    const _activeChat = selectedChatId ? chats.find(c => c.id === selectedChatId) : null;
+    const displayName = agent ? (language === 'zh' ? (agent.name_zh || agent.name) : agent.name) : t('agent_unavailable');
 
     return (
         <div className="flex h-full w-full bg-[var(--color-bg-app)] overflow-hidden">
@@ -78,13 +82,13 @@ export default function AgentWorkspace() {
                 {/* Header */}
                 <div className="p-4 border-b border-[var(--color-border-light)]">
                     <div className="flex items-center gap-3 mb-6">
-                        <button onClick={() => navigate('/agents')}
+                        <button type="button" aria-label={t('back')} onClick={() => navigate('/agents')}
                             className="p-2 -ml-2 rounded-xl hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] hover:text-[var(--color-text-main)] transition-colors">
                             <ArrowLeft size={20} />
                         </button>
                         <div className="flex-1 min-w-0">
                             <h1 className="font-display font-bold text-lg truncate flex items-center gap-2 text-[var(--color-text-main)]">
-                                <span className={cn("w-2.5 h-2.5 rounded-full shadow-glow", agent.color?.split(' ')[0] || 'bg-[var(--color-bg-active)]')}></span>
+                                <span className={cn("w-2.5 h-2.5 rounded-full shadow-glow", agent?.color?.split(' ')[0] || 'bg-[var(--color-bg-active)]')}></span>
                                 {displayName}
                             </h1>
                             <p className="text-xs text-[var(--color-text-muted)] truncate font-medium">
@@ -93,13 +97,13 @@ export default function AgentWorkspace() {
                         </div>
                     </div>
 
-                    <button
-                        onClick={handleNewChat}
+                    {unavailable ? <p role="status" className="text-sm text-[var(--color-text-muted)]">{t('agent_history_retained')}</p> : <button
+                        type="button" onClick={handleNewChat}
                         className="w-full py-3 bg-[var(--gradient-aurora)] hover:shadow-glow-strong text-[var(--color-on-primary)] rounded-[var(--radius-lg)] font-bold flex items-center justify-center gap-2 transition-all duration-300 hover:-translate-y-0.5 active:scale-95 active:translate-y-0 text-[15px]"
                     >
                         <Plus size={20} />
                         {localizedNewTopicName}
-                    </button>
+                    </button>}
                 </div>
 
                 {/* List */}
@@ -119,12 +123,12 @@ export default function AgentWorkspace() {
                             const isActive = chat.id === selectedChatId;
 
                             return (
-                                <div
-                                    key={chat.id}
-                                    onClick={() => setSelectedChatId(chat.id)}
+                                <button
+                                    type="button" key={chat.id} aria-pressed={isActive}
+                                    onClick={() => setSelection({ agentId, chatId: chat.id })}
                                     style={{ animationDelay: `${index * 50}ms` }}
                                     className={cn(
-                                        "group p-3.5 rounded-[var(--radius-lg)] cursor-pointer transition-all duration-300 border animate-fade-slide-up",
+                                        "group block w-full text-left p-3.5 rounded-[var(--radius-lg)] cursor-pointer transition-all duration-300 border animate-fade-slide-up",
                                         isActive
                                             ? "glass-aurora border-[var(--color-border-aurora)] shadow-md translate-x-1"
                                             : "border-transparent hover:bg-[var(--color-bg-hover)] hover:translate-x-1"
@@ -147,7 +151,7 @@ export default function AgentWorkspace() {
                                             {lastMsg ? formatMessagePreview(lastMsg.content) : (t('agent_empty_chat') || (language === 'zh' ? '(空对话)' : '(Empty)'))}
                                         </p>
                                     </div>
-                                </div>
+                                </button>
                             );
                         })
                     )}
@@ -161,7 +165,7 @@ export default function AgentWorkspace() {
                     selectedChatId ? "flex" : "hidden md:flex"
                 )}>
                     <div className="relative flex-1 flex flex-col min-h-0 animate-fade-in">
-                        <ChatWindow key={selectedChatId} chatId={selectedChatId} />
+                        <ChatWindow key={selectedChatId} chatId={selectedChatId} assistantUnavailable={unavailable} />
                     </div>
                 </div>
             ) : (
@@ -172,9 +176,9 @@ export default function AgentWorkspace() {
                     <div className="flex flex-col items-center gap-6 relative z-10 animate-scale-spring">
                         <div className={cn(
                             "w-24 h-24 rounded-[var(--radius-2xl)] flex items-center justify-center shadow-floating glass-crystal",
-                            !agent.avatar && (agent.color?.split(' ')[0] || 'bg-[var(--color-bg-active)]')
+                            !agent?.avatar && (agent?.color?.split(' ')[0] || 'bg-[var(--color-bg-active)]')
                         )}>
-                            <img src={agent.avatar} alt="Agent" className="w-20 h-20 object-contain drop-shadow-md" />
+                            {agent?.avatar ? <img src={agent.avatar} alt="Agent" className="w-20 h-20 object-contain drop-shadow-md" /> : <Bot size={40} className="text-[var(--color-primary)]" />}
                         </div>
                         <div className="text-center">
                             <h2 className="text-2xl font-display font-bold text-[var(--color-text-main)] mb-2">

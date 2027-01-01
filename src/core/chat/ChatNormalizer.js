@@ -64,5 +64,5 @@ export function isTaskParticipant(participantId, personas = [], currentUserId = 
   if (!participantId || participantId === currentUserId) return false;
   const persona = personas.find(p => p.id === participantId);
   if (persona?.agentType === 'task-specialist') return true;
-  return String(participantId).startsWith('agent-');
+  return typeof participantId === 'string' && (participantId.startsWith('agent-') || participantId.startsWith('custom-agent-'));
 }

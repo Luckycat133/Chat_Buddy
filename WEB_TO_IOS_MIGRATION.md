@@ -90,6 +90,16 @@ Web v2 backup for actual image bytes. Time-based backgrounds are display-only
 and do not overwrite the user's saved manual selection. These changes do not
 alter the Web/iOS archive version or certify native import.
 
+**Local custom task assistants:** the existing `chat-buddy-agents` store
+retains its ID, creation time and raw legacy records. The Web catalog is
+loaded independently of a page visit; local task topics for `custom-agent-`
+IDs remain separate even when their assistant is missing. Preserve those
+conversation identities in the iOS importer; do not deduplicate them as
+social direct chats. An invalid or conflicting old assistant record remains
+exportable without replacing a built-in or hosted actor. Deleting a local
+assistant does not delete its existing conversations. No archive version,
+actor identity, or native import claim is changed.
+
 **Web restore semantics:** Web v2 continues to carry parsed localStorage values
 and explicit database/store maps. An omitted store is not an instruction to
 delete it; an explicitly empty store is. The current Web importer restores JSON

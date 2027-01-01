@@ -124,6 +124,23 @@ describe('dedupeDirectSocialChats', () => {
         expect(result.chats).toHaveLength(2);
     });
 
+    it('R27 never collapses separate custom-assistant topics at cold startup without its persona record', () => {
+        const id = 'custom-agent-legacy';
+        const a = makeChat({ id: 'topic-a', participants: [CURRENT_USER, id] });
+        const b = makeChat({ id: 'topic-b', participants: [CURRENT_USER, id] });
+        const result = dedupeDirectSocialChats([a, b], []);
+        expect(result.changed).toBe(false);
+        expect(result.chats.map(chat => chat.id).sort()).toEqual(['topic-a', 'topic-b']);
+    });
+    it('R27 a provided but incomplete persona catalog cannot authorize consolidation of unknown historical peer IDs', () => {
+        const id = 'legacy-imported-unknown';
+        const a = makeChat({ id: 'topic-a', participants: [CURRENT_USER, id] });
+        const b = makeChat({ id: 'topic-b', participants: [CURRENT_USER, id] });
+        const result = dedupeDirectSocialChats([a, b], [{ id: PEER_A, agentType: 'social-companion' }]);
+        expect(result.changed).toBe(false);
+        expect(result.chats).toHaveLength(2);
+    });
+
     it('groups duplicates per peer id', () => {
         const peer1A = makeChat({ id: 'p1-a', participants: [CURRENT_USER, PEER_A] });
         const peer1B = makeChat({ id: 'p1-b', participants: [CURRENT_USER, PEER_A] });
