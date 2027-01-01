@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createRollbackBudget, withLocalBackupOperation } from './localBackupStore';
+import { createRollbackBudget, withLocalBackupOperation, withLocalDocumentOperation } from './localBackupStore';
 import { openDatabase } from '../services/storage/indexedDB';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -38,4 +38,18 @@ it('a blocked maintenance open rejects and disposes of a late successful handle 
     const result = { close: vi.fn() };
     request.onsuccess({ target: { result } });
     expect(result.close).toHaveBeenCalledOnce();
+});
+
+it('shares document mutation authority without allowing an overlapping destructive maintenance', async () => {
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    const first = withLocalDocumentOperation(() => hold);
+    await expect(withLocalDocumentOperation(() => 7)).resolves.toBe(7);
+    await expect(withLocalBackupOperation(() => 0)).rejects.toThrow('local_data_busy');
+    release('done');
+    await expect(first).resolves.toBe('done');
+    await expect(withLocalBackupOperation(async () => {
+        await expect(withLocalDocumentOperation(() => 0)).rejects.toThrow('local_data_busy');
+        return 8;
+    })).resolves.toBe(8);
 });

@@ -277,15 +277,19 @@ export class ChatEngine {
         return this._sendMessage(chatId, content, senderId, quotedMessageId);
     }
 
-    // A forward is confirmed only after the append and the local save queue.
-    // A later observer failure must not make an already queued target retryable.
+    // A local append receipt is confirmed only after the append and the
+    // local save queue. A later observer failure cannot make it retryable.
     forwardMessage(chatId, content) {
+        return this.queueLocalMessage(chatId, content, 'Forward');
+    }
+
+    queueLocalMessage(chatId, content, operation = 'Message') {
         let queued = false;
         try {
             const result = this._sendMessage(chatId, content, 'user-me', null, () => { queued = true; });
             if (result?.success === false && result.error === 'ai_busy') return 'busy';
         } catch {
-            console.warn(queued ? '[Chat] Forward follow-up failed' : '[Chat] Forward not confirmed');
+            console.warn(queued ? `[Chat] ${operation} follow-up failed` : `[Chat] ${operation} not confirmed`);
         }
         return queued ? 'queued' : 'unknown';
     }

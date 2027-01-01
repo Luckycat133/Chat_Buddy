@@ -384,8 +384,9 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
                                     <div className={cn("p-2.5 rounded-xl", isMe ? "bg-white/20" : "bg-[var(--color-bg-active)]")}>
                                         <Paperclip size={20} className={isMe ? "text-white" : "text-[var(--color-text-muted)]"} />
                                     </div>
-                                    <div className="text-sm underline underline-offset-2 opacity-90 hover:opacity-100 transition-opacity duration-200 cursor-pointer">
-                                        {content}
+                                                                        <div className="min-w-0">
+                                        <div className="text-sm font-medium break-words">{content}</div>
+                                        <p className="text-xs opacity-80">{t('file_reference_local')}</p>
                                     </div>
                                 </div>
                             ) : (

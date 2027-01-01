@@ -121,3 +121,70 @@ describe('Legacy document migration', () => {
         }
     );
 });
+
+describe('authoritative document snapshot', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('reads the document and index rows in one transaction and waits for its completion', async () => {
+        const { store, tx, db } = database({
+            [DOCS]: { value: [{ id: 'retained' }] },
+            [INDEX]: { value: [{ documentId: 'retained' }] }
+        });
+        const completed = vi.fn();
+        const promise = storage.readSnapshot().then(completed);
+        await vi.waitFor(() => expect(store.get).toHaveBeenCalledTimes(2));
+        expect(db.transaction).toHaveBeenCalledExactlyOnceWith('kv', 'readonly');
+        expect(completed).not.toHaveBeenCalled();
+        tx.oncomplete();
+        await promise;
+        expect(completed).toHaveBeenCalledWith({ documents: [{ id: 'retained' }], indexedChunks: [{ documentId: 'retained' }] });
+    });
+
+    it('does not expose apparently successful reads after their transaction aborts', async () => {
+        const { store, tx } = database();
+        const pending = storage.readSnapshot();
+        await vi.waitFor(() => expect(store.get).toHaveBeenCalledTimes(2));
+        tx.abort();
+        await expect(pending).rejects.toThrow('aborted');
+    });
+
+    it('does not re-import a stale legacy index when an authoritative empty document row already exists', async () => {
+        const { store, tx } = database({ [DOCS]: { value: [] } });
+        const legacy = { [DOCS]: JSON.stringify([{ id: 'deleted' }]), [INDEX]: JSON.stringify([{ documentId: 'deleted' }]) };
+        vi.stubGlobal('localStorage', { getItem: key => legacy[key] ?? null });
+        const pending = storage.migrateFromLocalStorage();
+        await vi.waitFor(() => expect(store.get).toHaveBeenCalledTimes(2));
+        tx.oncomplete();
+        await pending;
+        expect(store.put).not.toHaveBeenCalled();
+    });
+});
+
+it('abandons a blocked open and retries a new connection; versionchange retires the cached handle', async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'indexedDB');
+    const db = { close: vi.fn() };
+    let attempt = 0;
+    const fake = { open: vi.fn(() => {
+        const request = {};
+        if (++attempt === 1) queueMicrotask(() => request.onblocked?.());
+        else queueMicrotask(() => request.onsuccess?.({ target: { result: db } }));
+        return request;
+    }) };
+    Object.defineProperty(window, 'indexedDB', { configurable: true, value: fake });
+    storage._initPromise = null;
+    try {
+        await expect(storage.init()).rejects.toThrow('backup_database_blocked');
+        await expect(storage.init()).resolves.toBe(db);
+        expect(fake.open).toHaveBeenCalledTimes(2);
+        db.onversionchange();
+        expect(db.close).toHaveBeenCalledOnce();
+        expect(storage._initPromise).toBeNull();
+    } finally {
+        storage._initPromise = null;
+        if (previous) Object.defineProperty(window, 'indexedDB', previous);
+        else delete window.indexedDB;
+    }
+});

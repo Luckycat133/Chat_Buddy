@@ -350,3 +350,31 @@ describe('processFileForChat JSON uploads', () => {
     await expect(processFileForChat(file)).rejects.toThrow('file_too_large');
   });
 });
+
+describe('bounded text file intake', () => {
+  it('rejects a prototype-like unsupported extension', () => {
+    expect(isFileTypeSupported('synthetic.constructor')).toBe(false);
+    expect(getFileTypeInfo('synthetic.constructor').category).toBe('unknown');
+    expect(validateFile({ name: 'synthetic.constructor', size: 1 }).valid).toBe(false);
+  });
+
+  it.each([
+    new File(['synthetic\0binary'], 'no-mime.txt', { type: '' }),
+    new File(['a'.repeat(9000), '\0late binary'], 'late.txt', { type: 'text/plain' }),
+  ])('rejects null bytes anywhere in %j, including absent browser MIME', async file => {
+    await expect(processFileForChat(file)).rejects.toThrow('binary_content_detected');
+  });
+
+  it('rejects invalid UTF-8 rather than persisting replacement characters', async () => {
+    const file = new File([Uint8Array.of(0xC3, 0x28)], 'invalid.txt', { type: 'text/plain' });
+    await expect(processFileForChat(file)).rejects.toThrow('invalid_text_encoding');
+  });
+
+  it.each([['component.jsx', 'text/plain'], ['component.tsx', 'text/typescript']])(
+    'retains the text formats already offered by the knowledge base: %s',
+    async (name, type) => {
+      const content = 'const label = "晴 🌿";';
+      await expect(processFileForChat(new File([content], name, { type }))).resolves.toMatchObject({ name, content, category: 'code' });
+    }
+  );
+});

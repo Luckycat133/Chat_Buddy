@@ -156,9 +156,10 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
         return p ? (p.name || 'AI') : 'Unknown';
     };
 
-    const onFileSelect = async (file) => {
-        await onSendFile(file);
-        closeAll();
+    const onFileSelect = async (file, options) => {
+        const result = await onSendFile(file, options);
+        if (result?.marker === 'queued' && (!options?.isCurrent || options.isCurrent())) closeAll();
+        return result;
     };
 
     // T07: Image upload handler

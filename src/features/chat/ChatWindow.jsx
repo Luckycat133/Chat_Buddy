@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, lazy, Suspense, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense, useMemo, useCallback } from 'react';
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { useChat } from './context/ChatContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -50,9 +50,9 @@ export default function ChatWindow({ chatId: propChatId }) {
 function ChatWindowSession({ id }) {
     const location = useLocation();
     const navigate = useNavigate();
-    const { chats, personas, currentUser, sendMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
+    const { chats, personas, currentUser, sendMessage, queueLocalMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
     const { t, language } = useLanguage();
-    const { addDocument } = useDocuments();
+    const { addDocument, confirmDocument } = useDocuments();
     const { updateTaskProgress } = useSocial();
 
     // Feature modals state
@@ -80,6 +80,11 @@ function ChatWindowSession({ id }) {
     const [showExportModal, setShowExportModal] = useState(false);
     const greetedChatIdRef = useRef(null);
     const toastTimerRef = useRef(null);
+    const fileSessionActive = useRef(false);
+    useLayoutEffect(() => {
+        fileSessionActive.current = true;
+        return () => { fileSessionActive.current = false; };
+    }, []);
 
     const chat = useMemo(() => chats.find(c => c.id === id), [chats, id]);
     const isSearchRoute = location.pathname === `/chat/${id}/search`;
@@ -110,17 +115,37 @@ function ChatWindowSession({ id }) {
         votePoll(id, pollId, optionId, action);
     }, [id, votePoll]);
 
-    const handleFileSelect = useCallback(async (fileData) => {
-        try {
-            await addDocument(fileData);
-        } catch (cause) {
-            throw new Error('kb_save_failed', { cause });
+    const fileChatId = chat?.id;
+    const handleFileSelect = useCallback(async (fileData, options = {}) => {
+        const current = () => fileSessionActive.current && (!options.isCurrent || options.isCurrent());
+        if (!current()) return { marker: 'cancelled' };
+        let saved;
+        if (options.documentId) {
+            try { saved = await confirmDocument(options.documentId); }
+            catch { return { documentId: options.documentId, marker: 'saved_only' }; }
+            if (!saved || saved.name !== fileData.name || saved.size !== fileData.size || saved.content !== fileData.content) {
+                return { documentId: options.documentId, marker: 'document_missing' };
+            }
+        } else {
+            try {
+                saved = await addDocument(fileData);
+                if (!saved?.id) throw new Error('Missing document receipt');
+            } catch (cause) {
+                throw new Error('kb_save_failed', { cause });
+            }
         }
-        if (chat?.id) {
-            sendMessage(chat.id, `[FILE] ${fileData.name} (${formatFileSize(fileData.size)})`);
-            showToast(t('file_uploaded'));
+        // The local document commit may finish after the uploader closes or
+        // the conversation switches. Never send a late note from that view.
+        if (!current() || !fileChatId) return { documentId: saved.id, marker: 'saved_only' };
+        const content = `[FILE] ${saved.name} (${formatFileSize(saved.size)})`;
+        let marker = 'unknown';
+        try { marker = queueLocalMessage(fileChatId, content); } catch { /* do not blindly resend */ }
+        if (!['queued', 'busy', 'unknown'].includes(marker)) marker = 'unknown';
+        if (marker === 'queued' && current()) {
+            try { showToast(t('file_note_queued')); } catch { /* the queue receipt still stands */ }
         }
-    }, [chat, sendMessage, showToast, t, addDocument]);
+        return { documentId: saved.id, marker };
+    }, [fileChatId, queueLocalMessage, showToast, t, addDocument, confirmDocument]);
 
     const handleGiftSent = useCallback((gift) => {
         let notice = 'gift_notice_unknown';

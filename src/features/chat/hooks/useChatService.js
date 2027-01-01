@@ -66,6 +66,7 @@ export function useChatService() {
 
     const sendMessage = useCallback((chatId, content, quotedId) => chatEngine.sendMessage(chatId, content, 'user-me', quotedId), []);
     const forwardMessage = useCallback((chatId, content) => chatEngine.forwardMessage(chatId, content), []);
+    const queueLocalMessage = useCallback((chatId, content) => chatEngine.queueLocalMessage(chatId, content), []);
     const deleteMessage = useCallback((chatId, msgId) => chatEngine.deleteMessage(chatId, msgId), []);
     const createChat = useCallback((name, pIds, avatar) => chatEngine.createChat(name, pIds, avatar), []);
     const addPersona = useCallback((persona) => chatEngine.addPersona(persona), []);
@@ -98,6 +99,7 @@ export function useChatService() {
 
         sendMessage,
         forwardMessage,
+        queueLocalMessage,
         deleteMessage,
         createChat,
         addPersona,

@@ -417,6 +417,25 @@ describe('apiConfig', () => {
         }
     });
 
+    it('a legacy index-only restore cannot reopen cleared document authority', async () => {
+        const docsKey = 'chat-buddy-documents', indexKey = 'chat-buddy-rag-index';
+        const receipt = '__chat_buddy_document_migration_v1';
+        const original = [{ id: 'cleared-doc', name: 'old.txt', content: 'retained old text' }];
+        localStorage.setItem(docsKey, JSON.stringify(original));
+        localStorage.setItem(receipt, '1'); // an earlier explicit empty main-store restore
+        const importedIndex = [{ documentId: 'cleared-doc', chunkIndex: 0, content: 'old index text' }];
+        const archive = values => new File([JSON.stringify({ _meta: { app: 'Chat Buddy', version: 1 }, ...values })],
+            'legacy.json', { type: 'application/json' });
+        await expect(importData(archive({ [indexKey]: importedIndex }))).resolves.toBe(1);
+        expect(localStorage.getItem(receipt)).toBe('1');
+        expect(JSON.parse(localStorage.getItem(docsKey))).toEqual(original);
+        expect(JSON.parse(localStorage.getItem(indexKey))).toEqual(importedIndex);
+        const deliberate = [{ id: 'new-doc', name: 'new.txt', content: 'explicit replacement' }];
+        await expect(importData(archive({ [docsKey]: deliberate }))).resolves.toBe(1);
+        expect(localStorage.getItem(receipt)).toBeNull();
+        expect(JSON.parse(localStorage.getItem(docsKey))).toEqual(deliberate);
+    });
+
     it('test_when_import_contains_foreign_storage_key_should_reject_without_writes', async () => {
         // Given
         const file = new File([JSON.stringify({

@@ -1,4 +1,5 @@
-import { isBrowserIndexedDBAvailable } from '../services/storage/indexedDB.js';
+import { isBrowserIndexedDBAvailable, mainStoreSchema } from '../services/storage/indexedDB.js';
+import { DOCUMENT_MIGRATION_KEY, DOCUMENTS_KEY, DOCUMENT_INDEX_KEY, notifyDocumentsChanged } from '../services/storage/documentAuthority.js';
 import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, withLocalBackupOperation } from './localBackupStore.js';
 import { importPortablePreferences } from './portablePreferences';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
@@ -203,12 +204,14 @@ function resetImportSession(reset) {
 }
 
 export function clearAllAppData(onClearSession) {
+    let started = false;
     return withLocalBackupOperation(async () => {
+        started = true;
         // Clearing is deliberately best-effort. Unlike restore, never undo a
         // successful deletion when an independently owned store is inaccessible.
-        let incomplete = false;
+        let incomplete = false, legacyDocumentRemovalFailed = false;
         try { resetImportSession(onClearSession); } catch { incomplete = true; }
-        const keysToRemove = new Set(['chat-buddy-chats']);
+        const keysToRemove = new Set(['chat-buddy-chats', DOCUMENT_MIGRATION_KEY]);
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const key = localStorage.key(i);
@@ -216,16 +219,25 @@ export function clearAllAppData(onClearSession) {
             }
         } catch { incomplete = true; }
         for (const key of keysToRemove) {
-            try { localStorage.removeItem(key); } catch { incomplete = true; }
+            try { localStorage.removeItem(key); } catch {
+                incomplete = true;
+                if (key === DOCUMENTS_KEY || key === DOCUMENT_INDEX_KEY) legacyDocumentRemovalFailed = true;
+            }
         }
         try {
             if (isBrowserIndexedDBAvailable()) {
                 const results = await Promise.allSettled(INDEXED_DB_SCHEMAS.map(clearBackupStore));
                 if (results.some(({ status }) => status === 'rejected')) incomplete = true;
+                const main = INDEXED_DB_SCHEMAS.findIndex(schema => schema.dbName === mainStoreSchema.dbName);
+                if (legacyDocumentRemovalFailed && results[main]?.status === 'fulfilled') {
+                    // The main store was actually cleared. A failed removal
+                    // of a legacy local key must not resurrect deleted docs.
+                    try { localStorage.setItem(DOCUMENT_MIGRATION_KEY, '1'); } catch { incomplete = true; }
+                }
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    });
+    }).finally(() => { if (started) notifyDocumentsChanged(); });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -301,6 +313,17 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
     // Presence matters even for an explicitly empty store.
     if (storePlans.length && !isBrowserIndexedDBAvailable()) throw new Error('indexeddb_unavailable');
     const localWrites = Object.entries(localStorageData).map(([key, value]) => [key, serializeLocalValue(key, value)]);
+    const importedLocalCount = localWrites.length;
+    // An explicitly replaced main store is authoritative even when empty.
+    // Preserve any unlisted raw legacy bytes, but do not re-migrate them over
+    // that restored state after reload. A legacy-only import can still use
+    // the normal first-migration path when both document rows are absent.
+    // Only an explicit document import can reopen it; an index-only patch
+    // cannot authorize old preserved document bytes after a clear.
+    if (storePlans.some(plan => plan.schema.dbName === mainStoreSchema.dbName)) localWrites.push([DOCUMENT_MIGRATION_KEY, '1']);
+    else if (Object.hasOwn(localStorageData, DOCUMENTS_KEY)) {
+        localWrites.push([DOCUMENT_MIGRATION_KEY, null]);
+    }
     const destinations = [];
     const committed = [];
     const applied = [];
@@ -318,10 +341,11 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
         for (const [key, value] of localWrites) {
             const previous = localStorage.getItem(key);
             if (previous === value) continue;
-            localStorage.setItem(key, value);
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
             applied.push({ key, previous, value });
         }
-        return localWrites.length + storePlans.reduce((sum, { records }) => sum + records.length, 0);
+        return importedLocalCount + storePlans.reduce((sum, { records }) => sum + records.length, 0);
     } catch (error) {
         const failures = [];
         // Successful writes are compensated in reverse order; keep trying
@@ -347,10 +371,13 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
+    let touchesDocuments = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') return importPortablePreferences(data);
         const { localStorageData, indexedDBData } = validateBackupPayload(data);
+        touchesDocuments = Array.isArray(indexedDBData?.[mainStoreSchema.dbName]?.[mainStoreSchema.storeName]) ||
+            Object.hasOwn(localStorageData, DOCUMENTS_KEY) || Object.hasOwn(localStorageData, DOCUMENT_INDEX_KEY);
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); });
 }

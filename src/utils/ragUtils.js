@@ -10,46 +10,40 @@
  * @param {number} overlap - Overlap between chunks
  */
 export function chunkText(text, chunkSize = 500, overlap = 100) {
+    if (typeof text !== 'string' || !text.trim()) return [];
+    if (!Number.isSafeInteger(chunkSize) || chunkSize < 2) throw new RangeError('Invalid chunk size');
+    // A custom small chunk size must still make deterministic forward progress.
+    const carry = Number.isSafeInteger(overlap) ? Math.max(0, Math.min(overlap, Math.floor(chunkSize / 2))) : 0;
     const chunks = [];
-    const paragraphs = text.split(/\n\n+/);
-    let currentChunk = '';
-
-    for (const paragraph of paragraphs) {
-        if (currentChunk.length + paragraph.length <= chunkSize) {
-            currentChunk += (currentChunk ? '\n\n' : '') + paragraph;
-        } else {
-            if (currentChunk) {
-                chunks.push(currentChunk.trim());
-            }
-
-            // Handle paragraphs longer than chunkSize
-            if (paragraph.length > chunkSize) {
-                const sentences = paragraph.split(/(?<=[.!?])\s+/);
-                currentChunk = '';
-
-                for (const sentence of sentences) {
-                    if (currentChunk.length + sentence.length <= chunkSize) {
-                        currentChunk += (currentChunk ? ' ' : '') + sentence;
-                    } else {
-                        if (currentChunk) {
-                            chunks.push(currentChunk.trim());
-                            // Add overlap from end of previous chunk
-                            currentChunk = currentChunk.slice(-overlap) + ' ' + sentence;
-                        } else {
-                            currentChunk = sentence;
-                        }
-                    }
+    const isSurrogateBoundary = index => index > 0 && index < text.length &&
+        text.charCodeAt(index - 1) >= 0xD800 && text.charCodeAt(index - 1) <= 0xDBFF &&
+        text.charCodeAt(index) >= 0xDC00 && text.charCodeAt(index) <= 0xDFFF;
+    let start = 0;
+    while (start < text.length) {
+        let end = Math.min(start + chunkSize, text.length);
+        if (isSurrogateBoundary(end)) end--;
+        if (end < text.length) {
+            // Prefer a paragraph/sentence/word boundary in the latter half,
+            // but hard-split uninterrupted code/CJK without discarding text.
+            const span = text.slice(start, end);
+            const minimum = Math.min(span.length - 1, Math.max(Math.floor(span.length / 2), carry + Math.floor(chunkSize / 4)));
+            const paragraph = span.lastIndexOf('\n\n');
+            if (paragraph >= minimum) end = start + paragraph + 2;
+            else {
+                let boundary = -1;
+                for (let i = span.length - 1; i >= minimum; i--) {
+                    if (/[.!?。！？\s]/.test(span[i])) { boundary = i + 1; break; }
                 }
-            } else {
-                currentChunk = paragraph;
+                if (boundary > 0) end = start + boundary;
             }
         }
+        const chunk = text.slice(start, end).trim();
+        if (chunk) chunks.push(chunk);
+        if (end === text.length) break;
+        let next = Math.max(start + 1, end - carry);
+        if (isSurrogateBoundary(next)) next = next - 1 > start ? next - 1 : next + 1;
+        start = next;
     }
-
-    if (currentChunk.trim()) {
-        chunks.push(currentChunk.trim());
-    }
-
     return chunks;
 }
 
@@ -85,7 +79,7 @@ export function extractKeywords(text) {
         .filter(word => word.length > 2 && !stopWords.has(word));
 
     // Count term frequency
-    const tf = {};
+    const tf = Object.create(null);
     for (const word of words) {
         tf[word] = (tf[word] || 0) + 1;
     }
@@ -179,7 +173,7 @@ export function calculateBM25Score(queryKeywords, chunkContent, avgDocLength) {
         .filter(w => w.length > 1);
 
     const chunkLength = words.length;
-    const tf = {};
+    const tf = Object.create(null);
     for (const word of words) tf[word] = (tf[word] || 0) + 1;
 
     let score = 0;
@@ -245,7 +239,7 @@ export function searchDocuments(query, indexedChunks, topK = 3) {
     });
 
     // Normalize BM25 by the max in the result set
-    const bm25Max = Math.max(...scored.map(c => c.bm25), 1);
+    const bm25Max = scored.reduce((max, chunk) => Math.max(max, chunk.bm25), 1);
 
     return scored
         .map(chunk => ({
@@ -317,7 +311,7 @@ export function loadIndex() {
 export function addDocumentToIndex(document, existingIndex = null, options = { persist: true }) {
     const baseIndex = Array.isArray(existingIndex) ? existingIndex : loadIndex();
     // Remove existing chunks for this document
-    const filteredIndex = baseIndex.filter(c => c.documentId !== document.id);
+    const filteredIndex = baseIndex.filter(c => c?.documentId !== document.id);
     // Add new chunks
     const newChunks = indexDocument(document);
     const updatedIndex = [...filteredIndex, ...newChunks];
@@ -332,7 +326,7 @@ export function addDocumentToIndex(document, existingIndex = null, options = { p
  */
 export function removeDocumentFromIndex(documentId, existingIndex = null, options = { persist: true }) {
     const baseIndex = Array.isArray(existingIndex) ? existingIndex : loadIndex();
-    const updatedIndex = baseIndex.filter(c => c.documentId !== documentId);
+    const updatedIndex = baseIndex.filter(c => c?.documentId !== documentId);
     if (options.persist !== false) {
         saveIndex(updatedIndex);
     }

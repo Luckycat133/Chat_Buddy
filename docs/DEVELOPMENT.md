@@ -488,6 +488,60 @@ broaden an audience policy or add a public feed. Native PG regression and
 real Chromium acceptance use only synthetic accounts; they do not certify a
 hosted service deployment or the iOS app.
 
+### Local documents, file intake and chat notes
+
+The Settings knowledge base and the local chat file picker use the same
+bounded text/code intake. The existing 5 MiB file limit applies before
+reading. The entire accepted byte snapshot is checked for NUL bytes and
+valid UTF-8; JSON is parsed in full, including for absent browser MIME.
+Supported JSX/TSX remain text formats. Invalid or unreadable inputs do not
+write a document or derived index. Historical larger or malformed raw
+records are preserved in storage and backups rather than silently
+truncated or deleted.
+
+Document metadata and index keep the existing `chat-buddy-documents` and
+`chat-buddy-rag-index` records in the main IndexedDB store. Reads settle only
+on completion of one readonly transaction; edit receipts settle only when
+both writes commit. A failed read is not an empty knowledge base. Normal
+document writes/migration share the existing cross-tab maintenance lock,
+so two document transactions can serialize in IndexedDB but do not race an
+exclusive backup restore/clear where Web Locks are available. Browsers without
+Web Locks retain the same-tab guard and native IDB transaction atomicity;
+no cross-tab restore exclusion is claimed there. The view withdraws stale search results on
+storage notifications and refreshes after cross-tab changes or focus.
+
+The search view is derived from uniquely identified current documents.
+Current stored text outranks inconsistent old chunks; an orphan index cannot
+create a document. Valid owned metadata-only legacy index text remains
+available for local search, while conflicting/malformed records are not
+retrieved. Long unbroken sentences, CJK and paragraph boundaries obey the
+chunk-size bound. Derived repairs in the view do not overwrite original
+historical bytes. The RAG preference and local search are retained;
+this Web upload path does not automatically attach document text to an AI
+prompt or send it to a hosted service.
+
+Legacy migration copies only when both document keys are absent and the
+main document authority has not already been established. Internal
+browser-local authority metadata is outside the exported Web v1/v2 format.
+An explicitly replaced main store (including an empty one) sets this receipt
+within the existing restore compensation boundary, preventing preserved but
+stale localStorage keys from resurrecting documents at reload. An explicit
+legacy-only restore can initiate the old first-migration path when the
+document keys are absent, but a derived index-only import cannot reopen
+cleared document authority. Unknown or malformed old data is not silently
+overwritten. The original legacy document and index keys remain available
+to the compatibility export.
+
+A local chat file upload first saves the document in this browser, then
+attempts to queue an ordinary chat metadata note. The existing `[FILE]`
+message is a name/size reference, not a byte-bearing attachment. A busy
+chat permits an explicit note-only retry against the same still-present
+document, without saving a second copy. An unconfirmed note cannot be
+blindly resent. Closing the uploader or switching conversations before the
+note is queued fences the late callback; a document already committed
+remains in the local knowledge base. None of these receipts claims remote
+delivery or native iOS document import.
+
 ### Local Web v1/v2 backup maintenance
 
 The Settings **Export Data** download and cloud account-and-browser export

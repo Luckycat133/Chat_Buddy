@@ -435,3 +435,34 @@ describe('localStorage operations', () => {
     });
   });
 });
+
+describe('bounded local document chunks', () => {
+  it('splits a long unbroken Chinese paragraph into bounded, nonempty chunks without losing its ending', () => {
+    const text = '甲'.repeat(2400) + '最后保留的结尾';
+    const chunks = chunkText(text, 500, 100);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every(chunk => chunk.length > 0 && chunk.length <= 500)).toBe(true);
+    expect(chunks.at(-1)).toContain('最后保留的结尾');
+  });
+
+  it('counts paragraph separators as characters within the actual chunk bound', () => {
+    const chunks = chunkText('A'.repeat(250) + '\n\n' + 'B'.repeat(250), 500, 0);
+    expect(chunks.every(chunk => chunk.length <= 500)).toBe(true);
+    expect(chunks.join('').replace(/\s/g, '')).toBe('A'.repeat(250) + 'B'.repeat(250));
+  });
+
+  it('bounds long sentences with zero overlap instead of retaining the whole previous chunk', () => {
+    const original = 'a'.repeat(1200) + '終';
+    const chunks = chunkText(original, 100, 0);
+    expect(chunks.every(chunk => chunk.length <= 100)).toBe(true);
+    expect(chunks.join('')).toBe(original);
+  });
+});
+
+it('preserves surrogate pairs and all non-overlapped Unicode text at chunk boundaries', () => {
+    const text = '🌿'.repeat(501) + '末';
+    const chunks = chunkText(text, 99, 0);
+    expect(chunks.every(chunk => chunk.length <= 99)).toBe(true);
+    expect(chunks.join('')).toBe(text);
+    expect(chunks.every(chunk => !/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(chunk))).toBe(true);
+});

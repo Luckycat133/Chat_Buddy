@@ -2,11 +2,12 @@ import { openDatabase } from '../services/storage/indexedDB.js';
 
 const LOCK_NAME = 'chat-buddy:local-backup-maintenance';
 let active = false;
+let documentUsers = 0;
 
 // Reject overlapping maintenance operations instead of silently queuing a
 // destructive restore/clear. Web Locks also coordinate cooperating tabs.
 export async function withLocalBackupOperation(work) {
-    if (active) throw new Error('local_data_busy');
+    if (active || documentUsers) throw new Error('local_data_busy');
     active = true;
     try {
         const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
@@ -18,6 +19,23 @@ export async function withLocalBackupOperation(work) {
         }
         return await work();
     } finally { active = false; }
+}
+
+// A document mutation cooperates with existing destructive-maintenance
+// locking, but independent document writes may still serialize in IndexedDB.
+export async function withLocalDocumentOperation(work) {
+    if (active) throw new Error('local_data_busy');
+    documentUsers++;
+    try {
+        const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+        if (typeof locks?.request === 'function') {
+            return await locks.request(LOCK_NAME, { mode: 'shared', ifAvailable: true }, lock => {
+                if (!lock) throw new Error('local_data_busy');
+                return work();
+            });
+        }
+        return await work();
+    } finally { documentUsers--; }
 }
 
 export async function openBackupStore(schema) {

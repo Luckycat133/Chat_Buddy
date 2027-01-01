@@ -2,11 +2,12 @@
  * T14: Knowledge Base Management Panel
  * Allows users to view, delete, and manage uploaded documents for RAG.
  */
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { X, Database, Trash2, Upload, ToggleLeft, ToggleRight, FileText, FileCode, File, ChevronDown, ChevronUp } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useDocuments } from '../context/DocumentContext';
 import { cn } from '../utils/cn';
+import { processFileForChat, TEXT_FILE_ACCEPT } from '../utils/fileUtils';
 
 const FILE_ICONS = {
     'text': FileText,
@@ -27,6 +28,7 @@ function formatBytes(bytes) {
 
 function formatDate(iso, language) {
     const d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return '—';
     return language === 'zh'
         ? d.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
         : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -37,7 +39,7 @@ function DocumentCard({ doc, chunksForDoc, language, t, onDelete, busy }) {
     const chunkCount = chunksForDoc.length;
 
     return (
-        <div className="rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-bg-white)] overflow-hidden transition-all">
+        <article aria-label={doc.name} className="rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-bg-white)] overflow-hidden transition-all">
             <div className="flex items-start gap-3 p-3.5">
                 <div className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--color-bg-hover)] flex items-center justify-center shrink-0 mt-0.5">
                     {React.createElement(getFileIcon(doc.type || ''), { size: 18, className: "text-[var(--color-primary)]" })}
@@ -73,29 +75,48 @@ function DocumentCard({ doc, chunksForDoc, language, t, onDelete, busy }) {
                     </p>
                 </div>
             )}
-        </div>
+        </article>
     );
 }
 
 export default function KnowledgeBasePanel({ onClose }) {
     const { t, language } = useLanguage();
-    const { documents, ragEnabled, indexedChunks, addDocument, removeDocuments, toggleRAG } = useDocuments();
+    const { documents, ragEnabled, indexedChunks, addDocument, removeDocuments, toggleRAG,
+        status = 'ready', storageError, warning, refresh } = useDocuments();
     const fileInputRef = useRef(null);
+    const operation = useRef(null);
+    const active = useRef(true);
+    const clearTimer = useRef(null);
     const [pending, setPending] = useState(null);
     const [error, setError] = useState(null);
-    const busy = pending !== null;
-    const [confirmClear, setConfirmClear] = useState(false);
+    const [confirmClear, setConfirmClear] = useState(null);
+    const busy = pending !== null || status !== 'ready';
+    useEffect(() => {
+        active.current = true;
+        return () => {
+            active.current = false;
+            operation.current = null;
+            clearTimeout(clearTimer.current);
+        };
+    }, []);
 
     const update = async (kind, save) => {
+        if (operation.current || status !== 'ready') return;
+        const ticket = {};
+        operation.current = ticket;
+        const current = () => active.current && operation.current === ticket;
         setError(null);
-        setConfirmClear(false);
+        setConfirmClear(null);
+        clearTimeout(clearTimer.current);
         setPending(kind);
-        try {
-            await save();
-        } catch {
-            setError(t('kb_save_failed'));
+        try { await save(current); }
+        catch (cause) {
+            if (current()) setError(cause?.message === 'local_data_busy' ? t('local_data_busy') : t('kb_save_failed'));
         } finally {
-            setPending(null);
+            if (current()) {
+                operation.current = null;
+                setPending(null);
+            }
         }
     };
 
@@ -103,44 +124,39 @@ export default function KnowledgeBasePanel({ onClose }) {
         const file = e.target.files?.[0];
         if (!file) return;
         e.target.value = '';
-        return update('upload', async () => {
-            let content;
-            try {
-                content = await file.text();
-            } catch {
-                setError(t('kb_upload_failed'));
+        return update('upload', async (current) => {
+            let prepared;
+            try { prepared = await processFileForChat(file); }
+            catch (cause) {
+                if (current()) {
+                    const message = t(cause?.message || 'kb_upload_failed');
+                    setError(message === cause?.message ? t('kb_upload_failed') : message);
+                }
                 return;
             }
-            await addDocument({
-                name: file.name,
-                size: file.size,
-                type: file.type || 'text/plain',
-                icon: '📄',
-                content
-            });
+            if (!current()) return;
+            await addDocument(prepared);
         });
     };
 
     const handleDelete = ids => update('delete', () => removeDocuments(ids));
-
     const handleClearAll = () => {
-        if (confirmClear) {
-            return handleDelete(documents.map(doc => doc.id));
-        } else {
-            setConfirmClear(true);
-            setTimeout(() => setConfirmClear(false), 3000);
-        }
+        if (busy || operation.current) return;
+        if (confirmClear) return handleDelete(confirmClear);
+        // Capture the actually displayed IDs; an addition in another tab
+        // after this confirmation is not part of the requested deletion.
+        setConfirmClear(documents.map(doc => doc.id));
+        clearTimeout(clearTimer.current);
+        clearTimer.current = setTimeout(() => setConfirmClear(null), 3000);
     };
 
-    // Group chunks by documentId for count lookup
-    const chunksByDoc = {};
+    const chunksByDoc = new Map();
     for (const chunk of indexedChunks) {
-        if (!chunksByDoc[chunk.documentId]) chunksByDoc[chunk.documentId] = [];
-        chunksByDoc[chunk.documentId].push(chunk);
+        if (!chunksByDoc.has(chunk.documentId)) chunksByDoc.set(chunk.documentId, []);
+        chunksByDoc.get(chunk.documentId).push(chunk);
     }
-
     const totalChunks = indexedChunks.length;
-    const totalSize = documents.reduce((s, d) => s + (d.size || 0), 0);
+    const totalSize = documents.reduce((sum, doc) => sum + (doc.size || 0), 0);
 
     return (
         <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4">
@@ -148,7 +164,7 @@ export default function KnowledgeBasePanel({ onClose }) {
                 className="absolute inset-0 bg-black/60 backdrop-blur-sm"
                 onClick={onClose}
             />
-            <div className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
+            <div role="dialog" aria-modal="true" aria-labelledby="knowledge-base-title" className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[var(--color-border)]">
                     <div className="flex items-center gap-3">
@@ -156,9 +172,9 @@ export default function KnowledgeBasePanel({ onClose }) {
                             <Database size={18} className="text-white" />
                         </div>
                         <div>
-                            <h2 className="font-display font-bold text-[var(--color-text-main)]">{t('kb_title')}</h2>
+                            <h2 id="knowledge-base-title" className="font-display font-bold text-[var(--color-text-main)]">{t('kb_title')}</h2>
                             <p className="text-xs text-[var(--color-text-muted)]">
-                                {documents.length} {t('kb_docs')} · {totalChunks} {t('kb_chunks')} · {formatBytes(totalSize)}
+                                {status === 'ready' ? `${documents.length} ${t('kb_docs')} · ${totalChunks} ${t('kb_chunks')} · ${formatBytes(totalSize)}` : t(status === 'error' ? 'kb_read_failed' : 'kb_loading')}
                             </p>
                         </div>
                     </div>
@@ -191,7 +207,11 @@ export default function KnowledgeBasePanel({ onClose }) {
 
                 {/* Document List */}
                 <div className="flex-1 overflow-y-auto custom-scrollbar px-5 py-4 space-y-3">
-                    {documents.length === 0 ? (
+                    {status === 'loading' ? <p role="status" className="p-4 text-sm">{t('kb_loading')}</p>
+                    : status === 'error' ? <div className="space-y-2 p-4">
+                        <p role="alert">{t('kb_read_failed')}{storageError ? ` (${storageError})` : ''}</p>
+                        <button type="button" onClick={() => void refresh?.()} className="btn btn-ghost">{t('kb_retry_loading')}</button>
+                    </div> : documents.length === 0 ? (
                         <div className="text-center py-10">
                             <Database size={40} className="mx-auto text-[var(--color-text-muted)] opacity-40 mb-3" />
                             <p className="text-sm text-[var(--color-text-muted)]">{t('kb_empty')}</p>
@@ -202,7 +222,7 @@ export default function KnowledgeBasePanel({ onClose }) {
                             <DocumentCard
                                 key={doc.id}
                                 doc={doc}
-                                chunksForDoc={chunksByDoc[doc.id] || []}
+                                chunksForDoc={chunksByDoc.get(doc.id) || []}
                                 language={language}
                                 t={t}
                                 onDelete={id => handleDelete([id])}
@@ -210,6 +230,7 @@ export default function KnowledgeBasePanel({ onClose }) {
                             />
                         ))
                     )}
+                    {status === 'ready' && warning && <p role="status" className="text-xs text-[var(--color-text-muted)]">{t('kb_historical_index_warning')}</p>}
                 </div>
 
                 {/* Footer Actions */}
@@ -217,7 +238,9 @@ export default function KnowledgeBasePanel({ onClose }) {
                     <input
                         ref={fileInputRef}
                         type="file"
-                        accept=".txt,.md,.json,.csv,.js,.py,.ts,.jsx,.tsx,.html,.css,.yaml,.yml"
+                        accept={TEXT_FILE_ACCEPT}
+                        disabled={busy}
+                        aria-label={t('kb_upload')}
                         onChange={handleFileUpload}
                         className="hidden"
                     />

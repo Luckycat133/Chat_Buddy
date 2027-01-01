@@ -64,6 +64,21 @@ Moments key are retained as historical bytes, but must not be treated as a
 trusted current-account feed or imported to a different account as local
 posts. The scoped hosted draft is in memory only.
 
+**Local documents and file notes:** document metadata and derived index
+continue to use the existing two IndexedDB keys. The old raw localStorage
+document records remain in the compatibility archive; no internal
+browser-local migration authority receipt is exported. An explicitly
+restored main store is authoritative even when empty, so an older preserved
+legacy key must not re-create deleted documents. A legacy-only import still
+supports first migration if it explicitly includes documents and the
+current document keys are absent; an index-only patch cannot reauthorize
+cleared document text. Local
+`[FILE]` chat messages are name/size notes, not portable file bytes. Do not
+interpret them as server attachments or as evidence that document text was
+sent to an AI model. Current document text is the basis for local search;
+existing metadata-only legacy index text is only admitted for its owned
+document.
+
 **Web restore semantics:** Web v2 continues to carry parsed localStorage values
 and explicit database/store maps. An omitted store is not an instruction to
 delete it; an explicitly empty store is. The current Web importer restores JSON
