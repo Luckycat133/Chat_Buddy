@@ -36,7 +36,7 @@ export const useMoments = () => {
     }, [state.imageApiKey, state.imageApiUrl]);
 
     const getAIAccessibleContent = useCallback((aiId) => {
-        const posts = state.posts || [];
+        const posts = state.cloudMode ? [] : (state.posts || []);
         // Get AI's own posts
         const ownPosts = posts.filter(p => p.authorId === aiId).slice(0, 5);
         // Get posts AI has interacted with
@@ -53,7 +53,7 @@ export const useMoments = () => {
             userPosts,
             summary: `${ownPosts.length} own posts, ${interactedPosts.length} interactions, ${userPosts.length} user posts`
         };
-    }, [state.posts]);
+    }, [state.posts, state.cloudMode]);
 
     return {
         ...state,
@@ -77,24 +77,22 @@ export const MomentsProvider = ({ children }) => {
 // Internal provider to access state/actions for AI Hook
 const InternalMomentsProvider = ({ children }) => {
     const {
-        posts,
         setMomentsData,
         setImageApiKey,
-        setCloudFeedError,
         cloudMode,
-        actorNames,
+        cloudSession,
+        cloudGeneration,
     } = useMomentsState();
 
     return (
         <MomentsActionProvider
             setMomentsData={setMomentsData}
             setImageApiKey={setImageApiKey}
-            setCloudFeedError={setCloudFeedError}
             cloudMode={cloudMode}
-            actorNames={actorNames}
-            posts={posts}
+            cloudSession={cloudSession}
+            cloudGeneration={cloudGeneration}
         >
-            <MomentsAIOrchestrator />
+            {!cloudMode && <MomentsAIOrchestrator />}
             {children}
         </MomentsActionProvider>
     );

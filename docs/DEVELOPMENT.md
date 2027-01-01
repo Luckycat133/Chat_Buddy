@@ -392,6 +392,61 @@ server first for full functionality. The current bounded-page polling and
 current-tab receipt limitations above remain unchanged; no migration, new
 write route, authentication change, or durable outbox is introduced.
 
+### Hosted Moments feed and local compatibility
+
+The Moments provider keeps the hosted feed, cursor, pending operations and
+text draft in memory for one current account, actor and configured backend.
+An explicit account/session replacement (including sign-out and a replacement
+of the same identity) invalidates the old read/write lifetime; delayed
+responses cannot reappear in a new feed or clear its draft. Unauthenticated
+Moments reads do not bootstrap a demo account. A new page is requested only
+once while pending, uses the existing cursor, and retains the server's order
+and distinct rows. Explicit refresh revalidates the first page, and a denied
+request withdraws stale content rather than keeping an editable cache.
+
+The legacy `chat-buddy-moments` data is not used, cleared or updated by hosted
+Moments. Older hosted rows mistakenly persisted there have no trusted owner;
+legacy mode hides those rows without deleting the original data. Hosted
+account archives come from the explicit account-and-browser export / live
+server snapshot. Local-only AI/holiday posting and simulated comments and
+reactions run only in legacy mode. Hosted AI events, including any observed
+Moment and later memory projection, still belong to the server runtime; the
+browser does not manufacture them.
+
+The hosted composer sends the exact entered text (trimmed) and supports three
+existing server audience classes: this social graph, accepted friends, and
+only me (an empty restricted allowlist). Selected-friend/hide-from controls
+without a hosted picker, images and location must not silently become public
+text. This Web path has no hosted media upload; media references received
+from the server are shown as unavailable rather than fetched incorrectly.
+The draft is scoped in memory and cleared only after a valid post receipt.
+A failed/unconfirmed post leaves the text available for editing; refresh the
+feed before an explicit retry. There is no automatic posting retry or new
+post-idempotency protocol for an ambiguous server response.
+
+Likes/reactions and comments use bounded optimistic operations, with one
+current mutation per post and a unique client interaction key. Matching
+rapid reactions coalesce; other overlapping operations are declined. A
+failed operation rolls back only its own post; ambiguous interaction retries
+after refresh retain the original key. The feed reports aggregate counts,
+while comment text and reaction identities describe only the viewer's own
+rows (the endpoint does not return all comment bodies). A reply uses a
+confirmed comment/reply parent from the same post. The existing API adds
+reactions but cannot remove them, delete a comment, or perform a hosted
+repost/forward, so these controls must not claim a local-only success.
+Deleting an own post waits for the existing server DELETE receipt.
+
+The server keeps the existing UUID cursor and schemas. The pagination
+boundary uses native PostgreSQL timestamp precision, including multiple
+visible rows inside one millisecond, with continuation still possible from a
+retained same-graph row. Concurrent deletes serialize to one tombstone and
+one event; the second reports the existing not-found outcome. A final
+interaction insert cannot proceed after the moment is deleted, and a supplied
+reply parent must be a comment/reply on that moment. These changes do not
+broaden an audience policy or add a public feed. Native PG regression and
+real Chromium acceptance use only synthetic accounts; they do not certify a
+hosted service deployment or the iOS app.
+
 ### Local Web v1/v2 backup maintenance
 
 The Settings **Export Data** download and cloud account-and-browser export

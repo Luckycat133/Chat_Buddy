@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useCallback } from 'react';
+import React, { createContext, useContext, useCallback, useMemo } from 'react';
 import { INITIAL_PERSONAS } from '../../../data/personas';
 import { useLanguage } from '../../../context/LanguageContext';
 import {
@@ -16,18 +16,10 @@ import {
     createLocalWritingAssist,
     parseMomentAssistResponse,
 } from '../services/momentsContentService';
-import {
-    DEFAULT_AUDIENCE_POLICY,
-    HEART_REACTION,
-    createCloudInteraction,
-    createCloudMoment,
-    mapCloudMoment,
-    newClientInteractionKey,
-} from '../services/momentsCloudService';
+import { HEART_REACTION } from '../services/momentsCloudService';
 import {
     addPostReactionInList,
     appendCommentToPostList,
-    buildCloudPendingMomentPost,
     buildLocalMomentPost,
     buildMomentComment,
     buildRepostStateUpdate,
@@ -35,8 +27,6 @@ import {
     incrementShareInPostList,
     removeCommentFromPostList,
     resolveLocalizedPersonaName,
-    restorePostLikesInList,
-    restorePostReactionInList,
     togglePostLikeInList,
 } from '../services/momentsPostBuilder';
 
@@ -53,10 +43,9 @@ export const MomentsActionProvider = ({
     children,
     setMomentsData,
     setImageApiKey,
-    setCloudFeedError = () => {},
     cloudMode = false,
-    actorNames = {},
-    posts = [],
+    cloudSession,
+    cloudGeneration,
 }) => {
     const { language, resolvedAiLanguage } = useLanguage();
     const preferredLanguage = resolvedAiLanguage || language || 'zh';
@@ -76,141 +65,25 @@ export const MomentsActionProvider = ({
         return newPost.id;
     }, [preferredLanguage, setMomentsData]);
 
-    const createPost = useCallback((content, images = [], video = null, authorId = 'user-me', options = {}) => {
-        if (!cloudMode || authorId !== 'user-me') {
-            return createPostLocal(content, images, video, authorId, options);
-        }
-
-        const placeholder = buildCloudPendingMomentPost(content, images, video, options, preferredLanguage);
-        setMomentsData((prev) => ({ ...prev, posts: [placeholder, ...(prev.posts || [])] }));
-        setCloudFeedError(null);
-
-        (async () => {
-            try {
-                const created = await createCloudMoment({
-                    content: placeholder.content,
-                    audiencePolicy: DEFAULT_AUDIENCE_POLICY,
-                    mediaAssets: [],
-                });
-                const moment = created?.moment || created;
-                const mappedPost = mapCloudMoment(moment, new Map(Object.entries(actorNames)));
-                if (!mappedPost) throw new Error('Cloud moment response was invalid');
-
-                setMomentsData((prev) => ({
-                    ...prev,
-                    posts: (prev.posts || []).map((post) => (
-                        post.id === placeholder.id ? mappedPost : post
-                    )),
-                }));
-            } catch (error) {
-                setMomentsData((prev) => ({
-                    ...prev,
-                    posts: (prev.posts || []).filter((post) => post.id !== placeholder.id),
-                }));
-                setCloudFeedError(error?.message || 'Failed to create cloud moment');
-            }
-        })();
-
-        return placeholder.id;
-    }, [actorNames, cloudMode, createPostLocal, preferredLanguage, setCloudFeedError, setMomentsData]);
+    const createPost = createPostLocal;
 
     const deletePost = useCallback((postId) => {
-        setMomentsData((prev) => ({
-            ...prev,
-            posts: (prev.posts || []).filter((post) => post.id !== postId),
-        }));
+        setMomentsData(prev => ({ ...prev, posts: (prev.posts || []).filter(post => post.id !== postId) }));
     }, [setMomentsData]);
 
     const toggleLike = useCallback((postId, userId = 'user-me') => {
-        const targetPost = posts.find((post) => post.id === postId);
-        if (cloudMode && userId === 'user-me' && targetPost) {
-            const previousLikes = Array.isArray(targetPost.likes) ? targetPost.likes : [];
-            const hadLiked = previousLikes.includes(userId);
-
-            setMomentsData((prev) => ({
-                ...prev,
-                posts: togglePostLikeInList(prev.posts || [], postId, userId),
-            }));
-
-            if (hadLiked) return;
-            setCloudFeedError(null);
-            createCloudInteraction(postId, {
-                type: 'reaction',
-                content: HEART_REACTION,
-                clientIdempotencyKey: newClientInteractionKey(),
-            }).catch((error) => {
-                setMomentsData((prev) => ({
-                    ...prev,
-                    posts: restorePostLikesInList(prev.posts || [], postId, previousLikes),
-                }));
-                setCloudFeedError(error?.message || 'Failed to like cloud moment');
-            });
-            return;
-        }
-
-        setMomentsData((prev) => ({
-            ...prev,
-            posts: togglePostLikeInList(prev.posts || [], postId, userId),
-        }));
-    }, [cloudMode, posts, setCloudFeedError, setMomentsData]);
+        setMomentsData(prev => ({ ...prev, posts: togglePostLikeInList(prev.posts || [], postId, userId) }));
+    }, [setMomentsData]);
 
     const addReaction = useCallback((postId, emoji, userId = 'user-me') => {
-        const targetPost = posts.find((post) => post.id === postId);
-        if (cloudMode && userId === 'user-me' && targetPost) {
-            const previousUsers = Array.isArray(targetPost.reactions?.[emoji])
-                ? targetPost.reactions[emoji]
-                : [];
-            if (previousUsers.includes(userId)) return;
-
-            setMomentsData((prev) => ({
-                ...prev,
-                posts: addPostReactionInList(prev.posts || [], postId, emoji, userId),
-            }));
-            setCloudFeedError(null);
-            createCloudInteraction(postId, {
-                type: 'reaction',
-                content: emoji,
-                clientIdempotencyKey: newClientInteractionKey(),
-            }).catch((error) => {
-                setMomentsData((prev) => ({
-                    ...prev,
-                    posts: restorePostReactionInList(prev.posts || [], postId, emoji, previousUsers),
-                }));
-                setCloudFeedError(error?.message || 'Failed to react to cloud moment');
-            });
-            return;
-        }
-
-        setMomentsData((prev) => ({
-            ...prev,
-            posts: addPostReactionInList(prev.posts || [], postId, emoji, userId),
-        }));
-    }, [cloudMode, posts, setCloudFeedError, setMomentsData]);
+        setMomentsData(prev => ({ ...prev, posts: addPostReactionInList(prev.posts || [], postId, emoji, userId) }));
+    }, [setMomentsData]);
 
     const addComment = useCallback((postId, content, authorId = 'user-me', replyTo = null) => {
         const newComment = buildMomentComment(content, authorId, replyTo, preferredLanguage);
-        setMomentsData((prev) => ({
-            ...prev,
-            posts: appendCommentToPostList(prev.posts || [], postId, newComment),
-        }));
-
-        if (cloudMode && authorId === 'user-me' && posts.some((post) => post.id === postId)) {
-            setCloudFeedError(null);
-            createCloudInteraction(postId, {
-                type: 'comment',
-                content: newComment.content,
-                clientIdempotencyKey: newClientInteractionKey(),
-            }).catch((error) => {
-                setMomentsData((prev) => ({
-                    ...prev,
-                    posts: removeCommentFromPostList(prev.posts || [], postId, newComment.id),
-                }));
-                setCloudFeedError(error?.message || 'Failed to comment on cloud moment');
-            });
-        }
-
+        setMomentsData(prev => ({ ...prev, posts: appendCommentToPostList(prev.posts || [], postId, newComment) }));
         return newComment;
-    }, [cloudMode, posts, preferredLanguage, setCloudFeedError, setMomentsData]);
+    }, [preferredLanguage, setMomentsData]);
 
     const deleteComment = useCallback((postId, commentId) => {
         setMomentsData((prev) => ({
@@ -359,7 +232,7 @@ export const MomentsActionProvider = ({
         return true;
     }, [preferredLanguage, recordLocalPersonaMoment]);
 
-    const value = {
+    const local = {
         createPost,
         deletePost,
         toggleLike,
@@ -379,8 +252,30 @@ export const MomentsActionProvider = ({
         buildCommentSuggestions,
     };
 
+    // Hosted actions never fall through to the legacy feed, even when the
+    // caller is a template persona or an unsupported local-only control.
+    const hosted = useMemo(() => {
+        if (!cloudMode) return null;
+        const unsupported = () => cloudSession.unsupported(cloudGeneration, 'This action is not available for cloud moments');
+        return {
+        createPost: (content, images = [], video = null, authorId = 'user-me', options = {}) =>
+            cloudSession.createPost(cloudGeneration, content, images, video, authorId, { ...options, language: options.language || preferredLanguage }),
+        deletePost: postId => cloudSession.remove(cloudGeneration, postId),
+        toggleLike: (postId, userId = 'user-me') => cloudSession.reaction(cloudGeneration, postId, HEART_REACTION, userId),
+        addReaction: (postId, emoji, userId = 'user-me') => cloudSession.reaction(cloudGeneration, postId, emoji, userId),
+        addComment: (postId, content, authorId = 'user-me', replyTo = null) =>
+            cloudSession.comment(cloudGeneration, postId, content, authorId, replyTo, preferredLanguage),
+        deleteComment: unsupported, incrementShare: unsupported, repostPost: unsupported, setImageApiConfig: unsupported,
+        saveDraft: draft => cloudSession.saveDraft(cloudGeneration, draft),
+        clearDraft: () => cloudSession.clearDraft(cloudGeneration),
+        generateWritingAssist: async ({ content = '', location = '' } = {}) => createLocalWritingAssist({ content, language: preferredLanguage, location }),
+        generateAIFeedback: async () => null, generateDynamicAIPost: async () => false,
+        generateAIComment: async () => null, generateStoryPost: async () => false, buildCommentSuggestions,
+        };
+    }, [cloudMode, cloudSession, cloudGeneration, preferredLanguage]);
+
     return (
-        <MomentsActionContext.Provider value={value}>
+        <MomentsActionContext.Provider value={cloudMode ? hosted : local}>
             {children}
         </MomentsActionContext.Provider>
     );

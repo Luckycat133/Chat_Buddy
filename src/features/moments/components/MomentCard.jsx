@@ -11,7 +11,7 @@ import { sanitizeImageURL } from '../../../utils/sanitizeUtils';
 const REACTION_EMOJIS = ['😂', '❤️', '👍', '🔥', '😮', '😢'];
 
 export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
-    const { toggleLike, deletePost, getAuthor, addReaction } = useMoments();
+    const { toggleLike, deletePost, getAuthor, addReaction, cloudReady, cloudNeedsRefresh } = useMoments();
     const { getDisplayName } = useFriend();
     const { userProfile, getDisplayName: getUserDisplayName } = useUser();
     const { t, language } = useLanguage();
@@ -24,12 +24,15 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
     const isOwn = post.authorId === 'user-me';
     const hasLiked = post.likes.includes('user-me');
     const likeCount = post.likes.length;
-    const commentCount = post.comments.length;
+    const commentCount = post.cloud ? post.commentCount : post.comments.length;
+    const reactionCount = post.cloud ? post.reactionCount : likeCount;
+    const cloudLocked = post.cloud && (!cloudReady || cloudNeedsRefresh || post.pending || Boolean(post.pendingAction));
     const reactions = post.reactions || {};
-    const avatar = sanitizeImageURL(isOwn ? userProfile.avatar : author.avatar);
+    const avatar = sanitizeImageURL(isOwn ? (post.cloud ? null : userProfile.avatar) : author.avatar);
 
     // Get display name
     const getAuthorName = () => {
+        if (isOwn && post.cloud) return language === 'zh' ? '我' : 'You';
         if (isOwn) {
             return getUserDisplayName(language);
         }
@@ -106,7 +109,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                 <span>
                     <span className="font-medium text-[var(--color-primary)]">{commenterName}</span>
                     <span className="text-[var(--color-text-muted)]"> {t('reply_to') || 'replied'} </span>
-                    <span className="font-medium text-[var(--color-primary)]">{comment.replyTo.authorName}</span>
+                    <span className="font-medium text-[var(--color-primary)]">{comment.replyTo.authorName || (comment.replyTo.authorId === 'user-me' ? (language === 'zh' ? '我' : 'You') : '')}</span>
                     <span className="text-[var(--color-text-main)]">: {comment.content}</span>
                 </span>
             );
@@ -143,11 +146,12 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                         <span className="font-medium text-[var(--color-primary)] text-[15px]">
                             {getAuthorName()}
                         </span>
-                        {isOwn && (
+                        {isOwn && !post.pending && (
                             <div className="relative">
                                 <button
                                     type="button"
                                     onClick={() => setShowMenu(!showMenu)}
+                                    disabled={cloudLocked}
                                     className="min-w-11 min-h-11 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-main)]"
                                     aria-label={t('post_options') || 'Post options'}
                                     aria-expanded={showMenu}
@@ -160,9 +164,10 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                         <div className="absolute right-0 top-6 bg-[var(--color-bg-white)] rounded-lg shadow-lg border border-[var(--color-border)] z-20 overflow-hidden">
                                             <button
                                                 onClick={() => {
-                                                    deletePost(post.id);
+                                                    void deletePost(post.id);
                                                     setShowMenu(false);
                                                 }}
+                                                disabled={cloudLocked}
                                                 className="flex items-center gap-2 px-4 py-2 text-red-500 hover:bg-red-50 whitespace-nowrap"
                                             >
                                                 <Trash2 size={16} />
@@ -179,6 +184,14 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                     <p className="text-[var(--color-text-main)] text-[15px] mt-1 whitespace-pre-wrap">
                         {renderContent(post.content)}
                     </p>
+                    {post.cloud && <p className="mt-1 text-[12px] text-[var(--color-text-muted)]">
+                        {post.pending ? (language === 'zh' ? '正在发布…' : 'Posting…') :
+                            post.visibility === 'restricted' ? (language === 'zh' ? '受限可见' : 'Restricted audience') :
+                            post.visibility === 'familiar' ? (language === 'zh' ? '已接受好友可见' : 'Accepted friends') :
+                            (language === 'zh' ? '当前社交图可见' : 'This social graph')}
+                    </p>}
+                    {post.cloud && post.mediaUnavailableCount > 0 && <p className="text-[12px] text-[var(--color-text-muted)]">{language === 'zh' ? '附件暂不可查看' : 'Attachments unavailable in this client'} ({post.mediaUnavailableCount})</p>}
+                    {post.cloud && !post.pending && <p className="text-[12px] text-[var(--color-text-muted)]">{reactionCount} {language === 'zh' ? '个反应' : 'reactions'} · {commentCount} {language === 'zh' ? '条评论' : 'comments'}</p>}
 
                     {/* Images Grid */}
                     {post.images && post.images.length > 0 && (
@@ -219,6 +232,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                 <button
                                     type="button"
                                     onClick={() => setShowReactions(!showReactions)}
+                                    disabled={cloudLocked}
                                     className="min-w-11 min-h-11 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors"
                                     aria-label={t('add_reaction') || 'Add reaction'}
                                     aria-expanded={showReactions}
@@ -234,6 +248,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                                     type="button"
                                                     key={emoji}
                                                     onClick={() => handleReaction(emoji)}
+                                                    disabled={cloudLocked || (post.cloud && reactions[emoji]?.includes('user-me'))}
                                                     className="w-11 h-11 flex items-center justify-center hover:bg-[var(--color-bg-app)] rounded-full text-[18px] transition-transform hover:scale-110"
                                                     aria-label={`${t('react_with') || 'React with'} ${emoji}`}
                                                 >
@@ -245,8 +260,8 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                 )}
                             </div>
 
-                            {/* Repost / Forward */}
-                            <button
+                            {/* Local-only repost/forward has no hosted contract. */}
+                            {!post.cloud && <button
                                 type="button"
                                 onClick={() => setShowRepostSheet(true)}
                                 className="min-w-11 min-h-11 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors"
@@ -254,12 +269,13 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                 aria-label={t('repost') || 'Share to Chat'}
                             >
                                 <Forward size={16} />
-                            </button>
+                            </button>}
 
                             {/* Comment */}
                             <button
                                 type="button"
                                 onClick={() => onCommentClick(post)}
+                                disabled={cloudLocked}
                                 className="min-w-11 min-h-11 flex items-center justify-center gap-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors"
                                 aria-label={t('comment') || 'Comment'}
                             >
@@ -270,7 +286,9 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                             {/* Like */}
                             <button
                                 type="button"
-                                aria-label={hasLiked ? (t('unlike') || 'Unlike') : (t('like') || 'Like')}
+                                aria-label={hasLiked ? (post.cloud ? (language === 'zh' ? '已点赞' : 'Liked') : (t('unlike') || 'Unlike')) : (t('like') || 'Like')}
+                                title={post.cloud && hasLiked ? (language === 'zh' ? '云端暂不支持取消点赞' : 'Removing a cloud reaction is not supported') : undefined}
+                                disabled={cloudLocked || (post.cloud && hasLiked)}
                                 onClick={() => toggleLike(post.id)}
                                 className={cn(
                                     "min-w-11 min-h-11 flex items-center justify-center gap-1 transition-colors",
@@ -278,7 +296,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                 )}
                             >
                                 <Heart size={16} className={hasLiked ? "fill-current" : ""} />
-                                {likeCount > 0 && <span className="text-[12px]">{likeCount}</span>}
+                                {!post.cloud && likeCount > 0 && <span className="text-[12px]">{likeCount}</span>}
                             </button>
                         </div>
                     </div>
@@ -319,7 +337,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                             {formatComment(comment)}
                                         </div>
                                     ))}
-                                    {commentCount > 3 && (
+                                    {!post.cloud && commentCount > 3 && (
                                         <button
                                             onClick={() => onCommentClick(post)}
                                             className="text-[12px] text-[var(--color-primary)] mt-1"
@@ -335,7 +353,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
             </div>
             </div>
 
-            {showRepostSheet && (
+            {!post.cloud && showRepostSheet && (
                 <RepostSheet
                     post={post}
                     authorName={getAuthorName()}

@@ -34,7 +34,7 @@ export default function CommentsSheet({ post, onClose }) {
         addComment,
         deleteComment,
         getAuthor,
-        posts,
+        posts, cloudMode, cloudReady, cloudNeedsRefresh, refreshMoments,
         generateAIComment,
         buildCommentSuggestions: getCommentSuggestions,
     } = useMoments();
@@ -45,11 +45,15 @@ export default function CommentsSheet({ post, onClose }) {
     const [commentText, setCommentText] = useState('');
     const [replyTo, setReplyTo] = useState(null);
     const [isAIReplying, setIsAIReplying] = useState(false);
+    const [sending, setSending] = useState(false);
+    const [sendError, setSendError] = useState(null);
+    const sendRef = useRef(false);
     const inputRef = useRef(null);
     const listBottomRef = useRef(null);
     const trapRef = useFocusTrap(true, onClose);
 
-    const activePost = posts.find(item => item.id === post?.id) || post;
+    const currentPost = posts.find(item => item.id === post?.id);
+    const activePost = cloudMode ? currentPost : currentPost || post;
     const suggestions = getCommentSuggestions(activePost, language);
 
     useEffect(() => {
@@ -85,7 +89,19 @@ export default function CommentsSheet({ post, onClose }) {
     const handleSubmit = async (event) => {
         event?.preventDefault();
         const text = commentText.trim();
-        if (!text) return;
+        if (!text || sendRef.current || (cloudMode && (!cloudReady || cloudNeedsRefresh || activePost.pendingAction))) return;
+        if (cloudMode) {
+            sendRef.current = true;
+            setSending(true);
+            setSendError(null);
+            try {
+                const result = await addComment(activePost.id, text, 'user-me', replyTo);
+                if (result?.success) { setCommentText(''); setReplyTo(null); }
+                else setSendError(result?.error || 'Comment not confirmed');
+            } catch (error) { setSendError(error?.message || 'Comment not confirmed'); }
+            finally { sendRef.current = false; setSending(false); }
+            return;
+        }
 
         const authorName = getUserDisplayName(language);
         const newComment = addComment(activePost.id, text, 'user-me', replyTo);
@@ -148,7 +164,7 @@ export default function CommentsSheet({ post, onClose }) {
                         <X size={22} />
                     </button>
                     <h3 id="comments-sheet-title" className="text-[16px] font-bold text-[var(--color-text-main)]">
-                        {t('comments') || '评论'} {(activePost.comments || []).length > 0 && `(${(activePost.comments || []).length})`}
+                        {t('comments') || '评论'} {(cloudMode ? activePost.commentCount : (activePost.comments || []).length) > 0 && `(${cloudMode ? activePost.commentCount : activePost.comments.length})`}
                     </h3>
                     <div className="w-8" />
                 </div>
@@ -184,6 +200,7 @@ export default function CommentsSheet({ post, onClose }) {
                     </div>
                 )}
 
+                {cloudMode && <p className="px-4 py-2 text-[12px] text-[var(--color-text-muted)]">{language === 'zh' ? '当前只显示你自己的评论，统计包含全部评论。' : 'Only your own comments are available here; the total includes all comments.'}</p>}
                 {/* 评论列表 */}
                 <div className="flex-1 overflow-y-auto p-4">
                     {(activePost.comments || []).length === 0 && !isAIReplying ? (
@@ -192,7 +209,7 @@ export default function CommentsSheet({ post, onClose }) {
                                 <Sparkles size={22} className="text-[var(--color-text-muted)]" />
                             </div>
                             <p className="mt-3 text-[14px] font-medium text-[var(--color-text-muted)]">
-                                {language === 'zh' ? '还没有评论，来第一个说话呀。' : 'No comments yet. Be the first to say something!'}
+                                {cloudMode && activePost.commentCount > 0 ? (language === 'zh' ? '没有你自己的评论。' : 'You have not commented yet.') : (language === 'zh' ? '还没有评论，来第一个说话呀。' : 'No comments yet. Be the first to say something!')}
                             </p>
                         </div>
                     ) : (
@@ -243,7 +260,7 @@ export default function CommentsSheet({ post, onClose }) {
                                                                 {t('replied_verb') || '回复'}
                                                             </span>
                                                             <span className="truncate text-[13px] font-medium text-[var(--color-primary)]">
-                                                                {comment.replyTo.authorName}
+                                                                {comment.replyTo.authorName || (comment.replyTo.authorId === 'user-me' ? (language === 'zh' ? '我' : 'You') : '')}
                                                             </span>
                                                         </>
                                                     )}
@@ -258,7 +275,7 @@ export default function CommentsSheet({ post, onClose }) {
                                             </p>
 
                                             <div className="mt-1.5 flex items-center gap-3">
-                                                <button
+                                                {(!cloudMode || Boolean(comment.cloudInteractionId)) && !comment.pending && <button
                                                     type="button"
                                                     onClick={() => setReplyTo({
                                                         commentId: comment.id,
@@ -269,8 +286,8 @@ export default function CommentsSheet({ post, onClose }) {
                                                 >
                                                     <Reply size={12} />
                                                     {t('reply') || '回复'}
-                                                </button>
-                                                {isOwn && (
+                                                </button>}
+                                                {isOwn && !cloudMode && (
                                                     <button
                                                         type="button"
                                                         onClick={() => deleteComment(activePost.id, comment.id)}
@@ -305,6 +322,8 @@ export default function CommentsSheet({ post, onClose }) {
                     </div>
                 )}
 
+                {sendError && <p role="alert" className="px-4 text-sm text-red-500">{sendError}</p>}
+                {cloudMode && cloudNeedsRefresh && <button type="button" onClick={() => void refreshMoments()} className="px-4 text-left text-sm text-[var(--color-primary)]">{language === 'zh' ? '刷新后重试' : 'Refresh before retrying'}</button>}
                 {/* 输入框 */}
                 <form onSubmit={handleSubmit} className="flex items-center gap-2 border-t border-[var(--color-border)] px-4 py-3">
                     <div className="h-8 w-8 flex-shrink-0 overflow-hidden rounded-full bg-[var(--color-primary)]">
@@ -320,6 +339,8 @@ export default function CommentsSheet({ post, onClose }) {
                         ref={inputRef}
                         type="text"
                         value={commentText}
+                        disabled={sending}
+                        maxLength={cloudMode ? 2000 : undefined}
                         onChange={e => setCommentText(e.target.value)}
                         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(); } }}
                         placeholder={
@@ -331,7 +352,7 @@ export default function CommentsSheet({ post, onClose }) {
                     />
                     <button
                         type="submit"
-                        disabled={!commentText.trim()}
+                        disabled={!commentText.trim() || sending || (cloudMode && (!cloudReady || cloudNeedsRefresh || Boolean(activePost.pendingAction)))}
                         aria-label="发送"
                         className={cn(
                             'flex-shrink-0 rounded-full p-2 transition-all',

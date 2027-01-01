@@ -58,12 +58,12 @@ export function registerMomentRoutes(app: FastifyInstance): void {
 
       // Keyset cursor: must reference a known moment, otherwise the client
       // would silently restart the feed and see duplicates.
-      let cursorCreatedAt: Date | null = null;
+      let cursorCreatedAt: string | null = null;
       if (q.cursor) {
         const [cursorRow] = await db
-          .select({ createdAt: moments.createdAt })
+          .select({ createdAt: sql<string>`${moments.createdAt}::text` })
           .from(moments)
-          .where(eq(moments.id, q.cursor))
+          .where(and(eq(moments.id, q.cursor), eq(moments.socialGraphId, graphId)))
           .limit(1);
         if (!cursorRow) {
           throw new ApiError(
@@ -71,6 +71,8 @@ export function registerMomentRoutes(app: FastifyInstance): void {
             'cursor does not reference a known moment',
           );
         }
+        // PostgreSQL timestamps have microsecond precision. Reading the
+        // offset through JavaScript Date would skip rows in the same ms.
         cursorCreatedAt = cursorRow.createdAt;
       }
 
@@ -82,7 +84,7 @@ export function registerMomentRoutes(app: FastifyInstance): void {
       ];
       if (cursorCreatedAt && q.cursor) {
         conditions.push(
-          sql`(${moments.createdAt}, ${moments.id}) < (${cursorCreatedAt.toISOString()}::timestamptz, ${q.cursor}::uuid)`,
+          sql`(${moments.createdAt}, ${moments.id}) < (${cursorCreatedAt}::timestamptz, ${q.cursor}::uuid)`,
         );
       }
 
@@ -253,6 +255,19 @@ export function registerMomentRoutes(app: FastifyInstance): void {
             : 'moment_commented';
       try {
         await db.transaction(async (tx) => {
+          // Serialize the final append with soft deletion of the moment.
+          // A previously authorized lookup is not authority to write after
+          // the delete transaction has removed its destination.
+          const [destination] = await tx.select({ deletedAt: moments.deletedAt })
+            .from(moments).where(and(eq(moments.id, moment.id), eq(moments.socialGraphId, graphId)))
+            .for('update').limit(1);
+          if (!destination || destination.deletedAt) throw new ApiError(ApiErrorCodes.NotFound, 'Moment not found');
+          if (body.parentInteractionId) {
+            const [parent] = await tx.select({ id: momentInteractions.id }).from(momentInteractions)
+              .where(and(eq(momentInteractions.id, body.parentInteractionId), eq(momentInteractions.momentId, moment.id),
+                inArray(momentInteractions.type, ['comment', 'reply']))).limit(1);
+            if (!parent) throw new ApiError(ApiErrorCodes.ValidationFailed, 'Reply parent must belong to this moment');
+          }
           await tx.insert(momentInteractions).values({
             id,
             momentId: moment.id,
@@ -324,10 +339,12 @@ export function registerMomentRoutes(app: FastifyInstance): void {
 
       const deletedAt = new Date();
       await db.transaction(async (tx) => {
-        await tx
-          .update(moments)
-          .set({ deletedAt })
-          .where(eq(moments.id, moment.id));
+        const [deleted] = await tx.update(moments).set({ deletedAt })
+          .where(and(eq(moments.id, moment.id), eq(moments.actorId, actorId), eq(moments.socialGraphId, graphId), isNull(moments.deletedAt)))
+          .returning({ id: moments.id });
+        // Preserve the existing 404 for an already-deleted post; a racing
+        // second delete must not create a duplicate event or return 500.
+        if (!deleted) throw new ApiError(ApiErrorCodes.NotFound, 'Moment not found');
         await tx.insert(worldEvents).values({
           id: newId<string>(),
           socialGraphId: graphId,

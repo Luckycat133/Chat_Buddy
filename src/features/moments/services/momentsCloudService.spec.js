@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    cloudAudience,
     createCloudInteraction,
     createCloudMoment,
     fetchCloudActorNames,
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../api/cloud-adapter', () => ({
     cloudEnabled: () => true,
     authedCloudFetch: mocks.authedCloudFetch,
+    boundCloudFetch: mocks.authedCloudFetch,
     loadTokens: mocks.loadTokens,
 }));
 
@@ -232,4 +234,19 @@ describe('fetchCloudActorNames', () => {
         expect(map.get(OTHER_ID).publicName).toBe('Luna');
         expect(map.get(VIEWER_ID).publicName).toBe('访客');
     });
+});
+
+
+it('maps only supported hosted audience choices and never silently broadens partial/hidden', () => {
+    expect(cloudAudience('private')).toEqual({ class: 'restricted', allowedActorIds: [] });
+    expect(cloudAudience('familiar')).toEqual({ class: 'familiar', allowedActorIds: [] });
+    expect(() => cloudAudience('partial')).toThrow('audience');
+    expect(() => cloudAudience('hidden')).toThrow('audience');
+});
+
+it('never projects an unexpected foreign viewer interaction as the current user', () => {
+    const moment = { id: '44444444-4444-4444-8444-444444444444', actorId: OTHER_ID, content: 'fixture', createdAt: '2026-01-01T00:00:00.000Z' };
+    const foreign = { id: '55555555-5555-4555-8555-555555555555', actorId: OTHER_ID, momentId: moment.id,
+        type: 'comment', content: 'not mine', createdAt: moment.createdAt };
+    expect(mapCloudFeedItem({ moment, reactionCount: 0, commentCount: 1, viewerInteractions: [foreign] }, VIEWER_ID)).toBeNull();
 });

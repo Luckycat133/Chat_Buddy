@@ -46,6 +46,13 @@ depending on browser storage keys directly.
 Every future export change must increment `_meta.version`. Importers must reject
 unknown major versions without modifying existing user data.
 
+**Hosted Moments:** current account-bound Moments and their interactions are
+not a local compatibility-cache export. Use the account-and-browser backup
+for the server snapshot. Historical cached cloud rows in the old local
+Moments key are retained as historical bytes, but must not be treated as a
+trusted current-account feed or imported to a different account as local
+posts. The scoped hosted draft is in memory only.
+
 **Web restore semantics:** Web v2 continues to carry parsed localStorage values
 and explicit database/store maps. An omitted store is not an instruction to
 delete it; an explicitly empty store is. The current Web importer restores JSON

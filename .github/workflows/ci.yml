@@ -148,10 +148,10 @@ jobs:
             cat "$RUNNER_TEMP/chat-buddy-server.log"
             exit 1
           fi
-      - name: Run A01-A25 and browser migration acceptance
+      - name: Run A01-A25 and browser migration/Moments acceptance
         env:
           E2E_CLOUD_BASE_URL: 'http://127.0.0.1:8080'
-        run: npx playwright test --project=chromium e2e/cloud-first-contact.spec.js e2e/p0-acceptance.spec.js e2e/portable-backup.spec.js e2e/local-backup.spec.js
+        run: npx playwright test --project=chromium e2e/cloud-first-contact.spec.js e2e/p0-acceptance.spec.js e2e/portable-backup.spec.js e2e/local-backup.spec.js e2e/moments.spec.js
       - name: Stop server
         if: always()
         run: |

@@ -26,30 +26,49 @@ const VISIBILITY_OPTIONS = [
     { value: 'private', icon: '🔒', en: 'Only me', zh: '仅自己可见' },
 ];
 
-export default function PostComposer({ isOpen, onClose }) {
+const CLOUD_VISIBILITY_OPTIONS = [
+    { value: 'public', icon: '🌍', en: 'This social graph', zh: '当前社交图可见' },
+    { value: 'familiar', icon: '👥', en: 'Accepted friends', zh: '已接受好友可见' },
+    { value: 'private', icon: '🔒', en: 'Only me', zh: '仅自己可见' },
+];
+
+export default function PostComposer({ isOpen, onClose, initialPrompt = '' }) {
     if (!isOpen) return null;
 
-    return <PostComposerForm onClose={onClose} />;
+    return <PostComposerForm onClose={onClose} initialPrompt={initialPrompt} />;
 }
 
-function PostComposerForm({ onClose }) {
-    const { createPost, draft, saveDraft, clearDraft } = useMoments();
+function PostComposerForm({ onClose, initialPrompt }) {
+    const { createPost, draft, saveDraft, clearDraft, cloudMode, cloudReady, cloudMutating, cloudNeedsRefresh, refreshMoments } = useMoments();
     const { userProfile, getDisplayName } = useUser();
     const { t, language } = useLanguage();
 
     const hasRestoredDraft = Boolean(draft && (draft.content || draft.images?.length > 0 || draft.location));
-    const [content, setContent] = useState(() => hasRestoredDraft ? (draft.content || '') : '');
+    const [content, setContent] = useState(() => hasRestoredDraft ? (draft.content || '') : initialPrompt);
     const [images, setImages] = useState(() => hasRestoredDraft ? (draft.images || []) : []);
     const [isPosting, setIsPosting] = useState(false);
     const [location, setLocation] = useState(() => hasRestoredDraft ? (draft.location || '') : '');
     const [showLocationPicker, setShowLocationPicker] = useState(false);
     const [customLocation, setCustomLocation] = useState('');
-    const [visibility, setVisibility] = useState('public');
+    const [visibility, setVisibility] = useState(() => draft?.visibility || 'public');
     const [showVisibilityPicker, setShowVisibilityPicker] = useState(false);
     const [draftBanner, setDraftBanner] = useState(hasRestoredDraft);
     const fileInputRef = useRef(null);
     const draftTimerRef = useRef(null);
-    const trapRef = useFocusTrap(true, onClose);
+    const postingRef = useRef(false);
+    const [postError, setPostError] = useState(null);
+    const draftValue = useCallback(() => ({ content, images, location, visibility }), [content, images, location, visibility]);
+    const handleClose = useCallback(() => {
+        if (postingRef.current) return;
+        if (cloudMode) {
+            if (content.trim() || visibility !== 'public') saveDraft(draftValue());
+            else clearDraft();
+        }
+        onClose();
+    }, [cloudMode, content, visibility, saveDraft, clearDraft, draftValue, onClose]);
+    const trapRef = useFocusTrap(true, handleClose);
+    const cloudBlocked = cloudMode && (!cloudReady || cloudMutating || cloudNeedsRefresh);
+    const visibilityOptions = cloudMode ? CLOUD_VISIBILITY_OPTIONS : VISIBILITY_OPTIONS;
 
     // Briefly announce that a saved draft was restored.
     useEffect(() => {
@@ -62,16 +81,19 @@ function PostComposerForm({ onClose }) {
     const triggerDraftSave = useCallback(() => {
         if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
         draftTimerRef.current = setTimeout(() => {
-            saveDraft({ content, images, location });
+            saveDraft(draftValue());
         }, 500);
-    }, [content, images, location, saveDraft]);
+    }, [draftValue, saveDraft]);
 
     useEffect(() => {
-        if (content || images.length > 0 || location) {
-            triggerDraftSave();
+        if (cloudMode) {
+            if (content.trim() || visibility !== 'public') saveDraft(draftValue());
+            else clearDraft();
+            return undefined;
         }
+        if (content || images.length > 0 || location) triggerDraftSave();
         return () => { if (draftTimerRef.current) clearTimeout(draftTimerRef.current); };
-    }, [content, images, location, triggerDraftSave]);
+    }, [cloudMode, content, images, location, visibility, draftValue, saveDraft, clearDraft, triggerDraftSave]);
 
     const handleImageSelect = (e) => {
         const files = Array.from(e.target.files);
@@ -120,26 +142,27 @@ function PostComposerForm({ onClose }) {
     };
 
     const handlePost = async () => {
-        if (!content.trim() && images.length === 0) return;
-
+        if (postingRef.current || cloudBlocked || (!content.trim() && images.length === 0)) return;
+        postingRef.current = true;
         setIsPosting(true);
-
-        createPost(content.trim(), images, null, 'user-me', {
-            location: location || null,
-            visibility,
-            visibleTo: null,
-            hiddenFrom: null
-        });
-
-        clearDraft();
-
-        // Reset and close
-        setContent('');
-        setImages([]);
-        setLocation('');
-        setVisibility('public');
-        setIsPosting(false);
-        onClose();
+        setPostError(null);
+        try {
+            const options = { location: location || null, visibility, visibleTo: null, hiddenFrom: null };
+            if (cloudMode) {
+                saveDraft(draftValue());
+                const result = await createPost(content.trim(), images, null, 'user-me', options);
+                if (!result?.success) { setPostError(result?.error || 'Cloud post was not confirmed'); return; }
+            } else createPost(content.trim(), images, null, 'user-me', options);
+            if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+            clearDraft();
+            setContent('');
+            setImages([]);
+            setLocation('');
+            setVisibility('public');
+            setDraftBanner(false);
+            onClose();
+        } catch (error) { setPostError(error?.message || 'Post failed'); }
+        finally { postingRef.current = false; setIsPosting(false); }
     };
 
     const handleDiscard = () => {
@@ -147,6 +170,7 @@ function PostComposerForm({ onClose }) {
         setContent('');
         setImages([]);
         setLocation('');
+        setVisibility('public');
         setDraftBanner(false);
     };
 
@@ -164,7 +188,7 @@ function PostComposerForm({ onClose }) {
     };
 
     const getVisibilityLabel = () => {
-        const opt = VISIBILITY_OPTIONS.find(o => o.value === visibility);
+        const opt = visibilityOptions.find(o => o.value === visibility);
         return opt ? (language === 'zh' ? opt.zh : opt.en) : '';
     };
 
@@ -174,7 +198,8 @@ function PostComposerForm({ onClose }) {
             <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)]">
                 <button
                     type="button"
-                    onClick={onClose}
+                    onClick={handleClose}
+                    disabled={isPosting}
                     aria-label={t('close') || 'Close'}
                     className="min-h-11 min-w-11 text-[var(--color-text-muted)]"
                 >
@@ -184,7 +209,7 @@ function PostComposerForm({ onClose }) {
                 <button
                     type="button"
                     onClick={handlePost}
-                    disabled={isPosting || (!content.trim() && images.length === 0)}
+                    disabled={isPosting || cloudBlocked || (!content.trim() && images.length === 0)}
                     className={cn(
                         "min-h-11 px-4 py-1.5 rounded-full font-medium text-[14px] transition-all",
                         content.trim() || images.length > 0
@@ -214,6 +239,8 @@ function PostComposerForm({ onClose }) {
                     {/* Visibility Selector */}
                     <button
                         onClick={() => setShowVisibilityPicker(!showVisibilityPicker)}
+                        disabled={isPosting}
+                        aria-label={getVisibilityLabel()}
                         className="flex items-center gap-1 text-[12px] text-[var(--color-text-muted)] mt-0.5"
                     >
                         <Eye size={12} />
@@ -226,7 +253,7 @@ function PostComposerForm({ onClose }) {
             {/* Visibility Picker Dropdown */}
             {showVisibilityPicker && (
                 <div className="mx-4 mb-2 bg-[var(--color-bg-app)] rounded-lg overflow-hidden border border-[var(--color-border)]">
-                    {VISIBILITY_OPTIONS.map(opt => (
+                    {visibilityOptions.map(opt => (
                         <button
                             key={opt.value}
                             onClick={() => {
@@ -258,6 +285,7 @@ function PostComposerForm({ onClose }) {
                     </span>
                     <button
                         onClick={handleDiscard}
+                        disabled={isPosting}
                         className="text-[12px] text-[var(--color-text-muted)] underline ml-3"
                     >
                         {t('discard_draft') || 'Discard'}
@@ -265,10 +293,15 @@ function PostComposerForm({ onClose }) {
                 </div>
             )}
 
+            {cloudMode && <p className="px-4 pb-2 text-[12px] text-[var(--color-text-muted)]">{language === 'zh' ? '云端动态目前仅支持文本，不会上传图片或位置。' : 'Cloud moments currently support text only, not photos or location.'}</p>}
+            {postError && <p role="alert" className="px-4 pb-2 text-sm text-red-500">{postError}</p>}
+            {cloudMode && cloudNeedsRefresh && <button type="button" onClick={() => void refreshMoments()} className="mx-4 mb-2 text-left text-sm text-[var(--color-primary)]">{language === 'zh' ? '刷新云端动态后重试' : 'Refresh cloud moments before retrying'}</button>}
             {/* Content Area */}
             <div className="flex-1 overflow-y-auto px-4">
                 <textarea
                     value={content}
+                    disabled={isPosting}
+                    maxLength={cloudMode ? 8000 : undefined}
                     onChange={(e) => setContent(e.target.value)}
                     placeholder={t('whats_new') || "What's on your mind?"}
                     className="w-full h-40 resize-none outline-none text-[16px] placeholder:text-[var(--color-text-light)]"
@@ -369,7 +402,7 @@ function PostComposerForm({ onClose }) {
             )}
 
             {/* Bottom Actions */}
-            <div className="border-t border-[var(--color-border)] px-4 py-3 flex gap-2">
+            {!cloudMode && <div className="border-t border-[var(--color-border)] px-4 py-3 flex gap-2">
                 <input
                     type="file"
                     ref={fileInputRef}
@@ -406,7 +439,7 @@ function PostComposerForm({ onClose }) {
                     <MapPin size={20} />
                     <span className="text-[14px]">{t('location') || 'Location'}</span>
                 </button>
-            </div>
+            </div>}
         </div>
     );
 }

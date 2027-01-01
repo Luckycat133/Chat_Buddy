@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { buildServer } from '../index.js';
 import { closeTestDatabase, createTestDatabase } from '../test/pglite.js';
 import { seedSocialGraph, type SeededGraph } from '../test/fixtures.js';
@@ -157,6 +157,52 @@ describe('moments API: cursor pagination', () => {
     expect(new Set(seen).size).toBe(5);
     // Newest first.
     expect(seen).toEqual([...inserted].reverse());
+  });
+
+  it('walks native sub-millisecond timestamp boundaries without dropping visible moments', async () => {
+    const stamps = ['2026-09-20T10:00:00.123900Z', '2026-09-20T10:00:00.123800Z',
+      '2026-09-20T10:00:00.123000Z', '2026-09-20T10:00:00.122999Z'];
+    const expected: string[] = [];
+    for (const stamp of stamps) {
+      const row = await insertMoment({ content: stamp });
+      await db.execute(sql`update moments set created_at = ${stamp}::timestamptz where id = ${row.id}::uuid`);
+      expected.push(row.id);
+    }
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < stamps.length; page += 1) {
+      const response = await authGet('/v1/moments?limit=1' + (cursor ? '&cursor=' + cursor : ''));
+      expect(response.statusCode).toBe(200);
+      const feed = response.json();
+      seen.push(...feed.items.map((item: { moment: { id: string } }) => item.moment.id));
+      cursor = feed.nextCursor;
+      if (!cursor) break;
+    }
+    expect(seen).toEqual(expected);
+  });
+
+  it('continues from a deleted same-graph cursor while treating a foreign cursor as unknown', async () => {
+    const older = await insertMoment({ createdAt: new Date('2026-09-20T10:00:00.000Z') });
+    const newer = await insertMoment({ actorId: seed.humanActorId, createdAt: new Date('2026-09-20T10:00:01.000Z') });
+    const initial = await authGet('/v1/moments?limit=1');
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json().nextCursor).toBe(newer.id);
+    const deleted = await app.inject({ method: 'DELETE', url: '/v1/moments/' + newer.id,
+      headers: { authorization: `Bearer ${accessToken}` } });
+    expect(deleted.statusCode).toBe(200);
+    const next = await authGet('/v1/moments?limit=1&cursor=' + newer.id);
+    expect(next.statusCode).toBe(200);
+    expect(next.json().items.map((item: { moment: { id: string } }) => item.moment.id)).toEqual([older.id]);
+    expect(next.json().nextCursor).toBeNull();
+    const other = await seedSocialGraph(db);
+    const foreign = await insertMoment({ socialGraphId: other.graphId, actorId: other.characterActorId });
+    const rejected = await authGet('/v1/moments?cursor=' + foreign.id);
+    const unknown = await authGet('/v1/moments?cursor=' + newId<string>());
+    expect(rejected.statusCode).toBe(422);
+    expect(unknown.statusCode).toBe(422);
+    const { request_id: _foreignRequestId, ...foreignError } = rejected.json().error;
+    const { request_id: _unknownRequestId, ...unknownError } = unknown.json().error;
+    expect(foreignError).toEqual(unknownError);
   });
 
   it('rejects a malformed cursor with 422 instead of silently restarting', async () => {
@@ -375,5 +421,31 @@ describe('moments API: human post creation', () => {
     });
     expect(ok.statusCode).toBe(201);
     expect(ok.json().moment.sourceEventId).toBe(owned);
+  });
+});
+
+
+describe('moments API: durable delete and conversation-shaped interactions', () => {
+  it('concurrent deletes of the same own moment commit one tombstone event without a second write failure', async () => {
+    const moment = await insertMoment({ actorId: seed.humanActorId });
+    const remove = () => app.inject({ method: 'DELETE', url: '/v1/moments/' + moment.id, headers: { authorization: `Bearer ${accessToken}` } });
+    const results = await Promise.all([remove(), remove()]);
+    expect(results.map(response => response.statusCode).sort()).toEqual([200, 404]);
+    expect(await interactionEventCount(moment.id, 'moment_deleted')).toBe(1);
+    expect((await authGet('/v1/moments')).json().items).toEqual([]);
+  });
+
+  it('preserves a valid reply parent and rejects a parent from a different moment instead of writing a dangling reply', async () => {
+    const moment = await insertMoment();
+    const other = await insertMoment();
+    const parent = await authPost(`/v1/moments/${moment.id}/interactions`, { type: 'comment', content: 'parent' });
+    expect(parent.statusCode).toBe(200);
+    const id = parent.json().interaction.id;
+    const reply = await authPost(`/v1/moments/${moment.id}/interactions`, { type: 'reply', content: 'reply', parentInteractionId: id });
+    expect(reply.statusCode).toBe(200);
+    expect(reply.json().interaction.parentInteractionId).toBe(id);
+    const rejected = await authPost(`/v1/moments/${other.id}/interactions`, { type: 'reply', content: 'unrelated', parentInteractionId: id });
+    expect(rejected.statusCode).toBe(422);
+    expect(await interactionEventCount(other.id, 'moment_commented')).toBe(0);
   });
 });

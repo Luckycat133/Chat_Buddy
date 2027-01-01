@@ -84,12 +84,18 @@ function FeedTabs({ active, onChange, language }) {
 }
 
 export default function MomentsPage() {
+    const { cloudViewKey } = useMoments();
+    return <MomentsPageSession key={cloudViewKey} />;
+}
+
+function MomentsPageSession() {
     const {
         posts,
         cloudMode,
         cloudFeedCursor,
         cloudFeedLoading,
         cloudFeedError,
+        cloudScope, cloudMutating, cloudNeedsRefresh, refreshMoments,
         loadMoreMoments,
     } = useMoments();
     const { userProfile, getDisplayName } = useUser();
@@ -124,14 +130,16 @@ export default function MomentsPage() {
             result = result.filter(p => p.content?.includes(activeHashtag));
         }
         if (activeTab === 'mine') result = result.filter(p => p.authorId === 'user-me');
-        if (activeTab === 'ai') result = result.filter(p => p.authorId !== 'user-me');
-        if (activeTab === 'with-media') result = result.filter(p => (p.images || []).length > 0);
+        if (activeTab === 'ai') result = result.filter(p => cloudMode ? p.cloudActorType === 'character' : p.authorId !== 'user-me');
+        if (activeTab === 'with-media') result = result.filter(p => (p.images || []).length > 0 || p.mediaUnavailableCount > 0);
         return result;
-    }, [sortedPosts, activeHashtag, activeTab]);
+    }, [sortedPosts, activeHashtag, activeTab, cloudMode]);
 
     const paginatedPosts = filteredPosts.slice(0, visibleCount);
     const trendingTags = useMemo(() => extractTopHashtags(safePosts), [safePosts]);
-    const isLoading = cloudMode ? cloudFeedLoading : entranceLoading;
+    const isLoading = cloudMode ? cloudFeedLoading && safePosts.length === 0 : entranceLoading;
+    const activeSelection = cloudMode ? safePosts.find(post => post.id === selectedPost?.id) : selectedPost;
+    const composeUnavailable = cloudMode && !cloudScope;
 
     const handleLoadMore = () => {
         if (cloudMode) {
@@ -145,6 +153,7 @@ export default function MomentsPage() {
     };
 
     const openComposer = (prompt = '') => {
+        if (cloudMode && !cloudScope) return;
         setComposerPrompt(prompt);
         setShowComposer(true);
     };
@@ -190,6 +199,7 @@ export default function MomentsPage() {
                         <button
                             type="button"
                             onClick={() => openComposer()}
+                            disabled={composeUnavailable}
                             aria-label={t('share_moment') || (language === 'zh' ? '发布动态' : 'Share a Moment')}
                             className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-bg-white)] px-4 py-2 text-[13px] font-bold text-[var(--color-text-main)] shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md"
                         >
@@ -216,6 +226,7 @@ export default function MomentsPage() {
                                     <button
                                         type="button"
                                         onClick={() => openComposer()}
+                                        disabled={composeUnavailable}
                                         className="group flex flex-1 items-center gap-3 rounded-[22px] border border-[var(--color-border)] bg-[var(--color-bg-white)] p-3.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-md"
                                     >
                                         <div className="h-10 w-10 flex-shrink-0 overflow-hidden rounded-[12px] bg-[var(--color-bg-active)]">
@@ -237,6 +248,7 @@ export default function MomentsPage() {
                                         <button
                                             type="button"
                                             aria-label={language === 'zh' ? '写下瞬间' : 'Write a scene'}
+                                            disabled={composeUnavailable}
                                             onClick={() => openComposer(language === 'zh'
                                                 ? '刚才有个瞬间突然让我想慢下来，于是决定先把它记住。'
                                                 : 'A tiny moment slowed me down today, so I wanted to save it before it disappeared.'
@@ -263,7 +275,7 @@ export default function MomentsPage() {
                             </section>
 
                             {/* AI 活跃通知条 */}
-                            {!isLoading && <AIActivityBanner posts={safePosts} language={language} />}
+                            {!isLoading && !cloudMode && <AIActivityBanner posts={safePosts} language={language} />}
 
                             {/* 热门话题横向滚动 */}
                             {trendingTags.length > 0 && !activeHashtag && (
@@ -304,6 +316,14 @@ export default function MomentsPage() {
                                 )}
                             </div>
 
+                            {cloudMode && cloudScope && (
+                                <button type="button" onClick={() => { setVisibleCount(10); void refreshMoments(); }}
+                                    disabled={cloudFeedLoading || cloudMutating} aria-label={language === 'zh' ? '刷新云端动态' : 'Refresh cloud moments'}
+                                    className="min-h-11 flex items-center gap-2 text-[13px] text-[var(--color-primary)] disabled:opacity-50">
+                                    <RefreshCw size={15} />{language === 'zh' ? '刷新动态' : 'Refresh moments'}
+                                </button>
+                            )}
+                            {cloudMode && cloudNeedsRefresh && <p className="text-[13px] text-[var(--color-text-muted)]">{language === 'zh' ? '操作结果未确认，请先刷新。' : 'A write was not confirmed. Refresh before retrying.'}</p>}
                             {cloudMode && cloudFeedError && (
                                 <div
                                     role="alert"
@@ -329,6 +349,10 @@ export default function MomentsPage() {
                                                 ? (language === 'zh' ? `没有关于 ${activeHashtag} 的动态` : `No posts tagged ${activeHashtag}`)
                                                 : (t('no_posts') || (language === 'zh' ? '还没有动态' : 'Nothing here yet')))}
                                     </h3>
+                                    {cloudMode && cloudFeedCursor && (
+                                        <button type="button" disabled={cloudFeedLoading || cloudMutating} onClick={handleLoadMore}
+                                            className="mt-3 text-sm text-[var(--color-primary)]">{language === 'zh' ? '加载更多动态' : 'Load more moments'}</button>
+                                    )}
                                     <p className="mt-2 max-w-xs text-[13px] leading-6 text-[var(--color-text-muted)]">
                                         {activeHashtag
                                             ? (language === 'zh' ? '换一个话题看看，或者自己发一条来开个头。' : 'Try another topic, or post something new to start the conversation.')
@@ -337,6 +361,7 @@ export default function MomentsPage() {
                                     <button
                                         type="button"
                                         onClick={() => openComposer()}
+                                        disabled={composeUnavailable}
                                         className="mt-5 inline-flex items-center gap-2 rounded-full bg-[var(--color-primary)] px-5 py-2.5 text-[13px] font-bold text-[var(--color-on-primary)] transition-all hover:-translate-y-0.5"
                                     >
                                         <Camera size={15} />
@@ -369,7 +394,7 @@ export default function MomentsPage() {
                                         <button
                                             type="button"
                                             onClick={handleLoadMore}
-                                            disabled={cloudMode && cloudFeedLoading}
+                                            disabled={cloudMode && (cloudFeedLoading || cloudMutating)}
                                             className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-bg-white)] py-3 text-[13px] font-semibold text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-bg-hover)] disabled:cursor-wait disabled:opacity-60"
                                         >
                                             <RefreshCw size={14} className={cloudMode && cloudFeedLoading ? 'animate-spin' : ''} />
@@ -400,9 +425,9 @@ export default function MomentsPage() {
             />
 
             {/* 评论弹窗 */}
-            {selectedPost && (
+            {activeSelection && (
                 <CommentsSheet
-                    post={selectedPost}
+                    post={activeSelection}
                     onClose={() => setSelectedPost(null)}
                 />
             )}
