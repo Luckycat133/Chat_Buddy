@@ -7,10 +7,11 @@
 import { z } from 'zod';
 import {
   ApiErrorSchema,
-  MessageSchema,
+  MessageListSchema,
   SyncEnvelopeSchema,
   type ApiError,
-  type Message,
+  type MessageList,
+  type MessageWindowMode,
   type SyncEnvelope,
 } from '../../shared/contracts/index.js';
 import type {
@@ -46,7 +47,6 @@ const ReadySchema = z.object({
   ok: z.boolean(),
   reason: z.string().optional(),
 });
-const MessageListSchema = z.object({ items: z.array(MessageSchema) });
 const SendMessageResultSchema = z.object({
   id: z.guid(),
   sequence: z.number().int().min(0),
@@ -91,10 +91,10 @@ export class CloudClient {
     return this.request('/readyz', { method: 'GET', auth: false }, ReadySchema);
   }
 
-  async listActors(): Promise<ActorListItem[]> {
+  async listActors(options: { signal?: AbortSignal } = {}): Promise<ActorListItem[]> {
     const body = await this.request(
       '/v1/actors',
-      { method: 'GET' },
+      { method: 'GET', signal: options.signal },
       ActorListSchema,
     );
     return body.items;
@@ -128,17 +128,19 @@ export class CloudClient {
 
   async getMessages(
     conversationId: string,
-    options: { cursor?: number; limit?: number } = {},
-  ): Promise<{ items: Message[] }> {
+    options: { cursor?: number; limit?: number; window?: MessageWindowMode; anchor?: number; signal?: AbortSignal } = {},
+  ): Promise<MessageList> {
     const params = new URLSearchParams();
     if (options.cursor !== undefined) {
       params.set('cursor', String(options.cursor));
     }
     if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.window !== undefined) params.set('window', options.window);
+    if (options.anchor !== undefined) params.set('anchor', String(options.anchor));
     const suffix = params.size > 0 ? `?${params.toString()}` : '';
     return this.request(
       `/v1/conversations/${encodeURIComponent(conversationId)}/messages${suffix}`,
-      { method: 'GET' },
+      { method: 'GET', signal: options.signal },
       MessageListSchema,
     );
   }
@@ -190,7 +192,7 @@ export class CloudClient {
 
   private async request<T>(
     path: string,
-    init: { method: string; body?: unknown; auth?: boolean },
+    init: { method: string; body?: unknown; auth?: boolean; signal?: AbortSignal },
     schema: z.ZodType<T>,
   ): Promise<T> {
     const headers: Record<string, string> = {
@@ -206,6 +208,7 @@ export class CloudClient {
       headers,
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       credentials: 'include',
+      ...(init.signal ? { signal: init.signal } : {}),
     };
     const res = init.auth !== false && this.authenticatedFetch
       ? await this.authenticatedFetch(path, request)

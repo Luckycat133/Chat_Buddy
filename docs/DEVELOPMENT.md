@@ -256,21 +256,72 @@ the whole tab loses that in-memory attempt identity. The existing draft
 storage format is unchanged; do not assume exactly-once delivery across a
 browser process restart or blindly resend an ambiguous old draft.
 
-Explicit message refresh reads the existing server-authorized page. The exact
+Message refresh reads the current server-authorized window. The exact
 own sender/conversation/key and persisted message identity can reconcile a
 lost response, resolve the matching draft (only if still unchanged) and
 replace the local bubble with server fields. Conflicting sender/identity,
 invalid receipts and permanent API rejections are not treated as success.
 A page requested before a successful receipt cannot overwrite that receipt;
-a newer authoritative page may remove the old local overlay. Failed history
-reads hide the page and local retry actions until an authorized read succeeds.
-Known messages are ordered by the server sequence, not HTTP response order,
-and a single operation keeps its bubble identity after receipt.
+a newer authorized window can remove an absent receipt only if it actually
+covers that receipt's sequence. Failed history reads hide the window and
+local retry actions until an authorized read succeeds. Known messages are
+ordered by the server sequence, not HTTP response order, and a single
+operation keeps its bubble identity after receipt.
 
-There is no server or API contract change in this maintenance slice. The
-existing `cursor` remains inclusive and ascending, including the restored
-message viewer. Live history still uses the existing first-100 query; the
-new manual refresh is not latest-tail pagination, automatic polling or
-delta-sync integration. Implement those separately with explicit history
-visibility/revocation semantics rather than accumulating unchecked cached
-rows.
+### Live cloud history windows (Web)
+
+The existing `GET /v1/conversations/:conversationId/messages` without a
+window retains its ascending, inclusive `cursor` and exact `{ items }`
+envelope. In particular, existing clients and the restored/read-only viewer
+do not opt into the new behavior. The optional Web window protocol is:
+
+| Query | Selection (ordered ascending in the response) |
+| --- | --- |
+| `window=latest&limit=100` | Latest visible messages |
+| `window=older&anchor=N&limit=100` | Latest visible messages strictly before sequence N |
+| `window=newer&anchor=N&limit=100` | Earliest visible messages strictly after sequence N |
+| `window=through&anchor=N&limit=100` | Latest visible messages through sequence N, inclusive; pins a reader's current window |
+
+Every explicit window returns `{ items, page: { window, anchor?, hasOlder,
+hasNewer } }`. Anchors are nonnegative PostgreSQL integer sequences;
+`latest` has no anchor. `cursor` and window parameters cannot be combined.
+The existing maximum limit of 200 remains in force. Page flags are based on
+actual visible rows, not sequence arithmetic, and do not describe
+pre-admission/deleted messages. The page, active membership, group admission
+boundary, reply target redaction and both flags are read in one read-only
+repeatable-read transaction. The existing conversation/sequence index serves
+both forward and backward scans. There is no schema migration or change to
+write authorization, authentication, or the cloud feature flag.
+
+The live Web view keeps one bounded authoritative page (100 rows), with
+explicit Earlier, Newer and Latest controls. It does not concatenate pages
+admitted at different times, guess missing sequences, or cache old pages
+after a switch. While following the tail it refreshes the latest window;
+scrolling away pins the displayed upper boundary on the next read, so
+incoming bursts cannot silently evict the messages being read. Each historical
+refresh replaces that window, including edits, deletions and an emptied
+window after group re-admission. A reader can always return to Latest.
+The timeline preserves a visible bubble offset where a surviving anchor
+exists; a changed page moves to its intended edge instead of reusing a
+different page's numeric scroll position. A deliberate send from history
+returns to Latest; outstanding operations are not inserted into older pages.
+
+Only the current authorized live view polls (10-second interval while the
+document is visible, with a refresh on return/focus), coalesces simultaneous
+refreshes, and aborts/discards superseded reads. A 30-second read deadline
+clears unverified data and releases even a stuck transport, so the next
+foreground poll can recover. Actor metadata is refreshed
+separately when needed or periodically rather than on every page read.
+Authorization denial stops automatic polling and clears visible data;
+transient read failures also hide the unverified window, and a subsequent
+authorized read can recover. No background send/retry is scheduled. The
+existing welcome-message read receipt is emitted only when its bubble is
+rendered in a visible tab. This is bounded page polling, not a WebSocket or
+global delta-sync consumer, and does not claim immediate revocation delivery
+between reads.
+
+Deploy the server first when possible. New Web code distinguishes the old
+server's legacy envelope from a window response, retains its first-page
+behavior with a clear update notice, and does not interpret the first page
+as a latest window or silently advance an unsupported cursor. Old clients
+may continue using their existing inclusive ascending contract.

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo } from 'react';
 import { useTimelineViewport } from '../../hooks/useTimelineViewport';
 import { cn } from '../../../../utils/cn';
 import { useLanguage } from '../../../../context/LanguageContext';
@@ -7,7 +7,7 @@ import { shouldShowTimeSeparator } from '../../../../utils/formatTime';
 import { PortableAttachmentSchema } from '../../../../../shared/contracts/portable-backup';
 import TTSButton from '../TTSButton';
 
-function CloudMessageBubble({ message, isMe, senderName, onRetry, reply }) {
+function CloudMessageBubble({ message, isMe, senderName, onRetry, reply, anchor }) {
   const { t, language } = useLanguage();
   const failed = ['failed', 'conflicted', 'rejected'].includes(message.status);
 
@@ -16,6 +16,7 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, reply }) {
       <div
         role="alert"
         data-testid="cloud-message-error"
+        data-cloud-message-anchor={anchor}
         className="mx-auto my-3 flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-[var(--color-danger)]/30 bg-[var(--color-bg-white)] px-4 py-3 text-sm text-[var(--color-text-main)] shadow-sm"
       >
         <div className="flex-1 min-w-0">
@@ -49,6 +50,7 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, reply }) {
   return (
     <div
       data-testid="cloud-message-bubble"
+      data-cloud-message-anchor={anchor}
       data-message-id={message.id}
       className={cn(
         'flex mb-2 bubble-enter',
@@ -104,9 +106,14 @@ export default function CloudMessageTimeline(props) {
   return <CloudMessageTimelineSession key={props.conversationId ?? props.messages[0]?.conversationId ?? ''} {...props} />;
 }
 
-function CloudMessageTimelineSession({ messages, actorMap, currentActorId, onRetry }) {
+function CloudMessageTimelineSession({ messages, actorMap, currentActorId, onRetry, navigation, onFollowChange, emptyHint }) {
   const { language, t } = useLanguage();
-  const { viewportRef, contentRef, onScroll } = useTimelineViewport();
+  const { viewportRef, contentRef, onScroll, moveToEdge } = useTimelineViewport(false, {
+    anchorAttribute: 'data-cloud-message-anchor', onFollowChange,
+  });
+  useLayoutEffect(() => {
+    if (navigation) moveToEdge(navigation.edge);
+  }, [navigation, moveToEdge]);
 
   const items = useMemo(() => {
     const visible = messages.filter(message => !message.deletedAt);
@@ -139,13 +146,13 @@ function CloudMessageTimelineSession({ messages, actorMap, currentActorId, onRet
       data-testid="cloud-message-timeline"
       ref={viewportRef}
       onScroll={onScroll}
-      className="flex-1 overflow-y-auto p-4 pb-20 md:pb-4 custom-scrollbar"
+      className="flex-1 min-h-0 overflow-y-auto p-4 pb-20 md:pb-4 custom-scrollbar"
     >
       <div ref={contentRef} className={items.length === 0 ? 'h-full' : undefined}>
       {items.length === 0 && (
         <div className="h-full min-h-[40vh] flex flex-col items-center justify-center text-center px-8">
           <p className="text-sm text-[var(--color-text-muted)] mt-1">
-            {t('cloud_chat_empty_hint')}
+            {emptyHint ?? t('cloud_chat_empty_hint')}
           </p>
         </div>
       )}
@@ -156,6 +163,7 @@ function CloudMessageTimelineSession({ messages, actorMap, currentActorId, onRet
           )}
           <CloudMessageBubble
             message={item.message}
+            anchor={item.key}
             reply={item.reply}
             isMe={item.isMe}
             senderName={item.senderName}

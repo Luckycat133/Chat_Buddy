@@ -93,6 +93,23 @@ describe('CloudClient conversation and media methods', () => {
     });
   });
 
+  it('preserves opt-in message-window metadata and abort signal without changing the legacy request', async () => {
+    const envelope = { ...messageEnvelope(), page: {
+      window: 'through', anchor: 5, hasOlder: false, hasNewer: true,
+    } };
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(envelope))
+      .mockResolvedValueOnce(jsonResponse(messageEnvelope()));
+    const client = new CloudClient({ baseUrl: 'https://cloud.example', getAccessToken: () => 'token', fetchImpl });
+    const controller = new AbortController();
+    const result = await client.getMessages(CONVERSATION_ID, { limit: 100, window: 'through', anchor: 5, signal: controller.signal });
+    expect(result).toEqual(envelope);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(`https://cloud.example/v1/conversations/${CONVERSATION_ID}/messages?limit=100&window=through&anchor=5`);
+    expect(fetchImpl.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    // Older deployments omit page entirely; the client must not invent it.
+    expect(await client.getMessages(CONVERSATION_ID, { limit: 100, window: 'latest' })).toEqual(messageEnvelope());
+  });
+
   it('calls the server-owned image and TTS capability endpoints', async () => {
     const fetchImpl = vi
       .fn()

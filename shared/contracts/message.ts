@@ -29,6 +29,27 @@ export const MessageSchema = z.object({
 });
 export type Message = z.infer<typeof MessageSchema>;
 
+// Optional, explicitly requested live-history paging. Legacy message reads
+// retain their ascending inclusive cursor and { items } envelope.
+export const MessageWindowModeSchema = z.enum(['latest', 'older', 'newer', 'through']);
+export type MessageWindowMode = z.infer<typeof MessageWindowModeSchema>;
+
+export const MessageWindowSchema = z.object({
+  window: MessageWindowModeSchema,
+  anchor: z.number().int().min(0).max(2147483647).optional(),
+  hasOlder: z.boolean(),
+  hasNewer: z.boolean(),
+}).refine(page => (page.window === 'latest') === (page.anchor === undefined), {
+  message: 'Latest windows do not take an anchor; other windows require one',
+});
+
+export const MessageListSchema = z.object({
+  items: z.array(MessageSchema),
+  page: MessageWindowSchema.optional(),
+});
+export type MessageList = z.infer<typeof MessageListSchema>;
+
+
 export const MessageBurstSchema = z.object({
   id: z.guid(),
   conversationId: z.guid(),

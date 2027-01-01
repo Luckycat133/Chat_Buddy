@@ -405,4 +405,66 @@ describe('CloudChatWindow', () => {
     expect(cloud.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('shows earlier/newer/latest navigation and replaces rather than retaining a now-empty history page', async () => {
+    const user = userEvent.setup();
+    const row = (sequence) => ({
+      id: 'page-row-' + sequence, conversationId: 'c1', senderActorId: 'actor-me',
+      sequence, clientIdempotencyKey: 'page-key-' + sequence, kind: 'text',
+      content: 'Window line ' + sequence, structuredPayload: null, replyToMessageId: null,
+      burstId: null, status: 'accepted', deletedAt: null, editedAt: null, createdAt: '2026-12-31T00:00:00Z',
+    });
+    const latest = { items: Array.from({ length: 100 }, (_, i) => row(i + 21)),
+      page: { window: 'latest', hasOlder: true, hasNewer: false } };
+    const cloud = createMockCloud({ getMessages: vi.fn().mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ items: [row(20)], page: { window: 'older', anchor: 21, hasOlder: false, hasNewer: true } })
+      .mockResolvedValueOnce({ items: [], page: { window: 'older', anchor: 21, hasOlder: false, hasNewer: true } })
+      .mockResolvedValueOnce(latest) });
+    renderRoute(cloud);
+    expect(await screen.findByText('Window line 120')).toBeInTheDocument();
+    expect(screen.queryByText('Window line 20')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    expect(await screen.findByText('Window line 20')).toBeInTheDocument();
+    expect(screen.queryByText('Window line 120')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Newer messages' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Latest messages' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Refresh messages' }));
+    expect(await screen.findByText('No messages in this history window.')).toBeInTheDocument();
+    expect(screen.queryByText('Window line 20')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Latest messages' }));
+    expect(await screen.findByText('Window line 120')).toBeInTheDocument();
+    expect(cloud.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('labels the legacy server fallback instead of claiming its first page is latest', async () => {
+    renderRoute(createMockCloud());
+    expect(await screen.findByText('This server does not support latest-history paging. Update the server to see recent messages.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Latest messages' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeEnabled();
+  });
+
+  it('does not create an onboarding read receipt for a window that finishes while hidden', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      const welcome = {
+        id: 'mira-welcome', conversationId: 'c1', senderActorId: 'actor-mira',
+        sequence: 1, clientIdempotencyKey: 'mira-first-contact-v1', kind: 'text',
+        content: 'Visually read welcome', status: 'accepted', createdAt: '2026-09-24T00:00:00Z',
+      };
+      const cloud = createMockCloud({
+        getMessages: vi.fn().mockResolvedValue({
+          items: [welcome], page: { window: 'latest', hasOlder: false, hasNewer: false },
+        }),
+      });
+      renderRoute(cloud);
+      expect(await screen.findByText(welcome.content)).toBeInTheDocument();
+      expect(cloudMocks.authedCloudFetch).not.toHaveBeenCalled();
+      visibility.mockReturnValue('visible');
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+      expect(cloudMocks.authedCloudFetch).toHaveBeenCalledTimes(1);
+      expect(cloud.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
 });

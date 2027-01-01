@@ -38,6 +38,13 @@ function CloudChatWindow({ conversationId, firstSequence }) {
     sendMessage,
     retryMessage,
     refetch,
+    page,
+    legacy,
+    navigation,
+    older,
+    newer,
+    latest,
+    setFollowing,
     actorMap,
     currentActorId,
   } = useCloudMessages(conversationId, firstSequence);
@@ -50,18 +57,25 @@ function CloudChatWindow({ conversationId, firstSequence }) {
 
   // A committed welcome bubble, not opening the chat, triggers the receipt.
   useEffect(() => {
-    if (!welcomeId || postedWelcome.current === welcomeId) return;
-    postedWelcome.current = welcomeId;
-    authedCloudFetch('/v1/onboarding/read', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ conversationId, messageId: welcomeId }),
-    }).then((response) => {
-      if (!response.ok) postedWelcome.current = null;
-    }).catch(() => {
-      // The timeline stays usable. Reopening retries an unpersisted receipt.
-      postedWelcome.current = null;
-    });
+    if (!welcomeId) return undefined;
+    const record = () => {
+      if (document.visibilityState === 'hidden' || postedWelcome.current === welcomeId) return;
+      postedWelcome.current = welcomeId;
+      const retry = () => {
+        if (postedWelcome.current === welcomeId) postedWelcome.current = null;
+      };
+      authedCloudFetch('/v1/onboarding/read', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ conversationId, messageId: welcomeId }),
+      }).then(response => {
+        if (!response.ok) retry();
+      }).catch(retry);
+    };
+    // A page response finishing in a hidden tab is not a read receipt.
+    record();
+    document.addEventListener('visibilitychange', record);
+    return () => document.removeEventListener('visibilitychange', record);
   }, [conversationId, welcomeId]);
 
   const handleSend = (content, submission) => sendMessage(content, submission);
@@ -151,12 +165,40 @@ function CloudChatWindow({ conversationId, firstSequence }) {
         onClose={() => setWeatherSheetOpen(false)}
       />
 
+      {legacy && (
+        <p role="status" className="px-4 py-2 text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
+          {t('cloud_history_legacy')}
+        </p>
+      )}
+      {page && (page.hasOlder || page.hasNewer || page.window !== 'latest') && (
+        <nav aria-label={t('cloud_history_navigation')} className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 px-3 py-2 text-xs border-b border-[var(--color-border)]">
+          {page.hasOlder && (
+            <button type="button" className="min-h-9 text-[var(--color-primary)] hover:underline" onClick={older}>
+              {t('cloud_history_earlier')}
+            </button>
+          )}
+          {page.window !== 'latest' && <span role="status" className="text-[var(--color-text-muted)]">{t('cloud_history_browsing')}</span>}
+          {page.hasNewer && (
+            <button type="button" className="min-h-9 text-[var(--color-primary)] hover:underline" onClick={newer}>
+              {t('cloud_history_newer')}
+            </button>
+          )}
+          {page.window !== 'latest' && (
+            <button type="button" className="min-h-9 font-semibold text-[var(--color-primary)] hover:underline" onClick={latest}>
+              {t('cloud_history_latest')}
+            </button>
+          )}
+        </nav>
+      )}
       <CloudMessageTimeline
         conversationId={conversationId}
         messages={messages}
         actorMap={actorMap}
         currentActorId={currentActorId}
         onRetry={handleRetry}
+        navigation={navigation}
+        onFollowChange={setFollowing}
+        emptyHint={page && page.window !== 'latest' ? t('cloud_history_empty') : undefined}
       />
 
       {sendError && (

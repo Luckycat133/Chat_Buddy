@@ -235,7 +235,7 @@ function createBook(scope, conversationId, actorId) {
             return start(op, dispatch);
         },
 
-        reconcile(rows, startedAt) {
+        reconcile(rows, startedAt, covers = () => true) {
             const byKey = new Map(rows.map(row => [row.clientIdempotencyKey, row]));
             const byId = new Set(rows.map(row => row.id));
             const bySequence = new Set(rows.map(row => row.sequence));
@@ -259,10 +259,10 @@ function createBook(scope, conversationId, actorId) {
                         fail(op, 'Message operation conflicts with an existing row', 'conflicted');
                     }
                     changed = true;
-                } else if (op.phase === 'accepted' && (byId.has(op.receipt.id) || bySequence.has(op.receipt.sequence) || op.receiptVersion <= startedAt)) {
-                    // A newer authorized page replaces old receipt overlays.
-                    // Absence may mean deletion, a changed page or lost
-                    // visibility; never resurrect the old content.
+                } else if (op.phase === 'accepted' && (byId.has(op.receipt.id) || bySequence.has(op.receipt.sequence) || (op.receiptVersion <= startedAt && covers(op.receipt.sequence)))) {
+                    // Only a newer authorized page covering this sequence
+                    // can use absence as negative evidence (deleted or no
+                    // longer visible). A different window proves nothing.
                     operations.delete(key);
                     changed = true;
                 }

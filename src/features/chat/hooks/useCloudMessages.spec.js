@@ -83,7 +83,7 @@ describe('useCloudMessages', () => {
     expect(result.current.messages).toHaveLength(1);
     expect(result.current.messages[0].content).toBe('hello');
     expect(result.current.actorMap.get('actor-1').publicName).toBe('Mira');
-    expect(cloud.getMessages).toHaveBeenCalledWith('c1', { limit: 100 });
+    expect(cloud.getMessages).toHaveBeenCalledWith('c1', expect.objectContaining({ limit: 100, window: 'latest', signal: expect.any(AbortSignal) }));
   });
 
   it('test_when_fetch_fails_should_surface_truthful_error_without_fake_data', async () => {
@@ -271,7 +271,7 @@ describe('useCloudMessages', () => {
     let first;
     act(() => { first = staleSend('old'); });
     view.rerender({ id: 'c2' });
-    await waitFor(() => expect(cloud.getMessages).toHaveBeenLastCalledWith('c2', { limit: 100 }));
+    await waitFor(() => expect(cloud.getMessages).toHaveBeenLastCalledWith('c2', expect.objectContaining({ limit: 100, window: 'latest', signal: expect.any(AbortSignal) })));
     await act(async () => { post.reject(new Error('old failure')); await first; });
     expect.soft(view.result.current.sendError).toBeNull();
     expect.soft(view.result.current.sendStatus).toBe('idle');
