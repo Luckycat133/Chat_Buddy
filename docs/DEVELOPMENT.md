@@ -392,6 +392,53 @@ server first for full functionality. The current bounded-page polling and
 current-tab receipt limitations above remain unchanged; no migration, new
 write route, authentication change, or durable outbox is introduced.
 
+### Local Web v1/v2 backup maintenance
+
+The Settings **Export Data** download and cloud account-and-browser export
+both require every local IndexedDB store to be read successfully. A successful
+`getAll` request alone is not enough: the owning read transaction must commit,
+and every maintenance database connection is closed on success or failure.
+The optional partial snapshot helper omits unreadable stores, never represents
+a failed read as an empty deletion instruction. The full Web v2 wire shape and
+version are unchanged.
+
+A local import validates the document, including explicit empty stores, and
+opens all named destinations before writing. Missing stores are not cleared;
+an invalid or unavailable explicit store is rejected. For each named store,
+restore captures the exact preceding records inside the same IndexedDB
+read/write transaction that replaces them. Local storage raw bytes and
+committed stores are compensated in reverse order if a later write fails. The
+in-memory rollback budget is a conservative size estimate of 100 MiB and at
+most 100,000 records per store. A previous state that cannot be safely
+snapshotted is not replaced. Existing Web v1/v2 JSON-backed UI and AI language
+preferences are re-encoded as JSON strings for their actual readers; other
+legacy raw string keys keep their established representation.
+
+Five separate databases and localStorage do not provide a shared durable
+transaction. This is runtime compensation, not crash-atomic recovery. It
+checks the imported state before compensating a committed store/key and never
+clobbers a later independent edit. When any compensation cannot be completed,
+the Settings screen explicitly reports **incomplete rollback**; review or
+export current data before retrying. As before, changing an imported endpoint
+clears the current tab's provider-key fallback before the local writes, even
+if a later write fails. Session and cloud account data are not part of this
+local migration. Keep other tabs closed, avoid edits during restore and reload
+promptly on success so stale in-memory app state does not write old data back.
+
+Local import/export/clear operations reject overlapping requests in the same
+tab and, on browsers with Web Locks, cooperating same-origin tabs. Ordinary
+app writers do not acquire this maintenance lock. Privacy clear/log out retain
+their best-effort deletion semantics: independently available data is cleared
+and failures are reported, not rolled back.
+
+`e2e/local-backup.spec.js` exercises the real Settings file picker, download,
+reload and native Chromium IndexedDB/localStorage, including transaction abort
+after request success, real localStorage quota, callback completion, failed
+compensation, overlapping maintenance, explicit empty versus omitted stores,
+and exact language/record round-trips. The prior cloud/private archive
+acceptances remain separate. These are isolated browser fixtures, not
+production backups or device migration certification.
+
 ### Restored history and embedded attachments (Web)
 
 A restored link is an explicitly read-only route. The absence of

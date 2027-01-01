@@ -51,6 +51,8 @@ export default function Settings() {
     const [showBackgroundModal, setShowBackgroundModal] = useState(false);
     const [showApiConfig, setShowApiConfig] = useState(false);
     const [importMsg, setImportMsg] = useState(null);
+    const [dataBusy, setDataBusy] = useState(false);
+    const dataBusyRef = React.useRef(false);
     const [memoryCharacter, setMemoryCharacter] = useState(null); // T12: Memory panel
     const [showMemorySelector, setShowMemorySelector] = useState(false);
     // T14/T15 panels
@@ -64,52 +66,65 @@ export default function Settings() {
     const memorySelectorRef = useFocusTrap(showMemorySelector, () => setShowMemorySelector(false));
     const privacyModalRef = useFocusTrap(showPrivacyModal, () => setShowPrivacyModal(false));
 
-    const handleExport = async () => {
-        try {
-            await exportAllData();
-        } catch {
-            setImportMsg({ type: 'error', text: t('export_failed') });
-        }
+    const runDataAction = async (action) => {
+        if (dataBusyRef.current) return;
+        dataBusyRef.current = true;
+        setDataBusy(true);
+        setImportMsg(null);
+        try { await action(); }
+        finally { dataBusyRef.current = false; setDataBusy(false); }
     };
+    const busyError = error => error?.message === 'local_data_busy';
+    const blockedError = error => error?.message?.startsWith('backup_database_blocked:');
 
-    const handleImport = async (e) => {
+    const handleExport = () => runDataAction(async () => {
+        try { await exportAllData(); }
+        catch (error) {
+            setImportMsg({ type: 'error', text: t(busyError(error) ? 'local_data_busy' : blockedError(error) ? 'local_data_blocked' : 'export_failed') });
+        }
+    });
+
+    const handleImport = (e) => {
         const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-            const count = await importData(file);
-            setImportMsg({ type: 'success', text: t('import_success', { count }) });
-        } catch (err) {
-            setImportMsg({ type: 'error', text: t('import_failed', { error: err.message }) });
-        }
         e.target.value = '';
+        if (!file) return;
+        return runDataAction(async () => {
+            try {
+                const count = await importData(file);
+                setImportMsg({ type: 'success', text: t('import_success', { count }) });
+            } catch (error) {
+                const text = busyError(error) ? t('local_data_busy')
+                    : blockedError(error) ? t('local_data_blocked')
+                    : error?.message === 'backup_rollback_incomplete' ? t('import_rollback_incomplete')
+                    : error?.message?.startsWith('backup_rollback_snapshot_') ? t('import_snapshot_unavailable')
+                    : t('import_failed', { error: error?.message || String(error) });
+                setImportMsg({ type: 'error', text });
+            }
+        });
     };
 
-    const handleLogout = async () => {
-        if (!window.confirm(t('confirm_logout'))) return;
-        try {
-            await clearAllAppData();
-        } catch {
-            alert(t('data_clear_failed'));
-            return;
-        }
-        resetProfile();
-        alert(t('logout_success'));
-        navigate('/');
-        window.location.reload();
+    const handleLogout = () => {
+        if (dataBusyRef.current || !window.confirm(t('confirm_logout'))) return;
+        return runDataAction(async () => {
+            try { await clearAllAppData(); }
+            catch (error) { alert(t(busyError(error) ? 'local_data_busy' : 'data_clear_failed')); return; }
+            resetProfile();
+            alert(t('logout_success'));
+            navigate('/');
+            window.location.reload();
+        });
     };
 
-    const handleClearAllData = async () => {
-        if (!window.confirm(t('privacy_clear_confirm'))) return;
-        try {
-            await clearAllAppData();
-        } catch {
-            alert(t('data_clear_failed'));
-            return;
-        }
-        resetProfile();
-        setShowPrivacyModal(false);
-        alert(t('data_cleared'));
-        window.location.reload();
+    const handleClearAllData = () => {
+        if (dataBusyRef.current || !window.confirm(t('privacy_clear_confirm'))) return;
+        return runDataAction(async () => {
+            try { await clearAllAppData(); }
+            catch (error) { alert(t(busyError(error) ? 'local_data_busy' : 'data_clear_failed')); return; }
+            resetProfile();
+            setShowPrivacyModal(false);
+            alert(t('data_cleared'));
+            window.location.reload();
+        });
     };
 
     return (
@@ -251,6 +266,7 @@ export default function Settings() {
                                     label={t('logout') || 'Log Out'}
                                     labelClassName="text-[var(--color-danger)]"
                                     onClick={handleLogout}
+                                    disabled={dataBusy}
                                 />
                             </div>
                         </section>
@@ -405,6 +421,7 @@ export default function Settings() {
                                     label={t('export_data_title')}
                                     subLabel={t('export_data_desc')}
                                     onClick={handleExport}
+                                    disabled={dataBusy}
                                 />
                                 <SettingItem
                                     icon={<Download size={18} />}
@@ -412,6 +429,7 @@ export default function Settings() {
                                     label={language === 'zh' ? '导出跨端偏好' : 'Export portable preferences'}
                                     subLabel={language === 'zh' ? '仅语言和外观，不含聊天或凭据' : 'Language and appearance only; no chats or credentials'}
                                     onClick={downloadPortablePreferences}
+                                    disabled={dataBusy}
                                 />
                                 <SettingItem
                                     icon={<Upload size={18} />}
@@ -419,18 +437,21 @@ export default function Settings() {
                                     label={t('import_data')}
                                     subLabel={t('import_data_desc')}
                                     onClick={() => fileInputRef.current?.click()}
+                                    disabled={dataBusy}
                                 />
                                 <input
                                     ref={fileInputRef}
                                     type="file"
+                                    disabled={dataBusy}
                                     accept=".json"
                                     onChange={handleImport}
                                     className="hidden"
                                 />
                             </div>
                             {cloudEnabled() && <PortableBackupPanel chinese={language === "zh"} />}
+                            {dataBusy && <p role="status">{t('local_data_working')}</p>}
                             {importMsg && (
-                                <div className={cn(
+                                <div role={importMsg.type === 'error' ? 'alert' : 'status'} className={cn(
                                     "import-msg",
                                     importMsg.type === 'success' ? "import-msg-success" : "import-msg-error"
                                 )}>
@@ -605,6 +626,7 @@ export default function Settings() {
                                 <div className="space-y-2">
                                     <button
                                         onClick={() => { setShowPrivacyModal(false); handleExport(); }}
+                                        disabled={dataBusy}
                                         className="w-full flex items-center gap-3 p-3 rounded-lg bg-white/5 hover:bg-white/10 transition-colors text-left"
                                     >
                                         <Download size={18} className="text-[var(--color-icon-blue)]" />
@@ -616,6 +638,7 @@ export default function Settings() {
 
                                     <button
                                         onClick={handleClearAllData}
+                                        disabled={dataBusy}
                                         className="w-full flex items-center gap-3 p-3 rounded-lg bg-[var(--color-danger)]/10 hover:bg-[var(--color-danger)]/20 transition-colors text-left"
                                     >
                                         <LogOut size={18} className="text-[var(--color-danger)]" />
@@ -674,13 +697,14 @@ function ControlCard({ icon, color, label, subLabel, active, onClick }) {
     );
 }
 
-function SettingItem({ icon, color, label, subLabel, rightContent, onClick, labelClassName }) {
+function SettingItem({ icon, color, label, subLabel, rightContent, onClick, labelClassName, disabled = false }) {
     return (
         <button
             type="button"
             onClick={onClick}
+            disabled={disabled}
             aria-label={subLabel ? `${label}: ${subLabel}` : label}
-            className="setting-item w-full text-left transition-all duration-200 hover:translate-x-1 hover:shadow-sm"
+            className="setting-item w-full text-left transition-all duration-200 enabled:hover:translate-x-1 enabled:hover:shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
         >
             <div className={cn("setting-item-icon", color)}>
                 {icon}

@@ -13,7 +13,7 @@ export function isBrowserIndexedDBAvailable() {
     return typeof window !== 'undefined' && Boolean(window.indexedDB);
 }
 
-export function openDatabase(schema) {
+export function openDatabase(schema, { rejectBlocked = false } = {}) {
     return new Promise((resolve, reject) => {
         if (!isBrowserIndexedDBAvailable()) {
             resolve(null);
@@ -21,10 +21,22 @@ export function openDatabase(schema) {
         }
 
         const request = indexedDB.open(schema.dbName, schema.version);
-        request.onupgradeneeded = (event) => {
-            schema.ensureSchema?.(event.target.result);
+        let abandoned = false;
+        request.onblocked = () => {
+            if (!rejectBlocked) return;
+            abandoned = true;
+            reject(new Error(`backup_database_blocked:${schema.dbName}`));
         };
-        request.onsuccess = (event) => resolve(event.target.result);
+        request.onupgradeneeded = (event) => {
+            // An open request cannot be cancelled while blocked. If it later
+            // acquires the upgrade lock, do not change an abandoned database.
+            if (abandoned) event.target.transaction.abort();
+            else schema.ensureSchema?.(event.target.result);
+        };
+        request.onsuccess = (event) => {
+            if (abandoned) event.target.result.close();
+            else resolve(event.target.result);
+        };
         request.onerror = () => reject(request.error);
     });
 }

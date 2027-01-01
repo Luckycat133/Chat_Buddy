@@ -8,6 +8,74 @@ const golden = JSON.parse(readFileSync(new URL('../docs/fixtures/web-v2-cloud-ba
 const pngSha = '1d4b76d057042b92d4f9ae29eed2ca0ee1f4baa28f17f3e72163aec022273e78';
 test.use({ serviceWorkers: 'block' });
 
+test('exports a complete combined account and browser archive and rejects an aborted native browser read', async ({ page, request }) => {
+    const signIn = await request.post(cloud + '/v1/auth/dev-signin', {
+        data: { displayName: 'Synthetic local archive owner', email: `local-archive-${randomUUID()}@example.test` },
+    });
+    expect(signIn.status()).toBe(200);
+    const tokens = await signIn.json();
+    const headers = { authorization: 'Bearer ' + tokens.accessToken };
+    expect((await request.post(cloud + '/v1/onboarding/bootstrap', { headers })).ok()).toBeTruthy();
+    await page.addInitScript(session => {
+        for (const [key, value] of Object.entries({ access_token: session.accessToken, access_expires_at: session.accessExpiresAt,
+            refresh_token: session.refreshToken, refresh_expires_at: session.refreshExpiresAt,
+            actor_id: session.actorId, account_id: session.accountId })) sessionStorage.setItem('cb.' + key, value);
+        localStorage.setItem('chat-buddy-lang', JSON.stringify('en'));
+        localStorage.setItem('chat-buddy-ai-lang', JSON.stringify('zh'));
+    }, tokens);
+    await page.goto('/settings');
+    const panel = page.getByRole('region', { name: 'Portable account backup' });
+    await expect(panel).toBeVisible();
+    const record = { key: 'r22-cloud-local', value: [{ text: 'Synthetic local backup record' }], updatedAt: 42 };
+    await page.evaluate(async record => {
+        const db = await new Promise((resolve, reject) => {
+            const open = indexedDB.open('chat-buddy-main', 1);
+            open.onupgradeneeded = () => open.result.createObjectStore('kv', { keyPath: 'key' });
+            open.onsuccess = () => resolve(open.result);
+            open.onerror = () => reject(open.error);
+        });
+        try {
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction('kv', 'readwrite');
+                tx.objectStore('kv').put(record);
+                tx.oncomplete = resolve;
+                tx.onabort = () => reject(tx.error);
+            });
+        } finally { db.close(); }
+    }, record);
+    const exportButton = panel.getByRole('button', { name: 'Export current account and browser data' });
+    const downloaded = page.waitForEvent('download');
+    await exportButton.click();
+    const original = readFileSync(await (await downloaded).path(), 'utf8');
+    const archive = JSON.parse(original);
+    expect(archive._meta).toMatchObject({ app: 'Chat Buddy', version: 2, includesIndexedDB: true });
+    expect(archive.cloudAccount).toMatchObject({ accountId: tokens.accountId, actorId: tokens.actorId });
+    expect(archive.cloudAccount.conversations).toHaveLength(1);
+    expect(archive.localStorage['chat-buddy-ai-lang']).toBe('zh');
+    expect(archive.indexedDB['chat-buddy-main'].kv).toContainEqual(record);
+    expect(Object.keys(archive.indexedDB)).toHaveLength(5);
+    const stored = await request.put(cloud + '/v1/account/backup', { headers, data: { document: original } });
+    expect(stored.status()).toBe(200);
+    expect(await (await request.get(cloud + '/v1/account/backup', { headers })).text()).toBe(original);
+
+    let unexpectedDownload = false;
+    page.on('download', () => { unexpectedDownload = true; });
+    await page.evaluate(() => {
+        const getAll = IDBObjectStore.prototype.getAll;
+        IDBObjectStore.prototype.getAll = function (...args) {
+            const request = getAll.apply(this, args);
+            if (this.name === 'images' && this.transaction.mode === 'readonly') {
+                request.addEventListener('success', () => this.transaction.abort(), { once: true });
+            }
+            return request;
+        };
+    });
+    await exportButton.click();
+    await expect(panel.getByRole('alert')).toContainText('backup_transaction_aborted');
+    expect(unexpectedDownload).toBe(false);
+    expect(await (await request.get(cloud + '/v1/account/backup', { headers })).text()).toBe(original);
+});
+
 test('restore and re-export one bound Web v2 archive with real Chromium and a synthetic account', async ({ page, request }) => {
     const auth = await request.post(cloud + '/v1/auth/dev-signin', {
         data: { displayName: 'Synthetic Backup', email: `backup-${randomUUID()}@example.test` },

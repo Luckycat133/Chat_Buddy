@@ -46,6 +46,16 @@ depending on browser storage keys directly.
 Every future export change must increment `_meta.version`. Importers must reject
 unknown major versions without modifying existing user data.
 
+**Web restore semantics:** Web v2 continues to carry parsed localStorage values
+and explicit database/store maps. An omitted store is not an instruction to
+delete it; an explicitly empty store is. The current Web importer restores JSON
+string encoding for its UI/AI language keys while retaining legacy raw string
+keys. It compensates already committed browser stores on recoverable write
+failure and reports incomplete compensation if necessary. Browser storage
+across databases cannot be made crash-atomic by this document format; reload
+promptly after a successful restore and keep other app tabs closed. This does
+not change the iOS wire contract or certify native import behavior.
+
 ## Feature handoff
 
 | Capability | Web | Required before web archive |

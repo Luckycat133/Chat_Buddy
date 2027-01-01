@@ -66,32 +66,54 @@ function createMemoryIndexedDB() {
                     close() {},
                     transaction(storeName) {
                         const storeObj = entry.stores.get(storeName);
+                        const staged = new Map(storeObj?.records ?? []);
+                        let pending = 0, finished = false;
+                        const scheduleCompletion = () => queueMicrotask(() => {
+                            if (finished || pending) return;
+                            finished = true;
+                            if (storeObj) storeObj.records = staged;
+                            tx.oncomplete?.({ target: tx });
+                        });
                         const tx = {
-                            error: null,
-                            oncomplete: null,
-                            onabort: null,
-                            onerror: null,
+                            error: null, oncomplete: null, onabort: null, onerror: null,
                             abort() {
+                                finished = true;
                                 queueMicrotask(() => tx.onabort?.({ target: tx }));
                             },
                             objectStore() {
                                 return {
-                                    clear() {
-                                        storeObj?.records.clear();
-                                    },
-                                    put(record) {
-                                        const key = record[storeObj.keyPath];
-                                        storeObj?.records.set(key, structuredClone ? structuredClone(record) : JSON.parse(JSON.stringify(record)));
-                                    },
+                                    clear() { staged.clear(); },
+                                    put(record) { staged.set(record[storeObj.keyPath], structuredClone(record)); },
                                     getAll() {
-                                        const r = { result: storeObj ? Array.from(storeObj.records.values()) : [], onsuccess: null, onerror: null };
-                                        queueMicrotask(() => r.onsuccess?.({ target: r }));
-                                        return r;
+                                        const request = { result: null, onsuccess: null, onerror: null };
+                                        pending++;
+                                        queueMicrotask(() => {
+                                            if (finished) return;
+                                            request.result = Array.from(staged.values());
+                                            request.onsuccess?.({ target: request });
+                                            pending--;
+                                            scheduleCompletion();
+                                        });
+                                        return request;
+                                    },
+                                    openCursor() {
+                                        const request = { result: null, onsuccess: null, onerror: null };
+                                        const records = Array.from(staged.values());
+                                        let index = 0;
+                                        pending++;
+                                        const next = () => queueMicrotask(() => {
+                                            if (finished) return;
+                                            request.result = index < records.length ? { value: records[index++], continue: next } : null;
+                                            request.onsuccess?.({ target: request });
+                                            if (!request.result) { pending--; scheduleCompletion(); }
+                                        });
+                                        next();
+                                        return request;
                                     },
                                 };
                             },
                         };
-                        queueMicrotask(() => tx.oncomplete?.({ target: tx }));
+                        scheduleCompletion();
                         return tx;
                     },
                 };

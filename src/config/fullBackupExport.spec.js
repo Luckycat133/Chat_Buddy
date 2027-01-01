@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { exportAllData } from './apiConfig';
+import { buildWebV2Backup, exportAllData } from './apiConfig';
 import { isBrowserIndexedDBAvailable, openDatabase } from '../services/storage/indexedDB.js';
 vi.mock('../services/storage/indexedDB.js', async (original) => ({
     ...await original(), openDatabase: vi.fn(), isBrowserIndexedDBAvailable: vi.fn(),
@@ -13,16 +13,26 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
-function openedStore(schema, records) {
-    return {
+function openedStore(schema, records, shouldAbort = false) {
+    const database = {
         close: vi.fn(),
         objectStoreNames: { contains: (name) => name === schema.storeName },
-        transaction: () => ({ objectStore: () => ({ getAll: () => {
-            const request = { result: records };
-            queueMicrotask(() => request.onsuccess());
-            return request;
-        } }) }),
+        transaction() {
+            const tx = { objectStore: () => ({ getAll: () => {
+                const request = { result: records };
+                queueMicrotask(() => {
+                    request.onsuccess();
+                    queueMicrotask(() => {
+                        if (shouldAbort) tx.onabort();
+                        else tx.oncomplete();
+                    });
+                });
+                return request;
+            } }) };
+            return tx;
+        },
     };
+    return database;
 }
 
 it('does not download a full backup when IndexedDB is unavailable', async () => {
@@ -48,4 +58,31 @@ it('downloads complete readable stores, retaining genuinely empty stores', async
     expect(backup.indexedDB['chat-buddy-images'].images).toEqual([]);
     expect(Object.keys(backup.indexedDB)).toHaveLength(5);
     expect(click).toHaveBeenCalledOnce();
+});
+
+
+it('waits for read transaction outcomes and closes every opened connection on failure', async () => {
+    const opened = [];
+    openDatabase.mockImplementation(async schema => {
+        const db = openedStore(schema, [], schema.storeName === 'images');
+        opened.push(db);
+        return db;
+    });
+    await expect(exportAllData()).rejects.toThrow('backup_transaction_aborted');
+    expect(click).not.toHaveBeenCalled();
+    expect(opened).toHaveLength(5);
+    for (const db of opened) expect(db.close).toHaveBeenCalledOnce();
+});
+
+it('an explicitly partial snapshot omits a failed store rather than exporting empty deletion instructions', async () => {
+    localStorage.setItem('chat-buddy-other-app-data', 'owned');
+    localStorage.setItem('chat-buddyOtherApplication', 'not owned');
+    openDatabase.mockImplementation(async schema => openedStore(schema, [], schema.storeName === 'images'));
+    const backup = await buildWebV2Backup();
+    expect(backup.indexedDB).not.toHaveProperty('chat-buddy-images');
+    expect(backup.indexedDB['chat-buddy-memories'].memories).toEqual([]);
+    expect(backup.localStorage['chat-buddy-other-app-data']).toBe('owned');
+    expect(backup.localStorage).not.toHaveProperty('chat-buddyOtherApplication');
+    expect(click).not.toHaveBeenCalled();
+    localStorage.clear();
 });

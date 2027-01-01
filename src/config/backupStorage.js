@@ -1,4 +1,5 @@
-import { isBrowserIndexedDBAvailable, openDatabase } from '../services/storage/indexedDB.js';
+import { isBrowserIndexedDBAvailable } from '../services/storage/indexedDB.js';
+import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, withLocalBackupOperation } from './localBackupStore.js';
 import { importPortablePreferences } from './portablePreferences';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
 
@@ -10,6 +11,7 @@ export const BACKUP_CONSTANTS = Object.freeze({
     currentVersion: 2,
     maxSizeBytes: 50 * 1024 * 1024,
     maxRecordsPerStore: 100000,
+    maxRollbackBytes: 100 * 1024 * 1024,
     storagePrefix: LOCAL_STORAGE_PREFIX,
     maxKeyLength: 200,
     maxBaseUrlLength: 2048,
@@ -41,76 +43,15 @@ function disableEnvFallbackForTab() {
     }
 }
 
-async function getAllStoreRecords(schema) {
-    const db = await openDatabase(schema);
-    if (!db?.objectStoreNames.contains(schema.storeName)) {
-        throw new Error(`missing_backup_store:${schema.dbName}`);
-    }
-
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(schema.storeName, 'readonly');
-        const store = tx.objectStore(schema.storeName);
-        const request = store.getAll();
-        request.onsuccess = () => resolve(request.result || []);
-        request.onerror = () => reject(request.error);
-    });
-}
-
-async function clearStoreRecords(schema) {
-    const db = await openDatabase(schema);
-    if (!db) throw new Error('clear_database_unavailable');
-    try {
-        if (!db.objectStoreNames.contains(schema.storeName)) throw new Error('clear_store_unavailable');
-        await new Promise((resolve, reject) => {
-            const tx = db.transaction(schema.storeName, 'readwrite');
-            tx.oncomplete = () => resolve();
-            tx.onabort = () => reject(tx.error || new Error('clear_transaction_aborted'));
-            tx.objectStore(schema.storeName).clear();
-        });
-    } finally {
-        db.close();
-    }
-}
-
-async function replaceStoreRecords(schema, records = [], db) {
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(schema.storeName, 'readwrite');
-        const store = tx.objectStore(schema.storeName);
-        let settled = false;
-        const fail = (error) => {
-            if (settled) return;
-            settled = true;
-            reject(error || new Error('backup_transaction_failed'));
-        };
-        tx.oncomplete = () => {
-            if (settled) return;
-            settled = true;
-            resolve(records.length);
-        };
-        tx.onerror = () => fail(tx.error || new Error('backup_transaction_error'));
-        tx.onabort = () => fail(tx.error || new Error('backup_transaction_aborted'));
-        try {
-            store.clear();
-            for (const record of records) store.put(record);
-        } catch (error) {
-            try {
-                tx.abort();
-            } catch {
-                /* ignore */
-            }
-            fail(error);
-        }
-    });
-}
-
 function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isAppStorageKey(key) {
+    return typeof key === 'string' && (key.startsWith('chat-buddy:') || key.startsWith('chat-buddy-'));
+}
 function isAllowedStorageKey(key) {
-    return typeof key === 'string' && key.length <= BACKUP_CONSTANTS.maxKeyLength && (
-        key.startsWith('chat-buddy:') || key.startsWith('chat-buddy-')
-    );
+    return isAppStorageKey(key) && key.length <= BACKUP_CONSTANTS.maxKeyLength;
 }
 
 export function assertSafeBaseUrl(baseUrl) {
@@ -202,7 +143,7 @@ function validateBackupPayload(data) {
         localStorageData[key] = sanitizeBackupValue(key, value);
     }
 
-    const indexedDBData = isV2 ? (data.indexedDB || {}) : {};
+    const indexedDBData = isV2 && Object.hasOwn(data, 'indexedDB') ? data.indexedDB : {};
     if (!isPlainObject(indexedDBData)) throw new Error('invalid_backup_indexeddb');
 
     const allowedDatabases = new Set(INDEXED_DB_SCHEMAS.map((schema) => schema.dbName));
@@ -241,170 +182,175 @@ function getLocalStorageBackupData() {
     const backup = {};
     for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (!key || !key.startsWith(LOCAL_STORAGE_PREFIX)) continue;
-        try {
-            backup[key] = JSON.parse(localStorage.getItem(key));
-        } catch (e) {
-            console.warn('[apiConfig] localStorage JSON parse failed for key:', key, e?.message);
-            backup[key] = localStorage.getItem(key);
-        }
+        if (!isAppStorageKey(key)) continue;
+        const raw = localStorage.getItem(key);
+        if (raw !== null) backup[key] = parseBackupValue(raw);
     }
     return backup;
 }
 
-export async function clearAllAppData(onClearSession) {
-    if (typeof onClearSession === 'function') {
-        onClearSession();
-    } else {
-        disableEnvFallbackForTab();
-    }
-
-    const keysToRemove = new Set(Object.keys(localStorage));
-    for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key) keysToRemove.add(key);
-    }
-    for (const key of keysToRemove) {
-        if (key.startsWith('chat-buddy:') || key.startsWith('chat-buddy-')) {
-            localStorage.removeItem(key);
-        }
-    }
-    // Explicit legacy fallback key.
-    localStorage.removeItem('chat-buddy-chats');
-
-    if (!isBrowserIndexedDBAvailable()) throw new Error('clear_app_data_incomplete');
-
-    const results = await Promise.allSettled(INDEXED_DB_SCHEMAS.map(clearStoreRecords));
-    if (results.some(({ status }) => status === 'rejected')) {
-        throw new Error('clear_app_data_incomplete');
-    }
+// These two real consumers use useLocalStorage, which expects JSON even for
+// strings. Keep the Web v1/v2 wire representation and all older raw keys as
+// before (including the documented legacy chat-buddy:language key).
+function serializeLocalValue(key, value) {
+    if (key === 'chat-buddy-lang' || key === 'chat-buddy-ai-lang') return JSON.stringify(value);
+    return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-/**
- * Export all Chat Buddy data as a JSON blob (chats, settings, profiles…).
- */
-export async function buildWebV2Backup({ requireComplete = false } = {}) {
-    const indexedDBData = {};
-    if (requireComplete && !isBrowserIndexedDBAvailable()) throw new Error('indexeddb_unavailable');
-    if (isBrowserIndexedDBAvailable()) {
-        await Promise.all(INDEXED_DB_SCHEMAS.map(async (schema) => {
-            try {
-                const records = await getAllStoreRecords(schema);
-                indexedDBData[schema.dbName] = {
-                    ...(indexedDBData[schema.dbName] || {}),
-                    [schema.storeName]: records
-                };
-            } catch (e) {
-                if (requireComplete) throw e;
-                console.warn('[apiConfig] IndexedDB export failed:', schema.dbName, e?.message);
-                indexedDBData[schema.dbName] = {
-                    ...(indexedDBData[schema.dbName] || {}),
-                    [schema.storeName]: []
-                };
-            }
-        }));
-    }
+function resetImportSession(reset) {
+    if (typeof reset === 'function') reset();
+    else disableEnvFallbackForTab();
+}
 
+export function clearAllAppData(onClearSession) {
+    return withLocalBackupOperation(async () => {
+        // Clearing is deliberately best-effort. Unlike restore, never undo a
+        // successful deletion when an independently owned store is inaccessible.
+        let incomplete = false;
+        try { resetImportSession(onClearSession); } catch { incomplete = true; }
+        const keysToRemove = new Set(['chat-buddy-chats']);
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (isAppStorageKey(key)) keysToRemove.add(key);
+            }
+        } catch { incomplete = true; }
+        for (const key of keysToRemove) {
+            try { localStorage.removeItem(key); } catch { incomplete = true; }
+        }
+        try {
+            if (isBrowserIndexedDBAvailable()) {
+                const results = await Promise.allSettled(INDEXED_DB_SCHEMAS.map(clearBackupStore));
+                if (results.some(({ status }) => status === 'rejected')) incomplete = true;
+            } else { incomplete = true; }
+        } catch { incomplete = true; }
+        if (incomplete) throw new Error('clear_app_data_incomplete');
+    });
+}
+
+async function buildBackup({ requireComplete }) {
+    const indexedDBData = {};
+    const available = isBrowserIndexedDBAvailable();
+    if (requireComplete && !available) throw new Error('indexeddb_unavailable');
+    if (available) {
+        const results = await Promise.allSettled(INDEXED_DB_SCHEMAS.map(readBackupStore));
+        // Wait for every opened connection to close, even when another fails.
+        for (const [index, result] of results.entries()) {
+            const schema = INDEXED_DB_SCHEMAS[index];
+            if (result.status === 'fulfilled') {
+                indexedDBData[schema.dbName] = { [schema.storeName]: result.value };
+            } else if (requireComplete) { throw result.reason; }
+            else {
+                // An unavailable store is not an empty store. A partial read
+                // must omit it, otherwise a later restore would erase it.
+                console.warn('[apiConfig] IndexedDB export failed:', schema.dbName, result.reason?.message);
+            }
+        }
+    }
     return {
         _meta: {
-            app: 'Chat Buddy',
-            exportedAt: new Date().toISOString(),
-            version: CURRENT_BACKUP_VERSION,
-            includesIndexedDB: true
+            app: 'Chat Buddy', exportedAt: new Date().toISOString(), version: CURRENT_BACKUP_VERSION,
+            includesIndexedDB: Object.keys(indexedDBData).length > 0,
         },
-        localStorage: getLocalStorageBackupData(),
-        indexedDB: indexedDBData
+        localStorage: getLocalStorageBackupData(), indexedDB: indexedDBData,
     };
 }
 
-export async function exportAllData() {
-    // An empty store is destructive on restore. A failed read is not an empty store.
-    const data = await buildWebV2Backup({ requireComplete: true });
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `chat-buddy-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    return data;
+/** Export a Web v2 document. User-facing downloads require every store. */
+export function buildWebV2Backup({ requireComplete = false } = {}) {
+    return withLocalBackupOperation(() => buildBackup({ requireComplete }));
 }
 
-/**
- * Import data from a JSON file (previously exported).
- * Returns number of keys restored.
- */
-export function importData(file, onImportSessionReset) {
+export function exportAllData() {
+    return withLocalBackupOperation(async () => {
+        const data = await buildBackup({ requireComplete: true });
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `chat-buddy-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        try { a.click(); } finally { a.remove(); URL.revokeObjectURL(url); }
+        return data;
+    });
+}
+
+function readImportFile(file) {
+    if (!file || file.size > MAX_BACKUP_SIZE_BYTES) return Promise.reject(new Error('backup_too_large'));
     return new Promise((resolve, reject) => {
-        if (!file || file.size > MAX_BACKUP_SIZE_BYTES) {
-            reject(new Error('backup_too_large'));
-            return;
-        }
-
         const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                const data = JSON.parse(e.target.result);
-                if (data?.format === "chat-buddy.preferences") {
-                    resolve(importPortablePreferences(data));
-                    return;
-                }
-                const { localStorageData, indexedDBData } = validateBackupPayload(data);
-                const sanitizedIndexedDBData = stripDangerousKeys(indexedDBData);
-
-                const indexedDBAvailable = isBrowserIndexedDBAvailable();
-                const hasIndexedDBEntries = Object.values(sanitizedIndexedDBData).some((database) =>
-                    Object.values(database || {}).some((records) => Array.isArray(records) && records.length > 0),
-                );
-                if (!indexedDBAvailable && hasIndexedDBEntries) {
-                    throw new Error('indexeddb_unavailable');
-                }
-
-                let count = 0;
-
-                if (indexedDBAvailable) {
-                    // Resolve all stores before the first destructive action.
-                    const destinations = [];
-                    try {
-                        for (const schema of INDEXED_DB_SCHEMAS) {
-                            const records = sanitizedIndexedDBData?.[schema.dbName]?.[schema.storeName];
-                            if (!Array.isArray(records)) continue;
-                            const db = await openDatabase(schema);
-                            if (!db?.objectStoreNames.contains(schema.storeName)) {
-                                db?.close();
-                                throw new Error(`missing_backup_store:${schema.dbName}`);
-                            }
-                            destinations.push({ schema, records, db });
-                        }
-                        for (const { schema, records, db } of destinations) {
-                            count += await replaceStoreRecords(schema, records, db);
-                        }
-                    } finally {
-                        for (const { db } of destinations) db.close();
-                    }
-                }
-
-                // Imported endpoints must never inherit the credential from the
-                // current tab. The user must explicitly re-enter the API key.
-                if (typeof onImportSessionReset === 'function') {
-                    onImportSessionReset();
-                } else {
-                    disableEnvFallbackForTab();
-                }
-
-                for (const [key, value] of Object.entries(localStorageData)) {
-                    localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
-                    count++;
-                }
-
-                resolve(count);
-            } catch (err) {
-                reject(err);
-            }
-        };
-        reader.onerror = () => reject(reader.error);
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('backup_read_failed'));
+        reader.onabort = () => reject(new Error('backup_read_aborted'));
         reader.readAsText(file);
+    });
+}
+
+class BackupRollbackIncomplete extends Error {
+    constructor(cause, failures) {
+        super('backup_rollback_incomplete', { cause });
+        this.failures = failures;
+    }
+}
+
+async function restoreBackup(localStorageData, indexedDBData, onImportSessionReset) {
+    const storePlans = INDEXED_DB_SCHEMAS.flatMap(schema => {
+        const records = indexedDBData?.[schema.dbName]?.[schema.storeName];
+        return Array.isArray(records) ? [{ schema, records }] : [];
+    });
+    // Presence matters even for an explicitly empty store.
+    if (storePlans.length && !isBrowserIndexedDBAvailable()) throw new Error('indexeddb_unavailable');
+    const localWrites = Object.entries(localStorageData).map(([key, value]) => [key, serializeLocalValue(key, value)]);
+    const destinations = [];
+    const committed = [];
+    const applied = [];
+    const budget = createRollbackBudget(BACKUP_CONSTANTS.maxRollbackBytes, MAX_BACKUP_RECORDS_PER_STORE);
+    try {
+        // Resolve every destination before the first destructive action.
+        for (const plan of storePlans) destinations.push({ ...plan, db: await openBackupStore(plan.schema) });
+        for (const destination of destinations) {
+            const previous = await replaceBackupStore(destination.db, destination.schema, destination.records, budget);
+            committed.push({ ...destination, previous });
+        }
+        // Imported endpoints must never inherit the current tab's key. Keep
+        // this fail-safe reset ahead of local writes even if those writes fail.
+        resetImportSession(onImportSessionReset);
+        for (const [key, value] of localWrites) {
+            const previous = localStorage.getItem(key);
+            if (previous === value) continue;
+            localStorage.setItem(key, value);
+            applied.push({ key, previous, value });
+        }
+        return localWrites.length + storePlans.reduce((sum, { records }) => sum + records.length, 0);
+    } catch (error) {
+        const failures = [];
+        // Successful writes are compensated in reverse order; keep trying
+        // independent stores if one compensation fails. Never overwrite a
+        // concurrent change from another tab or active app writer.
+        for (const { key, previous, value } of applied.reverse()) {
+            try {
+                if (localStorage.getItem(key) !== value) throw new Error('backup_rollback_conflict', { cause: error });
+                if (previous === null) localStorage.removeItem(key);
+                else localStorage.setItem(key, previous);
+            } catch (failure) { failures.push({ key, failure }); }
+        }
+        for (const { db, schema, records, previous } of committed.reverse()) {
+            try { await rollbackBackupStore(db, schema, previous, records); }
+            catch (failure) { failures.push({ database: schema.dbName, failure }); }
+        }
+        if (failures.length) throw new BackupRollbackIncomplete(error, failures);
+        throw error;
+    } finally {
+        for (const { db } of destinations) db.close();
+    }
+}
+
+/** Import v1/v2 or portable preferences through the existing Settings entry. */
+export function importData(file, onImportSessionReset) {
+    return withLocalBackupOperation(async () => {
+        const data = JSON.parse(await readImportFile(file));
+        if (data?.format === 'chat-buddy.preferences') return importPortablePreferences(data);
+        const { localStorageData, indexedDBData } = validateBackupPayload(data);
+        return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
     });
 }
