@@ -122,4 +122,43 @@ describe('cloud timeline viewport', () => {
     expect(measured).toBeLessThanOrEqual(12);
   });
 
+
+  it('focuses and anchors an authorized same-page original without asking for a new history window', () => {
+    const uuid = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+    const original = { ...item(uuid(1), 'a', 'Original'), sequence: 1 };
+    const reply = { ...item(uuid(2), 'a', 'Reply'), sequence: 2, replyToMessageId: original.id };
+    const jump = vi.fn(), follow = vi.fn();
+    render(<CloudMessageTimeline conversationId="a" actorMap={actorMap} currentActorId="me"
+      messages={[original, reply]} onJumpReply={jump} onFollowChange={follow} />);
+    const viewport = screen.getByTestId('cloud-message-timeline');
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, get: () => 800 },
+      clientHeight: { configurable: true, get: () => 300 },
+    });
+    viewport.getBoundingClientRect = () => ({ top: 0, bottom: 300 });
+    const nodes = screen.getAllByTestId('cloud-message-bubble');
+    nodes[0].getBoundingClientRect = () => ({ top: 150 - viewport.scrollTop, bottom: 250 - viewport.scrollTop });
+    nodes[1].getBoundingClientRect = () => ({ top: 650 - viewport.scrollTop, bottom: 750 - viewport.scrollTop });
+    viewport.scrollTop = 500;
+    fireEvent.click(screen.getByRole('button', { name: 'cloud_quote_open' }));
+    expect(viewport.scrollTop).toBe(110);
+    expect(document.activeElement).toBe(nodes[0]);
+    expect(follow).toHaveBeenLastCalledWith(false);
+    expect(jump).not.toHaveBeenCalled();
+  });
+
+  it('shows a generic nontext quote label rather than rendering binary data or an unknown identifier', () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const reply = { ...item('reply', 'a', 'An image reply'), sequence: 2, replyToMessageId: id };
+    const previews = new Map([[id, { id, sequence: 1, kind: 'image', preview: null }]]);
+    const view = render(<CloudMessageTimeline conversationId="a" actorMap={actorMap} currentActorId="me"
+      messages={[reply]} replyPreviews={previews} />);
+    expect(screen.getByTestId('cloud-message-timeline')).toHaveTextContent('cloud_quote_kind_image');
+    expect(screen.getByTestId('cloud-message-timeline')).not.toHaveTextContent(id);
+    view.rerender(<CloudMessageTimeline conversationId="a" actorMap={actorMap} currentActorId="me"
+      messages={[reply]} replyPreviews={new Map()} />);
+    expect(screen.getByTestId('cloud-message-timeline')).toHaveTextContent('cloud_quote_unavailable');
+    expect(screen.getByTestId('cloud-message-timeline')).not.toHaveTextContent('cloud_quote_kind_image');
+    expect(screen.queryByRole('button', { name: 'cloud_quote_open' })).not.toBeInTheDocument();
+  });
 });

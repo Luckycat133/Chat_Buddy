@@ -128,7 +128,7 @@ export class CloudClient {
 
   async getMessages(
     conversationId: string,
-    options: { cursor?: number; limit?: number; window?: MessageWindowMode; anchor?: number; signal?: AbortSignal } = {},
+    options: { cursor?: number; limit?: number; window?: MessageWindowMode; anchor?: number; replyPreviews?: boolean; quoteId?: string; signal?: AbortSignal } = {},
   ): Promise<MessageList> {
     const params = new URLSearchParams();
     if (options.cursor !== undefined) {
@@ -137,6 +137,8 @@ export class CloudClient {
     if (options.limit !== undefined) params.set('limit', String(options.limit));
     if (options.window !== undefined) params.set('window', options.window);
     if (options.anchor !== undefined) params.set('anchor', String(options.anchor));
+    if (options.replyPreviews) params.set('replyPreviews', '1');
+    if (options.quoteId !== undefined) params.set('quoteId', options.quoteId);
     const suffix = params.size > 0 ? `?${params.toString()}` : '';
     return this.request(
       `/v1/conversations/${encodeURIComponent(conversationId)}/messages${suffix}`,

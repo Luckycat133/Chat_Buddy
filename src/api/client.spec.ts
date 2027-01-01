@@ -110,6 +110,27 @@ describe('CloudClient conversation and media methods', () => {
     expect(await client.getMessages(CONVERSATION_ID, { limit: 100, window: 'latest' })).toEqual(messageEnvelope());
   });
 
+  it('opts in to bounded quote projections and preserves the immutable reply ID on POST', async () => {
+    const target = { id: '00000000-0000-4000-8000-000000000004', sequence: 0, kind: 'text', preview: 'Earlier text' };
+    const legacy = messageEnvelope();
+    const upgraded = { ...legacy, items: [{ ...legacy.items[0]!, replyToMessageId: target.id }],
+      replyPreviews: [target], quoteTarget: target };
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(upgraded))
+      .mockResolvedValueOnce(jsonResponse({ id: MESSAGE_ID, sequence: 1 }))
+      .mockResolvedValueOnce(jsonResponse({ ...upgraded, replyPreviews: [{ ...target, kind: 'image', preview: 'unexpected payload' }] }));
+    const client = new CloudClient({ baseUrl: 'https://cloud.example', getAccessToken: () => 'token', fetchImpl });
+    const projection = await client.getMessages(CONVERSATION_ID, { window: 'latest', replyPreviews: true, quoteId: target.id });
+    expect(projection).toEqual(upgraded);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      `https://cloud.example/v1/conversations/${CONVERSATION_ID}/messages?window=latest&replyPreviews=1&quoteId=${target.id}`);
+    await client.sendMessage(CONVERSATION_ID, { clientIdempotencyKey: 'quote-key', kind: 'text', content: 'hello', replyToMessageId: target.id });
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
+      clientIdempotencyKey: 'quote-key', kind: 'text', content: 'hello', replyToMessageId: target.id,
+    });
+    await expect(client.getMessages(CONVERSATION_ID, { replyPreviews: true })).rejects.toThrow();
+  });
+
   it('calls the server-owned image and TTS capability endpoints', async () => {
     const fetchImpl = vi
       .fn()

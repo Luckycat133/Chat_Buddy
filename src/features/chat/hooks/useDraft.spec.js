@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useDraft } from './useDraft';
+import { useDraft, useDraftQuote, useDraftSession, useDraftState } from './useDraft';
 
 const key = 'chat-buddy:message-drafts';
 const stored = () => JSON.parse(localStorage.getItem(key) || '{}');
@@ -83,4 +83,36 @@ describe('conversation draft lifetime', () => {
     expect(localStorage.getItem(key)).toBe(raw);
   });
 
+  it('shares one draft lifetime while quote-only route subscribers ignore text and pending-count changes', () => {
+    let routeRenders = 0;
+    const route = renderHook(() => {
+      routeRenders++;
+      const session = useDraftSession('shared-quote');
+      return { session, quote: useDraftQuote(session) };
+    });
+    const editor = renderHook(() => useDraftState(route.result.current.session));
+    const baseline = routeRenders;
+    act(() => editor.result.current.updateDraftContent('same body'));
+    expect(editor.result.current.draftContent).toBe('same body');
+    expect(routeRenders).toBe(baseline);
+    act(() => route.result.current.session.setQuotedMessageId('first'));
+    expect(route.result.current.quote).toBe('first');
+    const selected = routeRenders;
+    let first;
+    act(() => { first = editor.result.current.beginSubmission(); });
+    expect(first.quotedMessageId).toBe('first');
+    expect(routeRenders).toBe(selected);
+    act(() => route.result.current.session.setQuotedMessageId('second'));
+    let second;
+    act(() => { second = editor.result.current.beginSubmission(); });
+    expect(second.content).toBe(first.content);
+    expect(second.quotedMessageId).toBe('second');
+    expect(second.clientIdempotencyKey).not.toBe(first.clientIdempotencyKey);
+    act(() => first.finish(true));
+    expect(editor.result.current.draftContent).toBe('same body');
+    expect(route.result.current.quote).toBe('second');
+    act(() => second.finish(true));
+    expect(editor.result.current.draftContent).toBe('');
+    expect(route.result.current.quote).toBeNull();
+  });
 });

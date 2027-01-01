@@ -1,4 +1,5 @@
 import { newId } from '../../../../shared/contracts/ids';
+import { normalizeQuoteId } from './cloudQuoteProjection';
 
 // Only current-tab, explicitly submitted operations. Never persist a queue
 // or dispatch from a mount, timer, account event or reconciliation.
@@ -19,7 +20,7 @@ function validReceipt(result) {
 }
 
 function localRow(operation) {
-    const { actorId, conversationId, key, content, createdAt, phase, receipt, error } = operation;
+    const { actorId, conversationId, key, content, replyToMessageId, createdAt, phase, receipt, error } = operation;
     return {
         id: receipt?.id ?? `local-${key}`,
         conversationId,
@@ -29,7 +30,7 @@ function localRow(operation) {
         kind: 'text',
         content,
         structuredPayload: null,
-        replyToMessageId: null,
+        replyToMessageId,
         burstId: null,
         status: phase,
         createdAt,
@@ -212,14 +213,21 @@ function createBook(scope, conversationId, actorId) {
                 (submission && submission.scope !== scope)) {
                 return Promise.resolve(failure('Conversation changed'));
             }
+            const replyToMessageId = normalizeQuoteId(submission?.quotedMessageId);
+            if (submission?.quotedMessageId != null && !replyToMessageId) {
+                return Promise.resolve(failure('Invalid quoted message'));
+            }
             let op = operations.get(key);
             if (op) {
-                if (op.content !== content) return Promise.resolve(failure('Message operation changed'));
+                if (op.content !== content || op.replyToMessageId !== replyToMessageId) {
+                    return Promise.resolve(failure('Message operation changed'));
+                }
             } else {
                 op = {
-                    key, content, conversationId, actorId, createdAt: new Date().toISOString(),
+                    key, content, replyToMessageId, conversationId, actorId, createdAt: new Date().toISOString(),
                     phase: 'pending', error: null, attempt: null, receipt: null, draft: submission,
-                    payload: Object.freeze({ clientIdempotencyKey: key, kind: 'text', content }),
+                    payload: Object.freeze({ clientIdempotencyKey: key, kind: 'text', content,
+                        ...(replyToMessageId ? { replyToMessageId } : {}) }),
                 };
                 submission?.retainReceipt?.();
                 operations.set(key, op);
@@ -235,10 +243,13 @@ function createBook(scope, conversationId, actorId) {
             return start(op, dispatch);
         },
 
-        reconcile(rows, startedAt, covers = () => true) {
+        reconcile(rows, startedAt, covers = () => true, quoteProjection) {
             const byKey = new Map(rows.map(row => [row.clientIdempotencyKey, row]));
             const byId = new Set(rows.map(row => row.id));
             const bySequence = new Set(rows.map(row => row.sequence));
+            const visibleQuoteIds = new Set(rows.filter(row => !row.deletedAt).map(row => row.id));
+            for (const id of quoteProjection?.replyPreviews?.keys() ?? []) visibleQuoteIds.add(id);
+            if (quoteProjection?.quoteTarget) visibleQuoteIds.add(quoteProjection.quoteTarget.id);
             let changed = false;
             for (const [key, op] of operations) {
                 const row = byKey.get(key);
@@ -246,7 +257,15 @@ function createBook(scope, conversationId, actorId) {
                     if (op.phase === 'accepted') {
                         operations.delete(key);
                     } else if (row.senderActorId === actorId && row.kind === 'text' &&
-                        (row.content === op.content || row.editedAt || row.deletedAt) && !row.replyToMessageId) {
+                        (row.content === op.content || row.editedAt || row.deletedAt) &&
+                        ((row.replyToMessageId ?? null) === op.replyToMessageId ||
+                            (op.replyToMessageId !== null && row.replyToMessageId === null && !visibleQuoteIds.has(op.replyToMessageId)))) {
+                        // A formerly visible reply target can be redacted
+                        // after deletion/re-admission. The unique own key
+                        // still corroborates the recorded send, not a
+                        // readable quote; never restore it from local data.
+                        // A different visible target (or a null link while
+                        // the intended target is visibly present) conflicts.
                         // A durable queued/sending/accepted row proves the
                         // operation was recorded. Do not present a persisted
                         // rejected/conflicted row as a successful receipt.

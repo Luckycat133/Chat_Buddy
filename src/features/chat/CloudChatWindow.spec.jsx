@@ -2,7 +2,7 @@
  * CloudChatWindow — /chats/:conversationId route smoke test.
  * Verifies: loading state, message rendering, failure alert, and composer send.
  */
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -34,11 +34,11 @@ function createMockCloud(overrides = {}) {
   };
 }
 
-function renderRoute(cloud) {
+function renderRoute(cloud, entry = '/chats/c1') {
   cloudMocks.getCloud.mockReturnValue(cloud);
   return render(
     <LanguageProvider>
-      <MemoryRouter initialEntries={['/chats/c1']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="chats/:conversationId" element={<CloudChatWindow />} />
         </Routes>
@@ -467,4 +467,253 @@ describe('CloudChatWindow', () => {
     }
   });
 
+
+  function quoteRow(sequence, content, overrides = {}) {
+    return {
+      id: '00000000-0000-4000-8000-' + String(sequence).padStart(12, '0'),
+      conversationId: 'c1', senderActorId: 'actor-me', sequence, clientIdempotencyKey: 'quote-test-' + sequence,
+      kind: 'text', content, structuredPayload: null, replyToMessageId: null, burstId: null, status: 'accepted',
+      createdAt: '2026-12-31T00:00:00Z', editedAt: null, deletedAt: null, ...overrides,
+    };
+  }
+  const quotePreview = row => ({ id: row.id, sequence: row.sequence, kind: row.kind,
+    preview: row.kind === 'text' ? Array.from(row.content).slice(0, 160).join('') : null });
+  const quoteButton = text => within(screen.getByText(text, { exact: true, selector: 'p' }).closest('[data-testid="cloud-message-bubble"]'))
+    .getByRole('button', { name: 'Quote message' });
+  const quoteDraft = () => screen.getByTestId('cloud-draft-quote');
+
+  it('renders a bounded server-authorized cross-page quote and jumps to the exact original using a fresh anchored window', async () => {
+    const user = userEvent.setup();
+    const original = quoteRow(2, 'Old source message');
+    const reply = quoteRow(150, 'A recent reply', { replyToMessageId: original.id });
+    const current = [...Array.from({ length: 99 }, (_, i) => quoteRow(i + 51, 'Recent row ' + i)), reply];
+    const cloud = createMockCloud({
+      getMessages: vi.fn().mockResolvedValueOnce({ items: current,
+        page: { window: 'latest', hasOlder: true, hasNewer: false }, replyPreviews: [quotePreview(original)] })
+        .mockResolvedValueOnce({ items: [original], page: { window: 'through', anchor: 2, hasOlder: false, hasNewer: true }, replyPreviews: [] }),
+    });
+    renderRoute(cloud);
+    expect(await screen.findByText('A recent reply')).toBeInTheDocument();
+    const jump = screen.getByRole('button', { name: 'Open quoted message' });
+    expect(jump).toHaveTextContent(original.content);
+    expect(screen.getByTestId('cloud-message-timeline')).not.toHaveTextContent(original.id);
+    await user.click(jump);
+    await waitFor(() => expect(cloud.getMessages).toHaveBeenLastCalledWith('c1',
+      expect.objectContaining({ window: 'through', anchor: 2, replyPreviews: true, signal: expect.any(AbortSignal) })));
+    await waitFor(() => expect(screen.queryByText('A recent reply')).not.toBeInTheDocument());
+    expect(screen.getByText(original.content)).toBeInTheDocument();
+    expect(cloud.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not display the old quote when it disappears while a jump is being authorized', async () => {
+    const user = userEvent.setup();
+    const target = quoteRow(4, 'Withdrawn original');
+    const reply = quoteRow(140, 'Later visible reply', { replyToMessageId: target.id });
+    const other = quoteRow(3, 'Earlier visible neighbor');
+    const current = [...Array.from({ length: 99 }, (_, i) => quoteRow(i + 41, 'Recent row ' + i)), reply];
+    const cloud = createMockCloud({ getMessages: vi.fn()
+      .mockResolvedValueOnce({ items: current, page: { window: 'latest', hasOlder: true, hasNewer: false }, replyPreviews: [quotePreview(target)] })
+      .mockResolvedValueOnce({ items: [other], page: { window: 'through', anchor: 4, hasOlder: false, hasNewer: true }, replyPreviews: [] }) });
+    renderRoute(cloud);
+    await user.click(await screen.findByRole('button', { name: 'Open quoted message' }));
+    expect(await screen.findByText('Quoted message is no longer visible.')).toBeInTheDocument();
+    expect(screen.getByText(other.content)).toBeInTheDocument();
+    expect(screen.queryByText(target.content)).not.toBeInTheDocument();
+    expect(screen.getByTestId('cloud-message-timeline')).not.toHaveTextContent(target.id);
+  });
+
+  it('holds an immutable quoted POST across failures/retry, and changing only the quote creates a new independent draft revision', async () => {
+    const user = userEvent.setup();
+    const a = quoteRow(1, 'First target'), b = quoteRow(2, 'Second target');
+    let acceptFirstRetry;
+    const retryReceipt = new Promise(resolve => { acceptFirstRetry = resolve; });
+    const cloud = createMockCloud({
+      getMessages: vi.fn().mockResolvedValue({ items: [a, b], replyPreviews: [] }),
+      sendMessage: vi.fn().mockRejectedValueOnce(Error('Ambiguous send')).mockImplementationOnce(() => retryReceipt)
+        .mockResolvedValueOnce({ id: 'other-receipt', sequence: 4 }),
+    });
+    renderRoute(cloud);
+    await screen.findByText(a.content);
+    await user.click(quoteButton(a.content));
+    expect(quoteDraft()).toHaveTextContent(a.content);
+    await user.type(screen.getByRole('textbox'), 'identical body');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    const failed = await screen.findByTestId('cloud-message-error');
+    const original = cloud.sendMessage.mock.calls[0][1];
+    expect.soft(original).toMatchObject({ content: 'identical body', replyToMessageId: a.id });
+    await user.click(quoteButton(b.content));
+    expect(quoteDraft()).toHaveTextContent(b.content);
+    expect(screen.getByRole('textbox')).toHaveValue('identical body');
+    await user.click(within(failed).getByRole('button', { name: 'Retry' }));
+    expect.soft(cloud.sendMessage.mock.calls[1][1]).toEqual(original);
+    await act(async () => acceptFirstRetry({ id: 'old-receipt', sequence: 3 }));
+    expect(screen.getByRole('textbox')).toHaveValue('identical body');
+    expect(quoteDraft()).toHaveTextContent(b.content);
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(cloud.sendMessage).toHaveBeenCalledTimes(3));
+    expect.soft(cloud.sendMessage.mock.calls[2][1]).toMatchObject({ content: 'identical body', replyToMessageId: b.id });
+    expect(cloud.sendMessage.mock.calls[2][1].clientIdempotencyKey).not.toBe(original.clientIdempotencyKey);
+    await waitFor(() => expect(screen.queryByTestId('cloud-draft-quote')).not.toBeInTheDocument());
+    expect(screen.getByRole('textbox')).toHaveValue('');
+  });
+
+  it('restores only the scoped quote ID, reads a fresh selected-target projection across windows, and removes a withdrawn preview without clearing the text', async () => {
+    const user = userEvent.setup();
+    const selected = quoteRow(2, 'Fresh original caption'), tail = quoteRow(150, 'Latest visible row');
+    const current = [...Array.from({ length: 99 }, (_, i) => quoteRow(i + 51, 'Latest row ' + i)), tail];
+    let enabled = true;
+    const cloud = createMockCloud({ getMessages: vi.fn(async (_id, options) => ({
+      items: options.window === 'older' ? (enabled ? [selected] : []) : current,
+      page: options.window === 'older' ? { window: 'older', anchor: 51, hasOlder: false, hasNewer: true }
+        : { window: 'latest', hasOlder: enabled, hasNewer: false },
+      replyPreviews: [],
+      ...(options.quoteId ? { quoteTarget: enabled ? quotePreview(selected) : null } : {}),
+    })) });
+    // Seed only the existing, account+backend+actor+conversation-scoped draft record.
+    const backend = (await import('../../api/cloud-session')).configuredCloudBaseUrl();
+    const key = 'cloud:v1:' + JSON.stringify([backend, fixtureAccount, 'actor-me', 'c1']);
+    localStorage.setItem('chat-buddy:message-drafts', JSON.stringify({
+      [key]: { content: 'Unsaved body', quotedMessageId: selected.id, savedAt: new Date().toISOString() },
+    }));
+    renderRoute(cloud);
+    await screen.findByText(tail.content);
+    expect(quoteDraft()).toHaveTextContent('Fresh original caption');
+    expect(screen.getByRole('textbox')).toHaveValue('Unsaved body');
+    expect.soft(cloud.getMessages).toHaveBeenCalledWith('c1', expect.objectContaining({ quoteId: selected.id, replyPreviews: true }));
+    await user.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    await waitFor(() => expect(screen.queryByText(tail.content)).not.toBeInTheDocument());
+    expect(quoteDraft()).toHaveTextContent(selected.content);
+    expect(cloud.getMessages).toHaveBeenLastCalledWith('c1', expect.objectContaining({ window: 'older', anchor: 51, quoteId: selected.id }));
+    await user.click(screen.getByRole('button', { name: 'Latest messages' }));
+    await screen.findByText(tail.content);
+    enabled = false;
+    await user.click(screen.getByRole('button', { name: 'Refresh messages' }));
+    await waitFor(() => expect(quoteDraft()).toHaveTextContent('Quoted message unavailable.'));
+    expect(quoteDraft()).not.toHaveTextContent(selected.id);
+    expect(quoteDraft()).not.toHaveTextContent('Fresh original caption');
+    // Changing ownership does not recover the other user's quote or draft.
+    act(() => {
+      sessionStorage.setItem('cb.account_id', 'quote-owner-b');
+      sessionStorage.setItem('cb.actor_id', 'actor-b');
+      cloudMocks.loadTokens.mockReturnValue({ actorId: 'actor-b' });
+      globalThis.dispatchEvent(new Event('chat-buddy:cloud-account-changed'));
+    });
+    await screen.findByRole('textbox');
+    expect(screen.queryByTestId('cloud-draft-quote')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(cloud.getMessages.mock.calls.at(-1)[1]).not.toHaveProperty('quoteId');
+    act(() => {
+      sessionStorage.setItem('cb.account_id', fixtureAccount);
+      sessionStorage.setItem('cb.actor_id', 'actor-me');
+      cloudMocks.loadTokens.mockReturnValue({ actorId: 'actor-me' });
+      globalThis.dispatchEvent(new Event('chat-buddy:cloud-account-changed'));
+    });
+    await screen.findByTestId('cloud-draft-quote');
+    await user.click(screen.getByRole('button', { name: 'Remove quote' }));
+    expect(screen.queryByTestId('cloud-draft-quote')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('Unsaved body');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(cloud.sendMessage).toHaveBeenCalledTimes(1));
+    expect(cloud.sendMessage.mock.calls[0][1]).not.toHaveProperty('replyToMessageId');
+  });
+
+  it('keeps restored pages read-only while showing opt-in cross-page previews, without a cross-page live jump or sending', async () => {
+    const target = quoteRow(1, 'Earlier restored original');
+    const reply = quoteRow(101, 'Restored reply', { replyToMessageId: target.id });
+    const cloud = createMockCloud({ getMessages: vi.fn().mockResolvedValue({ items: [reply], replyPreviews: [quotePreview(target)] }) });
+    renderRoute(cloud, '/chats/c1?restoredFrom=101');
+    expect(await screen.findByText(reply.content)).toBeInTheDocument();
+    expect(screen.getByTestId('cloud-message-timeline')).toHaveTextContent(target.content);
+    expect(screen.queryByRole('button', { name: 'Quote message' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open quoted message' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(cloud.getMessages).toHaveBeenCalledWith('c1', expect.objectContaining({ cursor: 101, replyPreviews: true }));
+    expect(cloud.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps a legacy server usable, labels an unknown cross-page target instead of exposing its UUID, and supports visible same-page quotes', async () => {
+    const user = userEvent.setup();
+    const target = quoteRow(2, 'Legacy visible original');
+    const reply = quoteRow(3, 'Legacy known reply', { replyToMessageId: target.id });
+    const missing = quoteRow(1, 'Missing original');
+    const unknown = quoteRow(4, 'Legacy unavailable reply', { replyToMessageId: missing.id });
+    const cloud = createMockCloud({ getMessages: vi.fn().mockResolvedValue({ items: [target, reply, unknown] }) });
+    renderRoute(cloud);
+    expect(await screen.findByText(unknown.content)).toBeInTheDocument();
+    const timeline = screen.getByTestId('cloud-message-timeline');
+    expect(timeline).not.toHaveTextContent(missing.id);
+    expect(timeline).toHaveTextContent('Quoted message unavailable.');
+    expect(screen.getByRole('button', { name: 'Open quoted message' })).toHaveTextContent(target.content);
+    await user.click(quoteButton(target.content));
+    await user.type(screen.getByRole('textbox'), 'Reply on old server');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(cloud.sendMessage).toHaveBeenCalledTimes(1));
+    expect(cloud.sendMessage.mock.calls[0][1]).toMatchObject({ replyToMessageId: target.id, content: 'Reply on old server' });
+  });
+
+  it('does not replace a newly selected quote with a late projection for the former selection or another owner', async () => {
+    const user = userEvent.setup();
+    const a = quoteRow(1, 'Owner A old quote'), b = quoteRow(2, 'Owner A new quote'), tail = quoteRow(150, 'Current tail');
+    const ownerB = quoteRow(160, 'Owner B timeline');
+    let finishOld, finishCrossOwner;
+    const oldRead = new Promise(resolve => { finishOld = resolve; });
+    const crossOwnerRead = new Promise(resolve => { finishCrossOwner = resolve; });
+    const cloud = createMockCloud({ getMessages: vi.fn()
+      .mockResolvedValueOnce({ items: [a, b], replyPreviews: [] })
+      .mockImplementationOnce(() => oldRead)
+      .mockResolvedValueOnce({ items: [tail], replyPreviews: [], quoteTarget: quotePreview(b) })
+      .mockImplementationOnce(() => crossOwnerRead)
+      .mockResolvedValueOnce({ items: [ownerB], replyPreviews: [] }) });
+    renderRoute(cloud);
+    await screen.findByText(a.content);
+    await user.click(quoteButton(a.content));
+    await user.type(screen.getByRole('textbox'), 'Owner A private draft');
+    await user.click(screen.getByRole('button', { name: 'Refresh messages' }));
+    expect(cloud.getMessages).toHaveBeenLastCalledWith('c1', expect.objectContaining({ quoteId: a.id }));
+    await user.click(quoteButton(b.content));
+    await act(async () => finishOld({ items: [tail], replyPreviews: [], quoteTarget: quotePreview(a) }));
+    expect(quoteDraft()).toHaveTextContent('Quoted message unavailable.');
+    expect(quoteDraft()).not.toHaveTextContent(a.content);
+    expect(screen.getByRole('textbox')).toHaveValue('Owner A private draft');
+    await user.click(screen.getByRole('button', { name: 'Refresh messages' }));
+    await waitFor(() => expect(quoteDraft()).toHaveTextContent(b.content));
+    expect(cloud.getMessages).toHaveBeenLastCalledWith('c1', expect.objectContaining({ quoteId: b.id }));
+    await user.click(screen.getByRole('button', { name: 'Refresh messages' }));
+    const signal = cloud.getMessages.mock.calls.at(-1)[1].signal;
+    act(() => {
+      sessionStorage.setItem('cb.account_id', 'new-owner-with-quote-pending');
+      sessionStorage.setItem('cb.actor_id', 'actor-b');
+      cloudMocks.loadTokens.mockReturnValue({ actorId: 'actor-b' });
+      globalThis.dispatchEvent(new Event('chat-buddy:cloud-account-changed'));
+    });
+    await screen.findByText(ownerB.content);
+    expect(signal.aborted).toBe(true);
+    await act(async () => finishCrossOwner({ items: [tail], replyPreviews: [], quoteTarget: quotePreview(b) }));
+    expect(screen.queryByTestId('cloud-draft-quote')).not.toBeInTheDocument();
+    expect(screen.queryByText(b.content)).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(cloud.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('never silently converts an invalid persisted quote into a plain send; the user can explicitly remove it', async () => {
+    const user = userEvent.setup();
+    const backend = (await import('../../api/cloud-session')).configuredCloudBaseUrl();
+    const key = 'cloud:v1:' + JSON.stringify([backend, fixtureAccount, 'actor-me', 'c1']);
+    localStorage.setItem('chat-buddy:message-drafts', JSON.stringify({
+      [key]: { content: 'Body with old invalid reference', quotedMessageId: 'old-local-id', savedAt: new Date().toISOString() },
+    }));
+    const cloud = createMockCloud();
+    renderRoute(cloud);
+    const input = await screen.findByRole('textbox');
+    expect(input).toHaveValue('Body with old invalid reference');
+    expect(quoteDraft()).toHaveTextContent('Quoted message unavailable.');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    await user.type(input, '{enter}');
+    expect(cloud.sendMessage).not.toHaveBeenCalled();
+    expect(cloud.getMessages.mock.calls[0][1]).not.toHaveProperty('quoteId');
+    await user.click(screen.getByRole('button', { name: 'Remove quote' }));
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(cloud.sendMessage).toHaveBeenCalledTimes(1));
+    expect(cloud.sendMessage.mock.calls[0][1]).not.toHaveProperty('replyToMessageId');
+  });
 });

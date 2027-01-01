@@ -240,7 +240,7 @@ expires independently of acknowledgement by the router.
 The Web cloud conversation keeps authoritative message pages separate from
 explicitly submitted local operations. A draft revision receives one opaque
 client idempotency key; both a failed-bubble retry and re-submission of that
-unchanged draft use the same key and immutable text payload. Repeated pending
+unchanged draft use the same key and immutable text and optional reply ID. Repeated pending
 clicks share the same attempt. Editing the draft starts a new operation, not
 a silent change to the existing key. The user can continue composing while
 other sends are pending.
@@ -325,6 +325,72 @@ server's legacy envelope from a window response, retains its first-page
 behavior with a clear update notice, and does not interpret the first page
 as a latest window or silently advance an unsupported cursor. Old clients
 may continue using their existing inclusive ascending contract.
+
+### Cloud quoted messages (Web)
+
+The optional `replyPreviews=1` query augments either a live message window
+or an existing inclusive-cursor read. The server adds `replyPreviews`, an
+array of distinct targets referenced by the **returned** visible messages,
+not by the extra navigation sentinel. Each target contains only
+`{ id, sequence, kind, preview }`: at most 160 Unicode characters of text,
+or `null` for a nontext message. It never includes attachment content,
+structured payloads, or additional actor-directory information. A reply
+whose target is deleted, from another conversation, after the source, or
+outside the caller's group admission has its existing `replyToMessageId`
+redacted to null and supplies no preview.
+
+The same opt-in can include exactly one `quoteId=<UUID>`, the existing
+scoped draft's selected message. The response then also includes
+`quoteTarget` with the same projection, or null. This is a read-only lookup
+inside the **same active conversation and current admission**: unknown,
+unrelated, deleted and pre-admission IDs are indistinguishable. Membership,
+page, ordinary referenced previews, selected target and navigation flags
+come from one repeatable-read snapshot. Calls without `replyPreviews=1`
+retain their original item and envelope shape; unsupported or ambiguous
+quote query values are rejected.
+
+A live user can quote an accepted authoritative bubble. The composer keeps
+the ID in its existing backend/account/actor/conversation-scoped draft;
+preview text is never persisted or retained from another page's authorization.
+Typing does not rerender the entire timeline: the route shares the draft
+session but subscribes only to its quote identity. Explicit navigation and
+the next foreground refresh verify the selected quote independently of the
+current page, and a late result for another selection cannot replace it.
+When a preview is unavailable, the composer shows that state rather than a
+raw UUID. It does not silently remove an intended quote from a POST; the user
+may explicitly remove it, or send/retry the unchanged valid ID and let the
+existing write-side rules check visibility. An invalid legacy/local-only ID
+cannot be submitted until removed.
+
+The existing POST contract already accepts `replyToMessageId`; the Web
+submission ledger now includes it in the frozen request for an operation.
+Editing only the quote starts a new revision/key, and a late receipt or
+explicit retry of the older operation cannot erase the newer draft.
+An exact persisted own-key/text/visible-quote match can reconcile a lost
+response. If a previously selected target is now redacted and is not
+otherwise visible in that same read, the durable own-key/text receipt
+confirms the send, not the original quote's continued visibility. Its
+server-redacted state wins over the local overlay; no hidden ID is recovered
+and no automatic retry is performed. A different visible reference (or a
+missing link while the intended target is visibly present) conflicts.
+The server's legacy idempotency-key replay and write authorization are
+unchanged; in particular, a confirmed old operation can be replayed even
+after its target is removed, while a new reply must still be authorized.
+
+A present-page preview can focus the original bubble without a read. An
+off-page live quote can request a fresh `through` window using the sequence
+from the current authorized reply projection. The client verifies the
+returned target's exact ID and sequence before focusing it; if the target
+has since disappeared, it shows an unavailable notice and only the
+freshly authorized page. No arbitrary raw ID is treated as a navigation
+anchor. Restored views can display previews and focus an original on their
+present page, but never open a live cross-page jump, select a sending quote,
+or dispatch a send. Old deployments that ignore the additive query still
+support present-page quotes and the existing POST, but out-of-page previews
+and jumps are unavailable instead of being rendered as raw UUIDs. Deploy the
+server first for full functionality. The current bounded-page polling and
+current-tab receipt limitations above remain unchanged; no migration, new
+write route, authentication change, or durable outbox is introduced.
 
 ### Cloud landing conversation catalog (Web)
 

@@ -44,7 +44,7 @@ function readDraft(chatId, drafts) {
  * restoration frame that can overwrite new typing.
  */
 function createDraftSession(chatId) {
-    const initialDrafts = readDrafts();
+    const initialDrafts = chatId ? readDrafts() : {};
     let snapshot = readDraft(chatId, initialDrafts);
     let lastStored = recordMarker(initialDrafts, chatId);
     let timer = null;
@@ -163,6 +163,7 @@ function createDraftSession(chatId) {
 
         return {
             content: submitted.content,
+            quotedMessageId: submitted.quotedMessageId,
             scope: chatId,
             clientIdempotencyKey: operation.key,
             retainReceipt() {
@@ -210,11 +211,13 @@ function currentDraftSession(chatId) {
     return existing?.canReuse() ? existing : createDraftSession(chatId);
 }
 
-export function useDraft(chatId) {
+/** A route may own one draft session while subscribing only to its quote;
+ * the editor alone subscribes to the full text snapshot. Typing should not
+ * rerender a hundred-message timeline or establish a second editor owner. */
+export function useDraftSession(chatId) {
     const session = useMemo(() => currentDraftSession(chatId), [chatId]);
-    const draft = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-
     useLayoutEffect(() => {
+        if (!chatId) return undefined;
         session.connect();
         const onHidden = () => {
             if (document.visibilityState === 'hidden') session.flush();
@@ -226,8 +229,17 @@ export function useDraft(chatId) {
             document.removeEventListener('visibilitychange', onHidden);
             session.disconnect();
         };
-    }, [session]);
+    }, [chatId, session]);
+    return session;
+}
 
+export function useDraftQuote(session) {
+    const getQuote = useMemo(() => () => session.getSnapshot().quotedMessageId, [session]);
+    return useSyncExternalStore(session.subscribe, getQuote, getQuote);
+}
+
+export function useDraftState(session) {
+    const draft = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
     return {
         draftContent: draft.content,
         draftQuotedMessageId: draft.quotedMessageId,
@@ -240,4 +252,9 @@ export function useDraft(chatId) {
         beginSubmission: session.beginSubmission,
         saveDraft: session.updateDraftContent,
     };
+}
+
+export function useDraft(chatId) {
+    const session = useDraftSession(chatId);
+    return useDraftState(session);
 }

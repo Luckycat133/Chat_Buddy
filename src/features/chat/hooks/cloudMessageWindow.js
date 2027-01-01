@@ -1,4 +1,5 @@
 import { normalizeMessagePage, PAGE_LIMIT } from './cloudMessageLedger';
+import { readQuoteProjection } from './cloudQuoteProjection';
 
 export const LIVE_MESSAGE_POLL_MS = 10_000;
 export const LIVE_MESSAGE_READ_TIMEOUT_MS = 30_000;
@@ -9,23 +10,24 @@ export const LATEST_WINDOW = Object.freeze({ window: 'latest' });
  * Negative evidence has a sequence range. A receipt absent from an older
  * page (or a full legacy first page) is not evidence that it disappeared.
  */
-export function readMessageWindow(envelope, conversationId, target, firstSequence) {
+export function readMessageWindow(envelope, conversationId, target, firstSequence, requestedQuoteId) {
     const items = normalizeMessagePage(envelope?.items, conversationId);
     if (items.length > PAGE_LIMIT || items.some(row => row.sequence > MAX_SEQUENCE)) {
         throw Error('Invalid cloud message window');
     }
+    const quotes = readQuoteProjection(envelope, items, requestedQuoteId);
     const first = items[0]?.sequence;
     const last = items.at(-1)?.sequence;
     const page = envelope.page;
     if (!page) {
         if (firstSequence !== undefined) {
             if (items.some(row => row.sequence < firstSequence)) throw Error('Invalid restored message page');
-            return { items, page: null, legacy: false, covers: () => false };
+            return { items, ...quotes, page: null, legacy: false, covers: () => false };
         }
         if (target.window !== 'latest') throw Error('Cloud server does not support message windows');
         // Old deployments ignore the new query and return the ascending page.
         // Do not label it the latest or delete a receipt beyond its end.
-        return { items, page: null, legacy: true, covers: sequence => items.length < PAGE_LIMIT || sequence <= last };
+        return { items, ...quotes, page: null, legacy: true, covers: sequence => items.length < PAGE_LIMIT || sequence <= last };
     }
 
     if (firstSequence !== undefined || page.window !== target.window || page.anchor !== target.anchor ||
@@ -52,7 +54,7 @@ export function readMessageWindow(envelope, conversationId, target, firstSequenc
         if (page.hasNewer) upper = last;
     }
     return {
-        items, page, legacy: false,
+        items, ...quotes, page, legacy: false,
         covers: sequence => sequence >= lower && sequence <= upper,
     };
 }

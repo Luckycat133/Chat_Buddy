@@ -3,14 +3,15 @@
  * accumulating cache of pages admitted at different times. The scoped
  * submission ledger has a separate lifetime and only explicit sends use it.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getCloud, loadTokens } from '../../../api/cloud-adapter';
 import { readCloudConversationScope, useCloudConversationScope } from './useCloudConversationScope';
 import { cloudMessageBook, mergeMessageRows, PAGE_LIMIT } from './cloudMessageLedger';
 import { earlierWindow, laterWindow, LATEST_WINDOW, LIVE_MESSAGE_POLL_MS, LIVE_MESSAGE_READ_TIMEOUT_MS, readMessageWindow, refreshWindow } from './cloudMessageWindow';
 import { boundedCloudRead } from './cloudReadLifecycle';
+import { canQuoteMessage, normalizeQuoteId, resolveReplyPreview, resolveSelectedQuote } from './cloudQuoteProjection';
 
-const emptyView = { key: null, status: 'loading', items: [], actors: [], page: null, error: null, refreshing: false };
+const emptyView = { key: null, status: 'loading', items: [], actors: [], page: null, error: null, refreshing: false, replyPreviews: new Map() };
 const changed = () => ({ success: false, error: 'Conversation unavailable' });
 const ACTOR_REFRESH_MS = 60_000;
 
@@ -27,7 +28,7 @@ function createViewLifetime(_viewKey) {
         isFollowing: () => following,
         shouldPoll: () => pollEnabled,
         lastReadAt: () => lastReadAt,
-        nextNavigation: edge => ({ version: ++navigationVersion, edge }),
+        nextNavigation: (edge, focusId) => ({ version: ++navigationVersion, edge, ...(focusId ? { focusId } : {}) }),
         connect() { active = true; },
         disconnect() {
             active = false;
@@ -68,10 +69,16 @@ function createViewLifetime(_viewKey) {
     };
 }
 
-export function useCloudMessages(conversationId, firstSequence) {
+export function useCloudMessages(conversationId, firstSequence, draftQuoteId) {
     const scope = useCloudConversationScope(conversationId);
     const currentActorId = scope ? loadTokens().actorId : null;
     const writable = Boolean(scope && currentActorId && firstSequence === undefined);
+    const selectedQuoteId = writable ? normalizeQuoteId(draftQuoteId) : null;
+    // Draft edits do not remount or move the timeline. The next actual page
+    // read verifies the selected ID in the same snapshot, and a late result
+    // for a different ID can never be shown as the current selection.
+    const requestedQuote = useRef(selectedQuoteId);
+    useLayoutEffect(() => { requestedQuote.current = selectedQuoteId; }, [selectedQuoteId]);
     const viewKey = JSON.stringify([scope, conversationId, firstSequence]);
     const cloud = useMemo(() => getCloud(), []);
     const book = useMemo(
@@ -95,7 +102,7 @@ export function useCloudMessages(conversationId, firstSequence) {
     const isCurrent = useCallback(() => life.isActive() && readCloudConversationScope(conversationId) === scope,
         [life, conversationId, scope]);
 
-    const read = useCallback((requested, navigationEdge) => {
+    const read = useCallback((requested, navigationEdge, navigationFocusId) => {
         if (!isCurrent()) return Promise.resolve();
         // Polls, focus events and manual refresh coalesce. Explicit navigation
         // supersedes the old page; a transport that ignores cancellation still
@@ -104,12 +111,13 @@ export function useCloudMessages(conversationId, firstSequence) {
         if (pending && (!requested || (
             pending.target.window === requested.window &&
             pending.target.anchor === requested.anchor &&
-            pending.navigationEdge === navigationEdge
+            pending.navigationEdge === navigationEdge && pending.navigationFocusId === navigationFocusId
         ))) return pending.promise;
         let target = requested ?? refreshWindow(life.getView(), life.getSelection(), life.isFollowing());
         const previous = life.getView();
         const controller = new AbortController();
-        const request = { controller, promise: null, target, navigationEdge };
+        const quoteId = requestedQuote.current;
+        const request = { controller, promise: null, target, navigationEdge, navigationFocusId };
         life.begin(request);
         const current = () => isCurrent() && life.getPending() === request && !controller.signal.aborted;
         setLoaded(old => old.key === viewKey && old.status === 'ready'
@@ -117,14 +125,15 @@ export function useCloudMessages(conversationId, firstSequence) {
             : { ...emptyView, key: viewKey });
 
         const navigation = navigationEdge
-            ? life.nextNavigation(navigationEdge)
+            ? life.nextNavigation(navigationEdge, navigationFocusId)
             : previous?.navigation;
 
         request.promise = boundedCloudRead(controller, LIVE_MESSAGE_READ_TIMEOUT_MS, async () => {
             try {
                 let startedAt = book.stamp();
                 const options = () => ({
-                    limit: PAGE_LIMIT,
+                    limit: PAGE_LIMIT, replyPreviews: true,
+                    ...(quoteId ? { quoteId } : {}),
                     ...(firstSequence === undefined ? target : { cursor: firstSequence }),
                     signal: controller.signal,
                 });
@@ -135,7 +144,7 @@ export function useCloudMessages(conversationId, firstSequence) {
                 ]);
                 if (!current()) return;
                 if (!scope) throw Error('Sign in to the current account');
-                let history = readMessageWindow(envelope, conversationId, target, firstSequence);
+                let history = readMessageWindow(envelope, conversationId, target, firstSequence, quoteId);
 
                 let actorReadAt = refreshActors ? Date.now() : previous.actorReadAt;
                 const refreshUnknownActors = async () => {
@@ -160,14 +169,18 @@ export function useCloudMessages(conversationId, firstSequence) {
                     startedAt = book.stamp();
                     envelope = await cloud.getMessages(conversationId, options());
                     if (!current()) return;
-                    history = readMessageWindow(envelope, conversationId, target, firstSequence);
+                    history = readMessageWindow(envelope, conversationId, target, firstSequence, quoteId);
                     await refreshUnknownActors();
                 }
                 if (!current()) return;
-                if (writable) book.reconcile(history.items, startedAt, history.covers);
+                if (writable) book.reconcile(history.items, startedAt, history.covers, history);
+                const missingQuote = Boolean(navigationFocusId && !history.items.some(row =>
+                    row.id === navigationFocusId && row.sequence === target.anchor && !row.deletedAt));
                 const nextView = {
                     key: viewKey, status: 'ready', ...history, actors, actorReadAt,
-                    error: null, refreshing: false, navigation,
+                    error: null, refreshing: false,
+                    navigation: missingQuote ? { version: navigation.version, edge: 'tail' } : navigation,
+                    quoteJumpUnavailable: missingQuote,
                 };
                 life.commit(nextView, writable && history.page !== null);
                 setLoaded(nextView);
@@ -240,13 +253,34 @@ export function useCloudMessages(conversationId, firstSequence) {
     const currentViewAllowsSend = useCallback(() => writable && life.canSend() && isCurrent(),
         [writable, life, isCurrent]);
 
+    const selectQuoteMessage = useCallback(id => {
+        if (!currentViewAllowsSend()) return null;
+        const row = life.getView()?.items.find(message => message.id === id);
+        return canQuoteMessage(row) ? normalizeQuoteId(row.id) : null;
+    }, [life, currentViewAllowsSend]);
+
+    const jumpToReply = useCallback(sourceId => {
+        if (!isCurrent() || firstSequence !== undefined) return Promise.resolve();
+        const current = life.getView();
+        if (!current?.page) return Promise.resolve();
+        const byId = new Map(current.items.filter(row => !row.deletedAt).map(row => [row.id, row]));
+        const source = byId.get(sourceId);
+        const target = source && resolveReplyPreview(source, byId, current.replyPreviews, current.quoteTarget);
+        // No caller-supplied sequence or arbitrary ID becomes a new window:
+        // the current authorized reply supplies the exact earlier target.
+        if (!target) return Promise.resolve();
+        life.setFollowing(false);
+        return read({ window: 'through', anchor: target.sequence }, 'focus', target.id);
+    }, [firstSequence, life, isCurrent, read]);
+
     const dispatch = useCallback(payload => {
         if (!currentViewAllowsSend()) throw Error('Conversation unavailable');
         return cloud.sendMessage(conversationId, payload);
     }, [currentViewAllowsSend, cloud, conversationId]);
 
     const sendMessage = useCallback((content, submission) => {
-        if (!currentViewAllowsSend() || typeof content !== 'string' || !content.trim()) {
+        if (!currentViewAllowsSend() || typeof content !== 'string' || !content.trim() ||
+            (submission?.quotedMessageId != null && !normalizeQuoteId(submission.quotedMessageId))) {
             return Promise.resolve(changed());
         }
         // A deliberate send returns to latest, not a disconnected local bubble
@@ -273,6 +307,9 @@ export function useCloudMessages(conversationId, firstSequence) {
         return mergeMessageRows(view.items, overlay);
     }, [view, writable, operations]);
     const actorMap = useMemo(() => new Map(view.actors.map(actor => [actor.id, actor])), [view.actors]);
+    const selectedQuote = useMemo(() => resolveSelectedQuote(selectedQuoteId,
+        new Map(view.items.filter(row => !row.deletedAt).map(row => [row.id, row])), view.quoteTarget),
+    [selectedQuoteId, view.items, view.quoteTarget]);
 
     return {
         status: view.status,
@@ -282,6 +319,12 @@ export function useCloudMessages(conversationId, firstSequence) {
         page: view.page,
         legacy: Boolean(view.legacy),
         navigation: view.navigation,
+        replyPreviews: view.replyPreviews,
+        quoteTarget: view.quoteTarget,
+        quoteJumpUnavailable: Boolean(view.quoteJumpUnavailable),
+        selectedQuote,
+        selectQuoteMessage,
+        jumpToReply,
         sendStatus: view.status === 'ready' && writable ? operations.sendStatus : 'idle',
         sendError: view.status === 'ready' && writable ? operations.sendError : null,
         sendMessage,

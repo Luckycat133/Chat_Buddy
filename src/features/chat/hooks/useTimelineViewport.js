@@ -91,6 +91,21 @@ export function useTimelineViewport(suspendFollow = false, { anchorAttribute, on
         onFollowChange?.(following.current);
     }, [capture, onFollowChange]);
 
+    const moveToAnchor = useCallback(key => {
+        const viewport = viewportRef.current;
+        const node = readAnchors().find(candidate => candidate.getAttribute(anchorAttribute) === key);
+        if (!viewport || !node) return false;
+        following.current = false;
+        savedAnchors.current = [];
+        const offset = node.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+        viewport.scrollTop = Math.max(0, Math.min(viewport.scrollHeight - viewport.clientHeight,
+            viewport.scrollTop + offset - Math.min(40, viewport.clientHeight / 4)));
+        capture(viewport);
+        node.focus({ preventScroll: true });
+        onFollowChange?.(false);
+        return true;
+    }, [anchorAttribute, readAnchors, capture, onFollowChange]);
+
     useLayoutEffect(() => {
         if (suspendFollow) pauseFollow();
         else keepPosition();
@@ -105,5 +120,5 @@ export function useTimelineViewport(suspendFollow = false, { anchorAttribute, on
         return () => observer.disconnect();
     }, [keepPosition]);
 
-    return { viewportRef, contentRef, onScroll, pauseFollow, moveToEdge };
+    return { viewportRef, contentRef, onScroll, pauseFollow, moveToEdge, moveToAnchor };
 }

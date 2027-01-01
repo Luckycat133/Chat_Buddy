@@ -43,9 +43,26 @@ export const MessageWindowSchema = z.object({
   message: 'Latest windows do not take an anchor; other windows require one',
 });
 
+// A preview contains no actor-directory data, attachments or raw nontext payload.
+export const MessageQuotePreviewSchema = z.object({
+  id: z.guid(),
+  sequence: z.number().int().min(0).max(2147483647),
+  kind: z.nativeEnum(MessageKind),
+  preview: z.string().max(320).nullable(),
+}).refine(value => value.kind === 'text'
+  ? value.preview !== null && Array.from(value.preview).length <= 160
+  : value.preview === null, {
+  message: 'Only bounded text may be included in a quote preview',
+});
+export type MessageQuotePreview = z.infer<typeof MessageQuotePreviewSchema>;
+
 export const MessageListSchema = z.object({
   items: z.array(MessageSchema),
   page: MessageWindowSchema.optional(),
+  // Absent on legacy reads. The selected draft target is looked up under
+  // the same membership and admission snapshot as the current history page.
+  replyPreviews: z.array(MessageQuotePreviewSchema).max(200).optional(),
+  quoteTarget: MessageQuotePreviewSchema.nullable().optional(),
 });
 export type MessageList = z.infer<typeof MessageListSchema>;
 

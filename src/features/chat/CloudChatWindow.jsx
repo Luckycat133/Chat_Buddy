@@ -7,7 +7,8 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useCloudMessages } from './hooks/useCloudMessages';
 import { useCloudConversationScope } from './hooks/useCloudConversationScope';
 import CloudMessageTimeline from './components/cloud/CloudMessageTimeline';
-import CloudChatComposer from './components/cloud/CloudChatComposer';
+import { CloudComposerEditor } from './components/cloud/CloudChatComposer';
+import { useDraftSession, useDraftQuote } from './hooks/useDraft';
 import WeatherCapabilitySheet from './components/cloud/WeatherCapabilitySheet';
 
 export default function CloudChatWindowRoute() {
@@ -19,13 +20,16 @@ export default function CloudChatWindowRoute() {
   // Remount for a different account/backend, conversation or read-only page.
   // Sharing a conversation ID is not sharing the editor or rendered state.
   const viewKey = JSON.stringify([scope, conversationId, firstSequence]);
-  return <CloudChatWindow key={viewKey} conversationId={conversationId} firstSequence={firstSequence} />;
+  return <CloudChatWindow key={viewKey} conversationId={conversationId} firstSequence={firstSequence} scope={scope} />;
 }
 
-function CloudChatWindow({ conversationId, firstSequence }) {
+function CloudChatWindow({ conversationId, firstSequence, scope }) {
   const navigate = useNavigate();
   const { t, language } = useLanguage();
   const restoredView = firstSequence !== undefined;
+  const draftSession = useDraftSession(restoredView ? null : scope);
+  const draftQuoteId = useDraftQuote(draftSession);
+  const [quoteFocus, setQuoteFocus] = useState(0);
   const label = (zh, en) => language === 'zh' ? zh : en;
   const [weatherSheetOpen, setWeatherSheetOpen] = useState(false);
   const {
@@ -41,13 +45,19 @@ function CloudChatWindow({ conversationId, firstSequence }) {
     page,
     legacy,
     navigation,
+    replyPreviews,
+    quoteTarget,
+    quoteJumpUnavailable,
+    selectedQuote,
+    selectQuoteMessage,
+    jumpToReply,
     older,
     newer,
     latest,
     setFollowing,
     actorMap,
     currentActorId,
-  } = useCloudMessages(conversationId, firstSequence);
+  } = useCloudMessages(conversationId, firstSequence, draftQuoteId);
 
   const postedWelcome = useRef(null);
   const welcomeId = !restoredView && status === 'ready' ? messages.find((message) =>
@@ -79,6 +89,14 @@ function CloudChatWindow({ conversationId, firstSequence }) {
   }, [conversationId, welcomeId]);
 
   const handleSend = (content, submission) => sendMessage(content, submission);
+
+  const handleQuote = (messageId) => {
+    const id = selectQuoteMessage(messageId);
+    if (id) {
+      draftSession.setQuotedMessageId(id);
+      setQuoteFocus(count => count + 1);
+    }
+  };
 
   const handleRetry = (message) => {
     if (message.localOperation && message.canRetry) {
@@ -123,7 +141,8 @@ function CloudChatWindow({ conversationId, firstSequence }) {
           {messages.length === 100 && last < 2147483647 &&
             <Link to={`?restoredFrom=${last + 1}`}>{label('下一页', 'Next page')}</Link>}
         </header>
-        <CloudMessageTimeline conversationId={conversationId} messages={messages} actorMap={actorMap} currentActorId={currentActorId} />
+        <CloudMessageTimeline conversationId={conversationId} messages={messages} actorMap={actorMap}
+          currentActorId={currentActorId} replyPreviews={replyPreviews} />
       </div>
     );
   }
@@ -190,12 +209,19 @@ function CloudChatWindow({ conversationId, firstSequence }) {
           )}
         </nav>
       )}
+      {quoteJumpUnavailable && (
+        <p role="status" className="px-4 py-2 text-xs text-[var(--color-text-muted)]">{t('cloud_quote_jump_unavailable')}</p>
+      )}
       <CloudMessageTimeline
         conversationId={conversationId}
         messages={messages}
         actorMap={actorMap}
         currentActorId={currentActorId}
         onRetry={handleRetry}
+        onQuote={handleQuote}
+        onJumpReply={page ? jumpToReply : undefined}
+        replyPreviews={replyPreviews}
+        quoteTarget={quoteTarget}
         navigation={navigation}
         onFollowChange={setFollowing}
         emptyHint={page && page.window !== 'latest' ? t('cloud_history_empty') : undefined}
@@ -211,8 +237,11 @@ function CloudChatWindow({ conversationId, firstSequence }) {
         </div>
       )}
 
-      <CloudChatComposer
-        conversationId={conversationId}
+      <CloudComposerEditor
+        draftKey={scope}
+        draftSession={draftSession}
+        selectedQuote={selectedQuote}
+        focusRequest={quoteFocus}
         onSend={handleSend}
         sendStatus={sendStatus}
       />
