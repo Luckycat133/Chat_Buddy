@@ -542,6 +542,45 @@ note is queued fences the late callback; a document already committed
 remains in the local knowledge base. None of these receipts claims remote
 delivery or native iOS document import.
 
+### Browser-local backgrounds and image receipts
+
+Custom backgrounds still use the existing `chat-buddy-images` IndexedDB
+store and the global/per-chat configuration keys. The 10 MiB input limit,
+1920×1080 JPEG canvas bound and existing quality are unchanged. Upload and
+migration publish a reference only after the image transaction commits and
+the selected configuration is actually stored. A failed config write or a
+superseded upload compensates only the newly generated, unreferenced image;
+old or shared rows are never garbage-collected. A failed compensation retains
+that row rather than claiming deletion. The source document backup is unchanged.
+
+Image reads and deletes settle on transaction completion, and blocked/closed
+connections may be reopened. An unresolved local image ID is not a URL. A
+missing or unreadable row leaves a transparent layer and an explicit retry
+state, including when stored image bytes fail browser decoding. Restoring an image store with the same ID but different bytes, clearing
+it, or changing configuration in another tab invalidates old rendered bytes.
+Background image/config work shares the existing backup-maintenance lock;
+short config edits serialize separately so a newer selection need not wait
+for an old image write. A delayed file selection rechecks the original
+manual type/value under that lock even if the other tab’s notification
+has not yet arrived. In browsers without Web Locks this only guarantees
+the same-tab guard and individual IndexedDB transaction atomicity.
+
+The old `chat-buddy:bg-idb-migrated` value is only a historical hint: an
+explicitly restored inline image can still migrate. A clear removes the two
+known unprefixed legacy background settings as well as app-owned keys,
+without touching unrelated browser keys. If either old key cannot be removed,
+the clear is reported incomplete and its fallback is suppressed if possible.
+The original configured background and its per-chat override are retained;
+time-of-day selection is a derived view (including known preset IDs), not
+an interval that rewrites the saved manual configuration.
+
+The separate version-one **Export Config** feature exports visual settings,
+never custom image IDs or bytes. Importing that custom style requires an
+already selected custom image in this browser; the style-only JSON input is bounded to 64 KiB. Missing image data is not a
+successful new background. A complete Web v2 backup is the existing way to
+transfer the actual image rows, and remains compatible with historical
+inline and referenced configurations. No schema or archive version changes.
+
 ### Local Web v1/v2 backup maintenance
 
 The Settings **Export Data** download and cloud account-and-browser export

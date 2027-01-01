@@ -2,12 +2,12 @@ import { openDatabase } from '../services/storage/indexedDB.js';
 
 const LOCK_NAME = 'chat-buddy:local-backup-maintenance';
 let active = false;
-let documentUsers = 0;
+let mutationUsers = 0;
 
 // Reject overlapping maintenance operations instead of silently queuing a
 // destructive restore/clear. Web Locks also coordinate cooperating tabs.
 export async function withLocalBackupOperation(work) {
-    if (active || documentUsers) throw new Error('local_data_busy');
+    if (active || mutationUsers) throw new Error('local_data_busy');
     active = true;
     try {
         const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
@@ -21,11 +21,11 @@ export async function withLocalBackupOperation(work) {
     } finally { active = false; }
 }
 
-// A document mutation cooperates with existing destructive-maintenance
-// locking, but independent document writes may still serialize in IndexedDB.
-export async function withLocalDocumentOperation(work) {
+// Browser-local document/media mutations cooperate with destructive
+// maintenance, while independent stores can still serialize locally.
+export async function withLocalDataMutation(work) {
     if (active) throw new Error('local_data_busy');
-    documentUsers++;
+    mutationUsers++;
     try {
         const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
         if (typeof locks?.request === 'function') {
@@ -35,8 +35,11 @@ export async function withLocalDocumentOperation(work) {
             });
         }
         return await work();
-    } finally { documentUsers--; }
+    } finally { mutationUsers--; }
 }
+
+// Preserve the document module’s existing helper contract.
+export const withLocalDocumentOperation = withLocalDataMutation;
 
 export async function openBackupStore(schema) {
     const db = await openDatabase(schema, { rejectBlocked: true });

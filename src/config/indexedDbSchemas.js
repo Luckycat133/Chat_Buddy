@@ -1,17 +1,8 @@
-import { mainStoreSchema } from '../services/storage/indexedDB.js';
+import { mainStoreSchema, imageStoreSchema } from '../services/storage/indexedDB.js';
 
 export const INDEXED_DB_SCHEMAS = [
     mainStoreSchema,
-    {
-        dbName: 'chat-buddy-images',
-        version: 1,
-        storeName: 'images',
-        ensureSchema: (db) => {
-            if (!db.objectStoreNames.contains('images')) {
-                db.createObjectStore('images', { keyPath: 'id' });
-            }
-        }
-    },
+    imageStoreSchema,
     {
         dbName: 'chat-buddy-memories',
         version: 1,

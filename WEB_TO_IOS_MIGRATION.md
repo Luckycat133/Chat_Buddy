@@ -79,6 +79,17 @@ sent to an AI model. Current document text is the basis for local search;
 existing metadata-only legacy index text is only admitted for its owned
 document.
 
+**Local backgrounds and images:** Web retains the existing image rows and
+local global/per-chat background configuration. A custom reference is admitted
+only after its image transaction commits; an unresolved image ID is never a
+network URL. The old migration hint is not proof that newly imported inline
+bytes have already migrated, and an explicit replacement of the image store
+invalidates cached bytes even for an unchanged ID. The independent version-one
+background style export is deliberately not a media archive; use the full
+Web v2 backup for actual image bytes. Time-based backgrounds are display-only
+and do not overwrite the user's saved manual selection. These changes do not
+alter the Web/iOS archive version or certify native import.
+
 **Web restore semantics:** Web v2 continues to carry parsed localStorage values
 and explicit database/store maps. An omitted store is not an instruction to
 delete it; an explicitly empty store is. The current Web importer restores JSON

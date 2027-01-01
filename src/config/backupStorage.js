@@ -1,5 +1,6 @@
-import { isBrowserIndexedDBAvailable, mainStoreSchema } from '../services/storage/indexedDB.js';
+import { isBrowserIndexedDBAvailable, mainStoreSchema, imageStoreSchema } from '../services/storage/indexedDB.js';
 import { DOCUMENT_MIGRATION_KEY, DOCUMENTS_KEY, DOCUMENT_INDEX_KEY, notifyDocumentsChanged } from '../services/storage/documentAuthority.js';
+import { GLOBAL_BACKGROUND_KEY, CHAT_BACKGROUNDS_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, notifyBackgroundsChanged } from '../services/storage/backgroundAuthority.js';
 import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, withLocalBackupOperation } from './localBackupStore.js';
 import { importPortablePreferences } from './portablePreferences';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
@@ -210,8 +211,9 @@ export function clearAllAppData(onClearSession) {
         // Clearing is deliberately best-effort. Unlike restore, never undo a
         // successful deletion when an independently owned store is inaccessible.
         let incomplete = false, legacyDocumentRemovalFailed = false;
+        const failedLegacyBackgrounds = new Set();
         try { resetImportSession(onClearSession); } catch { incomplete = true; }
-        const keysToRemove = new Set(['chat-buddy-chats', DOCUMENT_MIGRATION_KEY]);
+        const keysToRemove = new Set(['chat-buddy-chats', DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY]);
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const key = localStorage.key(i);
@@ -222,7 +224,17 @@ export function clearAllAppData(onClearSession) {
             try { localStorage.removeItem(key); } catch {
                 incomplete = true;
                 if (key === DOCUMENTS_KEY || key === DOCUMENT_INDEX_KEY) legacyDocumentRemovalFailed = true;
+                if (key === LEGACY_GLOBAL_BACKGROUND_KEY || key === LEGACY_CHAT_BACKGROUNDS_KEY) failedLegacyBackgrounds.add(key);
             }
+        }
+        // The clear remains incomplete if an old key could not be removed.
+        // Suppress that specific fallback rather than re-migrating its image
+        // into a just-cleared browser store. No unrelated keys are touched.
+        for (const key of failedLegacyBackgrounds) {
+            try {
+                if (key === LEGACY_GLOBAL_BACKGROUND_KEY) localStorage.setItem(GLOBAL_BACKGROUND_KEY, 'null');
+                else localStorage.setItem(CHAT_BACKGROUNDS_KEY, '{}');
+            } catch { incomplete = true; }
         }
         try {
             if (isBrowserIndexedDBAvailable()) {
@@ -237,7 +249,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) notifyDocumentsChanged(); });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -371,13 +383,15 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false;
+    let touchesDocuments = false, touchesBackgrounds = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') return importPortablePreferences(data);
         const { localStorageData, indexedDBData } = validateBackupPayload(data);
         touchesDocuments = Array.isArray(indexedDBData?.[mainStoreSchema.dbName]?.[mainStoreSchema.storeName]) ||
             Object.hasOwn(localStorageData, DOCUMENTS_KEY) || Object.hasOwn(localStorageData, DOCUMENT_INDEX_KEY);
+        touchesBackgrounds = Array.isArray(indexedDBData?.[imageStoreSchema.dbName]?.[imageStoreSchema.storeName]) ||
+            Object.hasOwn(localStorageData, GLOBAL_BACKGROUND_KEY) || Object.hasOwn(localStorageData, CHAT_BACKGROUNDS_KEY);
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); });
 }

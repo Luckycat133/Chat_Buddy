@@ -339,6 +339,39 @@ describe('apiConfig', () => {
         }
     });
 
+    it('R26 explicit app clear also removes only the known unprefixed historical background keys', async () => {
+        localStorage.setItem('background:global-theme', JSON.stringify({ type: 'custom', value: 'data:image/png;base64,T0xE' }));
+        localStorage.setItem('background:chat-backgrounds', JSON.stringify({ old: { type: 'custom', value: 'img-old' } }));
+        localStorage.setItem('background:unrelated-app', 'keep');
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true });
+        try {
+            await clearAllAppData();
+            expect(localStorage.getItem('background:global-theme')).toBeNull();
+            expect(localStorage.getItem('background:chat-backgrounds')).toBeNull();
+            expect(localStorage.getItem('background:unrelated-app')).toBe('keep');
+        } finally { Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true }); }
+    });
+
+    it('R26 a denied removal leaves the legacy background bytes but suppresses their fallback after clear', async () => {
+        const legacy = 'background:global-theme', canonical = 'chat-buddy:background:global-theme';
+        const raw = JSON.stringify({ type: 'custom', value: 'data:image/png;base64,T0xE' });
+        localStorage.setItem(legacy, raw);
+        localStorage.setItem(canonical, raw);
+        const originalRemove = localStorage.removeItem.bind(localStorage);
+        vi.spyOn(localStorage, 'removeItem').mockImplementation(key => {
+            if (key === legacy) throw new Error('denied');
+            return originalRemove(key);
+        });
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true });
+        try {
+            await expect(clearAllAppData()).rejects.toThrow('clear_app_data_incomplete');
+            expect(localStorage.getItem(legacy)).toBe(raw);
+            expect(localStorage.getItem(canonical)).toBe('null');
+        } finally { Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true }); }
+    });
+
     it('test_when_clear_all_data_without_indexeddb_should_still_wipe_session_and_local_storage_before_rejecting', async () => {
         // Given
         saveConfig({ baseUrl: 'https://api.example.com/v1', apiKey: 'sk-secret', model: 'model' });

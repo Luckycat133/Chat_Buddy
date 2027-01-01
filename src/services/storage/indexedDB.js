@@ -9,6 +9,15 @@ export const mainStoreSchema = {
     }
 };
 
+export const imageStoreSchema = {
+    dbName: 'chat-buddy-images',
+    version: 1,
+    storeName: 'images',
+    ensureSchema: db => {
+        if (!db.objectStoreNames.contains('images')) db.createObjectStore('images', { keyPath: 'id' });
+    }
+};
+
 export function isBrowserIndexedDBAvailable() {
     return typeof window !== 'undefined' && Boolean(window.indexedDB);
 }

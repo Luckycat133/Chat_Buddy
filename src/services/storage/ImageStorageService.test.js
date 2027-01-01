@@ -111,4 +111,80 @@ describe('legacy background image migration', () => {
         expect(JSON.parse(local.getItem(GLOBAL_THEME_KEY)).value).toBe(retry.put.mock.calls[0][0].id);
         expect(local.getItem(MIGRATION_KEY)).toBe('1');
     });
+
+    it('R26 admits an explicit restored inline background even when the older migration hint says complete', async () => {
+        local.setItem(MIGRATION_KEY, '1');
+        const save = vi.spyOn(images, 'saveImage').mockResolvedValue();
+        await images.migrateFromLocalStorage();
+        expect(save).toHaveBeenCalledOnce();
+        expect(JSON.parse(local.getItem(GLOBAL_THEME_KEY)).value).toBe(save.mock.calls[0][0]);
+    });
+
+    it('R26 preserves original inline bytes and compensates its own fresh image when the config write fails', async () => {
+        const originalSet = local.setItem;
+        local.setItem = vi.fn((key, value) => {
+            if (key === GLOBAL_THEME_KEY) throw new Error('QuotaExceededError');
+            return originalSet(key, value);
+        });
+        const save = vi.spyOn(images, 'saveImage').mockResolvedValue();
+        const remove = vi.spyOn(images, 'deleteImage').mockResolvedValue();
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        await images.migrateFromLocalStorage();
+        expect(local.getItem(GLOBAL_THEME_KEY)).toBe(original);
+        expect(local.getItem(MIGRATION_KEY)).toBeNull();
+        expect(remove).toHaveBeenCalledWith(save.mock.calls[0][0]);
+    });
+
+    it('R26 publishes a committed migrated chat reference even when a later independent chat write aborts', async () => {
+        local.setItem(GLOBAL_THEME_KEY, 'null');
+        local.setItem(CHAT_THEMES_KEY, JSON.stringify({ first: theme, later: theme }));
+        const save = vi.spyOn(images, 'saveImage').mockResolvedValueOnce().mockRejectedValueOnce(new Error('abort'));
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        await images.migrateFromLocalStorage();
+        expect(JSON.parse(local.getItem(CHAT_THEMES_KEY))).toEqual({ first: { ...theme, value: save.mock.calls[0][0] }, later: theme });
+        expect(local.getItem(MIGRATION_KEY)).toBeNull();
+    });
+
+    it('R26 rejects a late readonly abort instead of exposing an image at request success', async () => {
+        const request = { result: { data: theme.value } };
+        const get = vi.fn(() => request);
+        const tx = { objectStore: () => ({ get }) };
+        vi.spyOn(images, 'init').mockResolvedValue({ transaction: () => tx });
+        const outcome = images.getImage('example').then(value => ({ value }), error => ({ error }));
+        await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+        request.onsuccess?.();
+        tx.onabort?.();
+        expect(await outcome).toMatchObject({ error: expect.any(Error) });
+    });
+
+    it('R26 rejects a late delete transaction abort instead of reporting that bytes were removed', async () => {
+        const request = {};
+        const remove = vi.fn(() => request);
+        const tx = { objectStore: () => ({ delete: remove }) };
+        vi.spyOn(images, 'init').mockResolvedValue({ transaction: () => tx });
+        const outcome = images.deleteImage('example').then(value => ({ value }), error => ({ error }));
+        await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+        request.onsuccess?.();
+        tx.onabort?.();
+        expect(await outcome).toMatchObject({ error: expect.any(Error) });
+    });
+
+    it('R26 rejects a blocked database open and allows a new attempt after it', async () => {
+        const first = {}, second = {};
+        const open = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
+        vi.stubGlobal('indexedDB', { open });
+        const outcome = images.init().then(value => ({ value }), error => ({ error }));
+        expect(first.onblocked).toBeTypeOf('function');
+        first.onblocked();
+        expect(await outcome).toMatchObject({ error: expect.any(Error) });
+        const db = { close: vi.fn() };
+        first.onsuccess({ target: { result: db } });
+        expect(db.close).toHaveBeenCalledOnce();
+        const retry = images.init();
+        second.onsuccess({ target: { result: db } });
+        expect(await retry).toBe(db);
+        expect(open).toHaveBeenCalledTimes(2);
+    });
+
 });

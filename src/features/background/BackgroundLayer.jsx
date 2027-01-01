@@ -1,13 +1,15 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useBackground } from './BackgroundContext';
 import DynamicBackground from './components/DynamicBackground';
+import { isDirectCustomImage, isStoredImageId } from './services/backgroundConfig';
 
 // Extract motion.div so ESLint recognises the import as used
 const MotionDiv = motion.div;
 
 const BackgroundLayer = ({ chatId, personaId }) => {
-    const { getBackgroundForChat, imageUrls } = useBackground();
+    const { getBackgroundForChat, imageUrls, mediaRevision, reportImageDecodeFailure } = useBackground();
+    const [failed, setFailed] = useState(null);
     const config = getBackgroundForChat(chatId, personaId);
 
     const layerStyle = {
@@ -21,41 +23,32 @@ const BackgroundLayer = ({ chatId, personaId }) => {
         pointerEvents: 'none',
     };
 
-    // Keep "none" background fully transparent; only apply soft contrast when
-    // an actual background asset is active.
-    const overlayColor = config.type === 'none'
-        ? 'rgba(0,0,0,0)'
-        : (config.overlayColor || 'rgba(0,0,0,0.12)');
-
+    // A stored ID is never a URL. Until a matching committed row is read,
+    // leave the layer transparent rather than requesting a made-up path.
+    const candidate = config.type === 'custom'
+        ? (isDirectCustomImage(config.value) ? config.value : imageUrls.get(config.value))
+        : config.value;
+    const failedThisImage = failed?.revision === mediaRevision && failed?.value === candidate;
+    const resolvedValue = failedThisImage && (config.type === 'custom' || config.type === 'preset') ? null : candidate;
+    const imageFailed = () => {
+        if (config.type === 'custom' && isStoredImageId(config.value)) reportImageDecodeFailure(config.value, candidate);
+        else setFailed({ revision: mediaRevision, value: candidate });
+    };
+    const hasBackground = config.type === 'animated' || (config.type !== 'none' && Boolean(resolvedValue));
     const overlayStyle = {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: overlayColor,
-        transition: 'background-color 0.3s ease',
-        zIndex: 2,
+        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+        backgroundColor: hasBackground ? (config.overlayColor || 'rgba(0,0,0,0.12)') : 'rgba(0,0,0,0)',
+        transition: 'background-color 0.3s ease', zIndex: 2,
     };
-
-    // Resolve custom image URL from imageUrls map
-    const resolveValue = () => {
-        if (config.type === 'custom' && config.value) {
-            return imageUrls[config.value] || config.value;
-        }
-        return config.value;
-    };
-
-    const resolvedValue = resolveValue();
 
     const filterStr = `blur(${config.blur || 0}px) opacity(${config.opacity !== undefined ? config.opacity : 1})`;
 
     return (
         <div style={layerStyle} className="background-layer">
-            <AnimatePresence mode="popLayout">
+            <AnimatePresence key={mediaRevision} mode="popLayout">
                 {config.type !== 'none' && resolvedValue && (
                     <MotionDiv
-                        key={`${config.type}-${resolvedValue}`}
+                        key={`${config.type}-${config.type === 'custom' && isStoredImageId(config.value) ? config.value : resolvedValue}`}
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
@@ -80,6 +73,7 @@ const BackgroundLayer = ({ chatId, personaId }) => {
                                 src={resolvedValue}
                                 filterStr={filterStr}
                                 parallax={config.parallax || 0}
+                                onFailure={imageFailed}
                             />
                         )}
                     </MotionDiv>
@@ -125,7 +119,7 @@ const VideoLayer = ({ value, filterStr }) => (
 );
 
 /* ── Parallax Image Layer ─────────────────────────────────── */
-const ParallaxImageLayer = ({ src, filterStr, parallax }) => {
+const ParallaxImageLayer = ({ src, filterStr, parallax, onFailure }) => {
     const containerRef = useRef(null);
     const imgRef = useRef(null);
 
@@ -152,6 +146,7 @@ const ParallaxImageLayer = ({ src, filterStr, parallax }) => {
                 ref={imgRef}
                 src={src}
                 alt="Chat Background"
+                onError={event => { event.currentTarget.style.visibility = 'hidden'; onFailure?.(); }}
                 style={{
                     width: '110%',
                     height: '110%',

@@ -1,174 +1,117 @@
-/**
- * Infrastructure Layer: Image Storage Service
- * Stores large image data (base64) in IndexedDB to avoid localStorage size limits.
- * Provides migration path from legacy localStorage base64 storage.
- */
-import { storage } from './StorageService.js';
+/** Existing image row format; receipts only after native IDB completion. */
+import { imageStoreSchema, isBrowserIndexedDBAvailable, openDatabase } from './indexedDB.js';
+import { GLOBAL_BACKGROUND_KEY, CHAT_BACKGROUNDS_KEY, BACKGROUND_MIGRATION_HINT,
+    readBackgroundRecord, writeBackgroundRecord, isCustomInline, withBackgroundConfigLock, withBackgroundMediaOperation,
+    newBackgroundImageId, notifyBackgroundsChanged, disposeUnreferencedBackgroundImage } from './backgroundAuthority.js';
 
-const DB_NAME = 'chat-buddy-images';
-const DB_VERSION = 1;
-const STORE_NAME = 'images';
+function imageTransaction(db, mode, requestFor, resultFor) {
+    if (!db) return Promise.reject(new Error('Image storage unavailable'));
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(imageStoreSchema.storeName, mode);
+        let result, failure;
+        const abort = error => {
+            failure = error;
+            try { tx.abort(); } catch { reject(error); }
+        };
+        tx.oncomplete = () => failure ? reject(failure) : resolve(result);
+        tx.onabort = () => reject(failure || tx.error || new Error('Image transaction aborted'));
+        tx.onerror = event => abort(event?.target?.error || tx.error || new Error('Image transaction failed'));
+        try {
+            const request = requestFor(tx.objectStore(imageStoreSchema.storeName));
+            request.onsuccess = () => {
+                try { result = resultFor(request); } catch (error) { abort(error); }
+            };
+            // A result for writes need not depend on an IDB request payload.
+            // Tests and legacy request mocks can commit without onsuccess.
+            if (mode === 'readwrite') result = resultFor(request);
+        } catch (error) { abort(error); }
+    });
+}
 
 class ImageStorageService {
-    constructor() {
-        this._db = null;
-        this._initPromise = null;
-    }
-
     async init() {
-        if (this._db) return this._db;
-        if (this._initPromise) return this._initPromise;
-
-        this._initPromise = new Promise((resolve, reject) => {
-            const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-            request.onupgradeneeded = (event) => {
-                const db = event.target.result;
-                if (!db.objectStoreNames.contains(STORE_NAME)) {
-                    db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-                }
-            };
-
-            request.onsuccess = (event) => {
-                this._db = event.target.result;
-                resolve(this._db);
-            };
-
-            request.onerror = (event) => {
-                console.error('[ImageStorageService] Failed to open IndexedDB:', event.target.error);
-                reject(event.target.error);
-            };
-        });
-
+        if (!isBrowserIndexedDBAvailable()) return null;
+        if (!this._initPromise) {
+            const opening = openDatabase(imageStoreSchema, { rejectBlocked: true });
+            this._initPromise = opening;
+            const reset = () => { if (this._initPromise === opening) this._initPromise = null; };
+            opening.then(db => {
+                if (!db) { reset(); return; }
+                db.onversionchange = () => { db.close(); reset(); };
+                db.onclose = reset;
+            }, reset);
+        }
         return this._initPromise;
     }
 
     async saveImage(id, base64) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                const store = tx.objectStore(STORE_NAME);
-                // The request may succeed before the transaction commits. Only publish a
-                // reference to the image once its bytes are durable.
-                tx.oncomplete = () => resolve(id);
-                tx.onabort = () => reject(tx.error || new Error('Image save transaction aborted'));
-                store.put({ id, data: base64, savedAt: Date.now() });
-            });
-        } catch (err) {
-            console.error('[ImageStorageService] saveImage failed:', err);
-            throw err;
-        }
+        return imageTransaction(await this.init(), 'readwrite',
+            store => store.put({ id, data: base64, savedAt: Date.now() }), () => id);
     }
-
     async getImage(id) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readonly');
-                const store = tx.objectStore(STORE_NAME);
-                const request = store.get(id);
-                request.onsuccess = () => resolve(request.result?.data || null);
-                request.onerror = () => reject(request.error);
-            });
-        } catch (err) {
-            console.error('[ImageStorageService] getImage failed:', err);
-            return null;
-        }
+        return imageTransaction(await this.init(), 'readonly', store => store.get(id),
+            request => typeof request.result?.data === 'string' && request.result.data ? request.result.data : null);
     }
-
     async deleteImage(id) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                const store = tx.objectStore(STORE_NAME);
-                const request = store.delete(id);
-                request.onsuccess = () => resolve();
-                request.onerror = () => reject(request.error);
-            });
-        } catch (err) {
-            console.error('[ImageStorageService] deleteImage failed:', err);
-        }
+        return imageTransaction(await this.init(), 'readwrite', store => store.delete(id), () => undefined);
     }
 
-    /**
-     * One-time migration: moves base64 images from localStorage into IndexedDB.
-     * Checks globalTheme and chatBackgrounds for custom type entries.
-     */
+    /** Migrate actual inline bytes, never trust a restored historical 'done'
+     * hint. Publish each committed image independently. Compare the current
+     * configuration just before replacing it and compensate only our new,
+     * unreferenced image if that publication did not happen. */
     async migrateFromLocalStorage() {
+        let changed = false;
         try {
-            const migrationKey = 'chat-buddy:bg-idb-migrated';
-            if (localStorage.getItem(migrationKey)) return;
-
-            const globalKey = 'background:global-theme';
-            const chatsKey = 'background:chat-backgrounds';
-            const isInline = cfg => cfg?.type === 'custom' && typeof cfg.value === 'string' && cfg.value.startsWith('data:');
-            const saveInline = async cfg => {
-                const suffix = typeof globalThis.crypto?.randomUUID === 'function'
-                    ? globalThis.crypto.randomUUID()
-                    : Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
-                const id = `img-${Date.now()}-${suffix}`;
-                await this.saveImage(id, cfg.value);
-                return id;
-            };
-
-            const globalTheme = storage.get(globalKey);
-            if (isInline(globalTheme)) {
-                const id = await saveInline(globalTheme);
-                // Theme settings can change while IndexedDB is committing.
-                const current = storage.get(globalKey);
-                if (isInline(current) && current.value === globalTheme.value) {
-                    storage.set(globalKey, { ...current, value: id });
-                } else {
-                    await this.deleteImage(id);
-                }
-            }
-
-            const pending = [];
-            for (const [chatId, cfg] of Object.entries(storage.get(chatsKey, {}))) {
-                if (isInline(cfg)) pending.push([chatId, cfg.value, await saveInline(cfg)]);
-            }
-            if (pending.length) {
-                // Rebase once after all asynchronous saves; only replace still-matching
-                // image values. Keep new/removed chats and unrelated setting edits intact.
-                const current = storage.get(chatsKey, {});
-                const next = { ...current };
-                const unused = [];
-                let changed = false;
-                for (const [chatId, previousValue, id] of pending) {
-                    const cfg = current?.[chatId];
-                    if (isInline(cfg) && cfg.value === previousValue) {
-                        next[chatId] = { ...cfg, value: id };
-                        changed = true;
-                    } else {
-                        unused.push(id);
-                    }
-                }
-                if (changed) storage.set(chatsKey, next);
-                const orphanCleanupErrors = [];
-                for (let i = 0; i < unused.length; i += 4) {
-                    const batch = unused.slice(i, i + 4);
-                    const results = await Promise.allSettled(batch.map((id) => this.deleteImage(id)));
-                    results.forEach((res, idx) => {
-                        if (res.status === 'rejected') {
-                            orphanCleanupErrors.push({ id: batch[idx], reason: res.reason });
+            // Cheap normal path, but the hint is never consulted alone: an
+            // explicit restore may have added new inline bytes.
+            const initialGlobal = readBackgroundRecord(GLOBAL_BACKGROUND_KEY, null);
+            const initialChats = readBackgroundRecord(CHAT_BACKGROUNDS_KEY, {});
+            if (localStorage.getItem(BACKGROUND_MIGRATION_HINT) === '1' && !isCustomInline(initialGlobal) &&
+                !Object.values(initialChats).some(isCustomInline)) return { ok: true, pending: false };
+            const result = await withBackgroundMediaOperation(async () => {
+                const global = readBackgroundRecord(GLOBAL_BACKGROUND_KEY, null);
+                const chats = readBackgroundRecord(CHAT_BACKGROUNDS_KEY, {});
+                const migrate = async (key, chatId, oldConfig) => {
+                    if (!isCustomInline(oldConfig)) return;
+                    const id = newBackgroundImageId();
+                    await this.saveImage(id, oldConfig.value);
+                    let published = false;
+                    try {
+                        await withBackgroundConfigLock(() => {
+                            const current = readBackgroundRecord(key, chatId === null ? null : {});
+                            const cfg = chatId === null ? current : (Object.hasOwn(current, chatId) ? current[chatId] : null);
+                            if (!isCustomInline(cfg) || cfg.value !== oldConfig.value) return;
+                            const reference = { ...cfg, value: id };
+                            writeBackgroundRecord(key, chatId === null ? reference : { ...current, [chatId]: reference });
+                            published = true;
+                            changed = true;
+                        });
+                    } finally {
+                        if (!published) {
+                            try { await disposeUnreferencedBackgroundImage(id, key => this.deleteImage(key)); }
+                            catch (error) { console.warn('[ImageStorageService] Unreferenced new image retained:', error); }
                         }
-                    });
-                }
-                if (orphanCleanupErrors.length) {
-                    console.warn('[ImageStorageService] Orphan image cleanup errors:', orphanCleanupErrors);
-                }
-            }
-
-            // A newer inline image (or failed config write) needs another attempt.
-            if (!isInline(storage.get(globalKey)) && !Object.values(storage.get(chatsKey, {}) ?? {}).some(isInline)) {
-                localStorage.setItem(migrationKey, '1');
-            }
-        } catch (err) {
-            console.warn('[ImageStorageService] Migration error (non-fatal):', err);
+                    }
+                };
+                // A later failure cannot strand previously committed images
+                // waiting for a final batch config write.
+                await migrate(GLOBAL_BACKGROUND_KEY, null, global);
+                for (const [chatId, cfg] of Object.entries(chats)) await migrate(CHAT_BACKGROUNDS_KEY, chatId, cfg);
+                return withBackgroundConfigLock(() => {
+                    const pending = isCustomInline(readBackgroundRecord(GLOBAL_BACKGROUND_KEY, null)) ||
+                        Object.values(readBackgroundRecord(CHAT_BACKGROUNDS_KEY, {})).some(isCustomInline);
+                    if (!pending && localStorage.getItem(BACKGROUND_MIGRATION_HINT) !== '1') localStorage.setItem(BACKGROUND_MIGRATION_HINT, '1');
+                    return { ok: true, pending };
+                });
+            });
+            return result;
+        } catch (error) {
+            console.warn('[ImageStorageService] Background migration did not complete:', error);
+            return { ok: false, error };
+        } finally {
+            if (changed) notifyBackgroundsChanged(false);
         }
     }
 }
-
 export default new ImageStorageService();

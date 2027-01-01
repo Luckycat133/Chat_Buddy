@@ -1,11 +1,13 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useLayoutEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Image, Upload, Sliders, Check, Zap, Download, FolderOpen, Video } from 'lucide-react';
 import { useBackground } from './BackgroundContext';
 import { BACKGROUND_THEMES, BACKGROUND_THEMES_ANIMATED } from './themes';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useLanguage } from '../../context/LanguageContext';
-import BackgroundShareService from './services/BackgroundShareService';
+import BackgroundShareService, { MAX_SHARE_BYTES } from './services/BackgroundShareService';
+import { compressBackgroundImage, MAX_BACKGROUND_FILE_BYTES } from './services/compressBackgroundImage';
+import { isBackgroundUrl, backgroundSelectionIdentity } from './services/backgroundConfig';
 
 // Extract motion.div so ESLint recognises the import as used
 const MotionDiv = motion.div;
@@ -33,101 +35,139 @@ const CATEGORIES = [
 ];
 
 export default function BackgroundSettingsModal({ isOpen, onClose, chatId, personaId }) {
-    const { getBackgroundForChat, setBackgroundForChat, globalTheme, setGlobalTheme, saveCustomImage } = useBackground();
+    const { getBackgroundConfiguration, getBackgroundForChat, updateBackground, saveCustomBackground,
+        captureBackgroundAuthority, backgroundStorageStatus, imageStatus, refreshBackgrounds } = useBackground();
     const { t } = useLanguage();
-    const trapRef = useFocusTrap(isOpen, onClose);
     const [activeTab, setActiveTab] = useState('presets');
     const [activeCategory, setActiveCategory] = useState('EXCLUSIVE');
-    const [uploadStatus, setUploadStatus] = useState(null); // null | 'compressing' | 'error' | string
+    const [status, setStatus] = useState(null);
     const [videoUrl, setVideoUrl] = useState('');
     const importInputRef = useRef(null);
+    const lifecycle = useRef({ active: false, generation: 0, selection: 0, upload: null, timer: null });
+    const scope = chatId ?? null;
+    const currentConfig = getBackgroundConfiguration(scope, personaId);
+    const effective = getBackgroundForChat(scope, personaId);
+    const notice = status?.scope === scope ? status : null;
+    const uploadStatus = notice?.kind;
+    const missingImage = effective.type === 'custom' && (!effective.value || ['missing', 'error'].includes(imageStatus(effective.value)));
 
-    const isGlobal = !chatId;
-    const currentConfig = isGlobal ? globalTheme : getBackgroundForChat(chatId, personaId);
+    useLayoutEffect(() => {
+        const life = lifecycle.current;
+        life.active = isOpen;
+        life.generation++;
+        life.upload = null;
+        const generation = life.generation, selection = life.selection;
+        queueMicrotask(() => {
+            if (life.active && life.generation === generation && life.selection === selection) setStatus(null);
+        });
+        return () => {
+            life.active = false;
+            life.generation++;
+            life.selection++;
+            life.upload = null;
+            clearTimeout(life.timer);
+        };
+    }, [isOpen, scope]);
 
-    const handleUpdate = (newConfig) => {
-        if (isGlobal) {
-            setGlobalTheme(newConfig);
-        } else {
-            setBackgroundForChat(chatId, newConfig);
+    const close = useCallback(() => {
+        const life = lifecycle.current;
+        life.active = false;
+        life.selection++;
+        life.upload = null;
+        clearTimeout(life.timer);
+        setStatus(null);
+        onClose?.();
+    }, [onClose]);
+    const trapRef = useFocusTrap(isOpen, close);
+
+    // Capture the dialog scope and current storage authority before reading a
+    // file. A new image/preset/import supersedes that selection; an ordinary
+    // visual adjustment is rebased onto the latest committed configuration.
+    const begin = (selection = false) => {
+        const life = lifecycle.current;
+        if (!life.active) return null;
+        const generation = life.generation;
+        const authority = captureBackgroundAuthority();
+        if (selection) {
+            life.selection++;
+            life.upload = null;
+            clearTimeout(life.timer);
+            setStatus(null);
         }
+        const ticket = life.selection;
+        return () => life.active && life.generation === generation && authority() && (!selection || life.selection === ticket);
+    };
+    const reportError = (error, fallback = 'background_save_error') => {
+        const key = error?.message;
+        const known = ['background_upload_error', 'background_upload_too_large', 'background_import_error',
+            'background_import_image_missing', 'background_storage_invalid', 'background_video_invalid', 'background_selection_changed', 'local_data_busy'];
+        setStatus({ scope, kind: 'error', key: known.includes(key) ? key : fallback });
+    };
+    const handleUpdate = async (patch, { selection = true, replace = false } = {}) => {
+        const current = begin(selection);
+        if (!current) return;
+        try { await updateBackground(scope, personaId, patch, { replace, isCurrent: current }); }
+        catch (error) { if (current()) reportError(error); }
     };
 
-    const handleThemeSelect = (theme) => {
-        // Preset image themes
-        handleUpdate({
-            ...currentConfig,
-            type: 'preset',
-            value: theme.url,
-        });
-    };
-
-    const handleAnimatedSelect = (theme) => {
-        handleUpdate({
-            ...currentConfig,
-            type: 'animated',
-            value: theme.id,
-            animationType: theme.animationType,
-            colors: theme.colors,
-        });
-    };
-
-    const handleAdjustmentChange = (key, value) => {
-        handleUpdate({ ...currentConfig, [key]: value });
-    };
+    const handleThemeSelect = theme => handleUpdate({ type: 'preset', value: theme.url });
+    const handleAnimatedSelect = theme => handleUpdate({ type: 'animated', value: theme.id, animationType: theme.animationType, colors: theme.colors });
+    const handleAdjustmentChange = (key, value) => handleUpdate({ [key]: value }, { selection: false });
 
     const handleVideoApply = () => {
-        if (!videoUrl.trim()) return;
-        handleUpdate({
-            ...currentConfig,
-            type: 'video',
-            value: videoUrl.trim(),
-        });
+        const value = videoUrl.trim();
+        if (!value) return;
+        if (!isBackgroundUrl(value)) { reportError(new Error('background_video_invalid')); return; }
+        void handleUpdate({ type: 'video', value });
     };
 
-    const handleFileUpload = async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
+    const handleFileUpload = async e => {
+        const file = e.target.files?.[0];
         e.target.value = '';
-
-        if (file.size > 10 * 1024 * 1024) {
-            setUploadStatus('error-large');
-            return;
-        }
-
-        setUploadStatus('compressing');
-
+        const life = lifecycle.current;
+        if (!file || life.upload) return;
+        const current = begin(true);
+        if (!current) return;
+        life.upload = current;
+        const expectedSelection = backgroundSelectionIdentity(currentConfig);
+        setStatus({ scope, kind: 'compressing', operation: current });
         try {
-            const base64 = await compressImage(file);
-            const imageId = await saveCustomImage(base64);
-            handleUpdate({
-                ...currentConfig,
-                type: 'custom',
-                value: imageId,
-            });
-            setUploadStatus('done');
-            setTimeout(() => setUploadStatus(null), 2000);
-        } catch (err) {
-            console.error('[BackgroundSettings] Upload failed:', err);
-            setUploadStatus('error');
+            if (file.size > MAX_BACKGROUND_FILE_BYTES) throw new Error('background_upload_too_large');
+            const base64 = await compressBackgroundImage(file);
+            if (!current()) return;
+            const receipt = await saveCustomBackground(scope, personaId, base64, { isCurrent: current, expectedSelection });
+            if (current() && receipt.status === 'applied') {
+                setStatus({ scope, kind: 'done' });
+                life.timer = setTimeout(() => { if (current()) setStatus(null); }, 2000);
+            } else if (current() && receipt.reason === 'selection_changed') reportError(new Error('background_selection_changed'));
+        } catch (error) { if (current()) reportError(error, 'background_upload_error'); }
+        finally {
+            if (life.upload === current) {
+                life.upload = null;
+                if (life.active) setStatus(previous => previous?.operation === current ? null : previous);
+            }
         }
     };
 
     const handleExport = () => {
-        BackgroundShareService.exportConfig(currentConfig);
+        try { BackgroundShareService.exportConfig(currentConfig); }
+        catch (error) { reportError(error, 'background_export_error'); }
     };
-
-    const handleImport = async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
+    const handleImport = async e => {
+        const file = e.target.files?.[0];
         e.target.value = '';
+        if (!file) return;
+        const current = begin(true);
+        if (!current) return;
+        const expectedSelection = backgroundSelectionIdentity(currentConfig);
         try {
-            const jsonStr = await file.text();
-            const config = await BackgroundShareService.importConfig(jsonStr);
-            handleUpdate(config);
-        } catch (_err) {
-            alert(t('background_import_error'));
-        }
+            if (file.size > MAX_SHARE_BYTES) throw new Error('background_import_error');
+            const config = await BackgroundShareService.importConfig(await file.text(), { currentConfig });
+            if (!current()) return;
+            const receipt = await updateBackground(scope, personaId, config, { replace: true, isCurrent: current, expectedSelection });
+            if (current() && receipt.status === 'applied') setStatus({ scope, kind: 'imported' });
+            else if (current() && receipt.reason === 'selection_changed') reportError(new Error('background_selection_changed'));
+        } catch (error) { if (current()) reportError(error, 'background_import_error'); }
     };
 
     const currentThemes = BACKGROUND_THEMES[activeCategory] || [];
@@ -174,11 +214,21 @@ export default function BackgroundSettingsModal({ isOpen, onClose, chatId, perso
                                     <span className="hidden sm:inline">{t('background_import')}</span>
                                 </button>
                                 <input ref={importInputRef} type="file" accept=".json" className="hidden" onChange={handleImport} />
-                                <button onClick={onClose} className="p-2 hover:bg-[var(--color-bg-hover)] rounded-full transition-colors" aria-label="Close">
+                                <button onClick={close} className="p-2 hover:bg-[var(--color-bg-hover)] rounded-full transition-colors" aria-label="Close">
                                     <X className="w-5 h-5 text-[var(--color-text-muted)]" />
                                 </button>
                             </div>
                         </div>
+
+                        {currentConfig.type === 'custom' && <p className="px-4 pt-2 text-xs text-[var(--color-text-muted)]">{t('background_share_style_only')}</p>}
+                        {notice?.kind === 'error' && <p role="alert" className="px-4 py-2 text-sm text-[var(--color-danger)]">{t(notice.key)}</p>}
+                        {notice?.kind === 'imported' && <p role="status" className="px-4 py-2 text-sm text-[var(--color-success)]">{t('background_import_applied')}</p>}
+                        {backgroundStorageStatus === 'error' || backgroundStorageStatus === 'migration_error' || missingImage ? (
+                            <div className="px-4 py-2 flex items-center gap-2 text-sm text-[var(--color-danger)]" role="alert">
+                                <span>{t(missingImage ? 'background_image_missing' : 'background_storage_invalid')}</span>
+                                <button type="button" onClick={() => void refreshBackgrounds()} className="underline">{t('background_retry')}</button>
+                            </div>
+                        ) : null}
 
                         {/* Content Layout */}
                         <div className="flex flex-1 overflow-hidden">
@@ -296,19 +346,16 @@ export default function BackgroundSettingsModal({ isOpen, onClose, chatId, perso
                                                 {t('background_upload_desc')}
                                             </p>
                                             {uploadStatus === 'compressing' && (
-                                                <p className="text-sm text-[var(--color-primary)] mb-3">{t('background_upload_compressing')}</p>
-                                            )}
-                                            {uploadStatus === 'error-large' && (
-                                                <p className="text-sm text-[var(--color-danger)] mb-3">{t('background_upload_too_large')}</p>
+                                                <p role="status" className="text-sm text-[var(--color-primary)] mb-3">{t('background_upload_compressing')}</p>
                                             )}
                                             {uploadStatus === 'done' && (
-                                                <p className="text-sm text-[var(--color-success)] mb-3 flex items-center gap-1">
-                                                    <Check className="w-4 h-4" /> Applied!
+                                                <p role="status" className="text-sm text-[var(--color-success)] mb-3 flex items-center gap-1">
+                                                    <Check className="w-4 h-4" /> {t('background_upload_applied')}
                                                 </p>
                                             )}
                                             <label className="px-6 py-2.5 bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-on-primary)] rounded-lg font-medium cursor-pointer transition-colors shadow-sm">
                                                 {t('background_upload_choose')}
-                                                <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+                                                <input type="file" accept="image/*" onChange={handleFileUpload} disabled={uploadStatus === 'compressing'} className="hidden" />
                                             </label>
                                         </div>
 
@@ -330,7 +377,7 @@ export default function BackgroundSettingsModal({ isOpen, onClose, chatId, perso
                                                 disabled={!videoUrl.trim()}
                                                 className="w-full py-2 bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] disabled:opacity-40 text-[var(--color-on-primary)] rounded-lg text-sm font-medium transition-colors"
                                             >
-                                                Apply Video
+                                                {t('background_video_apply')}
                                             </button>
                                         </div>
                                     </div>
@@ -463,32 +510,4 @@ export default function BackgroundSettingsModal({ isOpen, onClose, chatId, perso
             </AnimatePresence>
         </div>
     );
-}
-
-/* ── Canvas image compression ──────────────────────────────── */
-async function compressImage(file, maxW = 1920, maxH = 1080, quality = 0.85) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-            const img = new window.Image();
-            img.onload = () => {
-                let { width, height } = img;
-                if (width > maxW || height > maxH) {
-                    const ratio = Math.min(maxW / width, maxH / height);
-                    width = Math.round(width * ratio);
-                    height = Math.round(height * ratio);
-                }
-                const canvas = document.createElement('canvas');
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, width, height);
-                resolve(canvas.toDataURL('image/jpeg', quality));
-            };
-            img.onerror = reject;
-            img.src = ev.target.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-    });
 }
