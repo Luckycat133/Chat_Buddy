@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { storage } from '../../../services/storage/StorageService';
+import { newId } from '../../../../shared/contracts/ids';
 
 const DRAFTS_KEY = 'message-drafts';
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -51,6 +52,7 @@ function createDraftSession(chatId) {
     let mounts = 0;
     const listeners = new Set();
     const pending = new Set();
+    let currentOperation = null;
 
     const notify = () => listeners.forEach(listener => listener());
     const matchesStorage = () => recordMarker(readDrafts(), chatId) === lastStored;
@@ -91,6 +93,7 @@ function createDraftSession(chatId) {
     }
 
     function replace(content, quotedMessageId) {
+        currentOperation = null;
         snapshot = {
             content, quotedMessageId, isRestored: false,
             revision: snapshot.revision + 1, pendingCount: pending.size,
@@ -122,7 +125,7 @@ function createDraftSession(chatId) {
     }
 
     function releaseUnused() {
-        if (!mounts && pending.size === 0 && liveDrafts.get(chatId) === session) {
+        if (!mounts && pending.size === 0 && !currentOperation?.retained && liveDrafts.get(chatId) === session) {
             liveDrafts.delete(chatId);
         }
     }
@@ -135,22 +138,41 @@ function createDraftSession(chatId) {
     function beginSubmission() {
         const submitted = snapshot;
         if (!mounts || !chatId || !submitted.content.trim() || pending.has(submitted.revision)) return null;
+        const operation = currentOperation ?? {
+            key: newId(), revision: submitted.revision, acknowledged: false, retained: false,
+        };
+        currentOperation = operation;
         pending.add(submitted.revision);
         publishPending();
+
+        function acknowledgeReceipt() {
+            if (operation.acknowledged) return;
+            operation.acknowledged = true;
+            operation.retained = false;
+            pending.delete(operation.revision);
+            if (currentOperation === operation && liveDrafts.get(chatId) === session &&
+                snapshot.revision === operation.revision && (mounts > 0 || matchesStorage())) {
+                replace('', null);
+                flush();
+            } else {
+                if (currentOperation === operation) currentOperation = null;
+                publishPending();
+            }
+            releaseUnused();
+        }
+
         return {
             content: submitted.content,
+            scope: chatId,
+            clientIdempotencyKey: operation.key,
+            retainReceipt() {
+                if (currentOperation === operation && !operation.acknowledged) operation.retained = true;
+            },
+            acknowledgeReceipt,
             finish(success) {
-                if (!pending.delete(submitted.revision)) return;
-                // A reopened editor may share the unchanged pending revision.
-                // A different revision, externally replaced detached storage
-                // or a newly mounted replacement session must stay untouched.
-                if (success && liveDrafts.get(chatId) === session &&
-                    snapshot.revision === submitted.revision && (mounts > 0 || matchesStorage())) {
-                    replace('', null);
-                    flush();
-                } else {
-                    publishPending();
-                }
+                if (success) { acknowledgeReceipt(); return; }
+                if (!pending.delete(operation.revision)) return;
+                publishPending();
                 releaseUnused();
             },
         };

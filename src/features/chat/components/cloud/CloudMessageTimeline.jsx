@@ -9,7 +9,7 @@ import TTSButton from '../TTSButton';
 
 function CloudMessageBubble({ message, isMe, senderName, onRetry, reply }) {
   const { t, language } = useLanguage();
-  const failed = message.status === 'failed';
+  const failed = ['failed', 'conflicted', 'rejected'].includes(message.status);
 
   if (failed) {
     return (
@@ -18,20 +18,25 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, reply }) {
         data-testid="cloud-message-error"
         className="mx-auto my-3 flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-[var(--color-danger)]/30 bg-[var(--color-bg-white)] px-4 py-3 text-sm text-[var(--color-text-main)] shadow-sm"
       >
-        <span className="flex-1">{t('cloud_message_send_failed')}</span>
-        <button
-          type="button"
-          onClick={onRetry}
-          className="min-h-11 shrink-0 rounded-full bg-[var(--color-primary)] px-4 font-semibold text-white transition-opacity hover:opacity-90"
-          aria-label={t('retry')}
-        >
-          {t('retry')}
-        </button>
+        <div className="flex-1 min-w-0">
+          <p>{t(message.status === 'conflicted' ? 'cloud_message_send_conflicted' : message.status === 'rejected' ? 'cloud_message_send_rejected' : 'cloud_message_send_failed')}</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{message.content}</p>
+        </div>
+        {message.localOperation && message.canRetry && onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="min-h-11 shrink-0 rounded-full bg-[var(--color-primary)] px-4 font-semibold text-white transition-opacity hover:opacity-90"
+            aria-label={t('retry')}
+          >
+            {t('retry')}
+          </button>
+        )}
       </div>
     );
   }
 
-  const pending = message.status === 'pending';
+  const pending = ['pending', 'queued', 'sending'].includes(message.status);
   const refs = message.structuredPayload?.attachments;
   const assets = Array.isArray(refs) ? refs.flatMap(value => {
     const asset = PortableAttachmentSchema.safeParse(value);
@@ -118,7 +123,7 @@ function CloudMessageTimelineSession({ messages, actorMap, currentActorId, onRet
         ? { publicName: t('you') }
         : actorMap.get(msg.senderActorId);
       return {
-        key: `${msg.id}-${msg.clientIdempotencyKey || ''}`,
+        key: msg.clientIdempotencyKey ? JSON.stringify([msg.conversationId, msg.senderActorId, msg.clientIdempotencyKey]) : msg.id,
         showTimeSeparator,
         time: msg.createdAt,
         message: msg,
@@ -154,7 +159,7 @@ function CloudMessageTimelineSession({ messages, actorMap, currentActorId, onRet
             reply={item.reply}
             isMe={item.isMe}
             senderName={item.senderName}
-            onRetry={() => onRetry?.(item.message)}
+            onRetry={onRetry ? () => onRetry(item.message) : undefined}
           />
         </React.Fragment>
       ))}

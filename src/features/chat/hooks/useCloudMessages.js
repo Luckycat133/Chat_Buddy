@@ -1,154 +1,129 @@
 /**
- * Cloud message timeline for a single conversation.
- *
- * WEB_IMPLEMENTATION.md §8: server state lives in TanStack Query in the long
- * run, but during incremental migration this hook uses the cloud adapter
- * directly. It loads messages truthfully, sends through the cloud POST
- * endpoint, and surfaces failures as real error states — the composer stays
- * enabled so the user can retry or keep typing.
+ * Cloud message view: server history and explicitly submitted local
+ * operations have different lifetimes. A fresh authorized page replaces
+ * history; message receipts/retries remain tied to their original operation.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { getCloud, loadTokens } from '../../../api/cloud-adapter';
+import { readCloudConversationScope, useCloudConversationScope } from './useCloudConversationScope';
+import { cloudMessageBook, mergeMessageRows, normalizeMessagePage, PAGE_LIMIT } from './cloudMessageLedger';
 
-function newIdempotencyKey() {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
+const emptyView = { key: null, status: 'loading', items: [], actors: [], error: null, refreshing: false };
+const changed = () => ({ success: false, error: 'Conversation unavailable' });
 
-function getCurrentActorId() {
-  return loadTokens().actorId;
+function createViewLifetime(_viewKey) {
+    let active = false;
+    let authorized = false;
+    return {
+        isActive: () => active,
+        canSend: () => active && authorized,
+        connect() { active = true; },
+        disconnect() { active = false; authorized = false; },
+        setAuthorized(value) { authorized = value; },
+    };
 }
 
 export function useCloudMessages(conversationId, firstSequence) {
-  const [status, setStatus] = useState('loading');
-  const [messages, setMessages] = useState([]);
-  const [error, setError] = useState(null);
-  const [sendError, setSendError] = useState(null);
-  const [sendStatus, setSendStatus] = useState('idle');
-  const [actors, setActors] = useState([]);
-  const [reloadToken, setReloadToken] = useState(0);
-  const currentActorId = getCurrentActorId();
+    const scope = useCloudConversationScope(conversationId);
+    const currentActorId = scope ? loadTokens().actorId : null;
+    const writable = Boolean(scope && currentActorId && firstSequence === undefined);
+    const viewKey = JSON.stringify([scope, conversationId, firstSequence]);
+    const cloud = useMemo(() => getCloud(), []);
+    const book = useMemo(
+        () => cloudMessageBook(writable ? scope : null, conversationId, currentActorId),
+        [writable, scope, conversationId, currentActorId],
+    );
+    const life = useMemo(() => createViewLifetime(viewKey), [viewKey]);
+    const operations = useSyncExternalStore(book.subscribe, book.getSnapshot, book.getSnapshot);
+    const [loaded, setLoaded] = useState(emptyView);
+    const [reloadToken, setReloadToken] = useState(0);
+    const view = loaded.key === viewKey ? loaded : emptyView;
 
-  const cloud = useMemo(() => getCloud(), []);
+    useLayoutEffect(() => {
+        life.connect();
+        book.connect();
+        return () => {
+            life.disconnect();
+            book.disconnect();
+        };
+    }, [life, book]);
 
-  useEffect(() => {
-    // `ignored` discards stale responses so a slow fetch for a previous
-    // conversation can never clobber the current timeline.
-    let ignored = false;
-    async function run() {
-      try {
-        const [messageEnvelope, actorList] = await Promise.all([
-          cloud.getMessages(conversationId, { limit: 100, ...(firstSequence ? { cursor: firstSequence } : {}) }),
-          cloud.listActors(),
-        ]);
-        if (ignored) return;
-        setMessages(messageEnvelope.items);
-        setActors(actorList);
-        setStatus('ready');
-      } catch (err) {
-        if (ignored) return;
-        setMessages([]);
-        setError(err?.message || String(err));
-        setStatus('error');
-      }
-    }
-    run();
-    return () => {
-      ignored = true;
+    useEffect(() => {
+        let ignored = false;
+        const startedAt = book.stamp();
+        const stillCurrent = () => !ignored && life.isActive() && readCloudConversationScope(conversationId) === scope;
+        async function run() {
+            try {
+                const [messageEnvelope, actorList] = await Promise.all([
+                    cloud.getMessages(conversationId, {
+                        limit: PAGE_LIMIT,
+                        ...(firstSequence !== undefined ? { cursor: firstSequence } : {}),
+                    }),
+                    cloud.listActors(),
+                ]);
+                if (!stillCurrent()) return;
+                if (!scope) throw Error('Sign in to the current account');
+                const items = normalizeMessagePage(messageEnvelope.items, conversationId);
+                if (writable) book.reconcile(items, startedAt);
+                life.setAuthorized(true);
+                setLoaded({ key: viewKey, status: 'ready', items, actors: actorList, error: null, refreshing: false });
+            } catch (err) {
+                if (!stillCurrent()) return;
+                life.setAuthorized(false);
+                setLoaded({ ...emptyView, key: viewKey, status: 'error', error: err?.message || String(err) });
+            }
+        }
+        run();
+        return () => { ignored = true; };
+    }, [cloud, conversationId, firstSequence, reloadToken, book, life, scope, viewKey, writable]);
+
+    const refetch = useCallback(() => {
+        if (!life.isActive()) return;
+        setLoaded(previous => previous.key === viewKey && previous.status === 'ready'
+            ? { ...previous, refreshing: true }
+            : { ...emptyView, key: viewKey });
+        setReloadToken(token => token + 1);
+    }, [life, viewKey]);
+
+    const currentViewAllowsSend = useCallback(() =>
+        writable && life.canSend() && readCloudConversationScope(conversationId) === scope,
+    [writable, life, conversationId, scope]);
+
+    // A retained callback cannot dispatch using a newer account, backend or
+    // view. The shared authenticated transport also fences actual responses.
+    const dispatch = useCallback(payload => {
+        if (!currentViewAllowsSend()) throw Error('Conversation unavailable');
+        return cloud.sendMessage(conversationId, payload);
+    }, [currentViewAllowsSend, cloud, conversationId]);
+
+    const sendMessage = useCallback((content, submission) => {
+        if (!currentViewAllowsSend() || typeof content !== 'string' || !content.trim()) {
+            return Promise.resolve(changed());
+        }
+        return book.submit(content.trim(), submission, dispatch);
+    }, [book, dispatch, currentViewAllowsSend]);
+
+    const retryMessage = useCallback(key => {
+        if (!currentViewAllowsSend()) return Promise.resolve(changed());
+        return book.retry(key, dispatch);
+    }, [book, dispatch, currentViewAllowsSend]);
+
+    const messages = useMemo(() => view.status === 'ready'
+        ? mergeMessageRows(view.items, writable ? operations.rows : [])
+        : [], [view, writable, operations]);
+    const actorMap = useMemo(() => new Map(view.actors.map(actor => [actor.id, actor])), [view.actors]);
+
+    return {
+        status: view.status,
+        refreshing: view.refreshing,
+        messages,
+        error: view.error,
+        sendStatus: view.status === 'ready' && writable ? operations.sendStatus : 'idle',
+        sendError: view.status === 'ready' && writable ? operations.sendError : null,
+        sendMessage,
+        retryMessage,
+        refetch,
+        actorMap,
+        currentActorId,
     };
-  }, [cloud, conversationId, firstSequence, reloadToken]);
-
-  const refetch = useCallback(() => {
-    // Event-handler updates: the window shows loading while refetching,
-    // then flips to the truthful ready/error state.
-    setStatus('loading');
-    setError(null);
-    setReloadToken((token) => token + 1);
-  }, []);
-
-  const sendMessage = useCallback(
-    async (content) => {
-      if (!conversationId || !content.trim()) return { success: false };
-      const trimmed = content.trim();
-      const clientIdempotencyKey = newIdempotencyKey();
-      const optimistic = {
-        id: `local-${clientIdempotencyKey}`,
-        conversationId,
-        senderActorId: currentActorId,
-        sequence: -1,
-        clientIdempotencyKey,
-        kind: 'text',
-        content: trimmed,
-        structuredPayload: null,
-        replyToMessageId: null,
-        burstId: null,
-        status: 'pending',
-        createdAt: new Date().toISOString(),
-        editedAt: null,
-        deletedAt: null,
-      };
-      setMessages((prev) => [...prev, optimistic]);
-      setSendStatus('sending');
-      setSendError(null);
-      try {
-        const result = await cloud.sendMessage(conversationId, {
-          clientIdempotencyKey,
-          kind: 'text',
-          content: trimmed,
-        });
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.clientIdempotencyKey === clientIdempotencyKey
-              ? {
-                  ...m,
-                  id: result.id,
-                  sequence: result.sequence,
-                  status: 'accepted',
-                }
-              : m,
-          ),
-        );
-        setSendStatus('idle');
-        return { success: true };
-      } catch (err) {
-        const message = err?.message || String(err);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.clientIdempotencyKey === clientIdempotencyKey
-              ? { ...m, status: 'failed' }
-              : m,
-          ),
-        );
-        setSendError(message);
-        setSendStatus('error');
-        return { success: false, error: message };
-      }
-    },
-    [cloud, conversationId, currentActorId],
-  );
-
-  const dismissSendError = useCallback(() => {
-    setSendError(null);
-    setSendStatus('idle');
-  }, []);
-
-  const actorMap = useMemo(() => {
-    const map = new Map();
-    for (const actor of actors) {
-      map.set(actor.id, actor);
-    }
-    return map;
-  }, [actors]);
-
-  return {
-    status,
-    messages,
-    error,
-    sendStatus,
-    sendError,
-    sendMessage,
-    dismissSendError,
-    refetch,
-    actorMap,
-    currentActorId,
-  };
 }

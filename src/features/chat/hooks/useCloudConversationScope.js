@@ -9,7 +9,7 @@ import {
  * may restore a cloud draft. Legacy unscoped draft keys have no trustworthy
  * owner and are deliberately not adopted or deleted here.
  */
-function readScope(conversationId) {
+export function readCloudConversationScope(conversationId) {
     if (!conversationId) return null;
     const backend = configuredCloudBaseUrl();
     const { accountId, actorId, accessToken, refreshToken } = loadTokensForBase(backend);
@@ -23,6 +23,6 @@ function subscribe(listener) {
 }
 
 export function useCloudConversationScope(conversationId) {
-    const getSnapshot = useCallback(() => readScope(conversationId), [conversationId]);
+    const getSnapshot = useCallback(() => readCloudConversationScope(conversationId), [conversationId]);
     return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }

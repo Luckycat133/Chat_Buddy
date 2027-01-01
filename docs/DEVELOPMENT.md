@@ -234,3 +234,43 @@ and cloud timelines follow their tails while readers stay near the bottom;
 incoming messages, streaming updates and delayed layout do not yank readers
 out of history. Explicit focus targets suspend following and their highlight
 expires independently of acknowledgement by the router.
+
+### Cloud message submission and receipt ledger
+
+The Web cloud conversation keeps authoritative message pages separate from
+explicitly submitted local operations. A draft revision receives one opaque
+client idempotency key; both a failed-bubble retry and re-submission of that
+unchanged draft use the same key and immutable text payload. Repeated pending
+clicks share the same attempt. Editing the draft starts a new operation, not
+a silent change to the existing key. The user can continue composing while
+other sends are pending.
+
+The ledger is scoped to the known backend, account, actor and conversation.
+Only an admitted, live (not restored/read-only) view dispatches a send or a
+retry. It never sends automatically on navigation, reconnect, account change,
+refresh or mount. Unresolved operations may remain in the current tab across
+navigation; another owner never sees or retries them. A settled local
+receipt is not an indefinite cache of server history. The ledger and
+operation keys are memory-only, not a durable outbox: closing or reloading
+the whole tab loses that in-memory attempt identity. The existing draft
+storage format is unchanged; do not assume exactly-once delivery across a
+browser process restart or blindly resend an ambiguous old draft.
+
+Explicit message refresh reads the existing server-authorized page. The exact
+own sender/conversation/key and persisted message identity can reconcile a
+lost response, resolve the matching draft (only if still unchanged) and
+replace the local bubble with server fields. Conflicting sender/identity,
+invalid receipts and permanent API rejections are not treated as success.
+A page requested before a successful receipt cannot overwrite that receipt;
+a newer authoritative page may remove the old local overlay. Failed history
+reads hide the page and local retry actions until an authorized read succeeds.
+Known messages are ordered by the server sequence, not HTTP response order,
+and a single operation keeps its bubble identity after receipt.
+
+There is no server or API contract change in this maintenance slice. The
+existing `cursor` remains inclusive and ascending, including the restored
+message viewer. Live history still uses the existing first-100 query; the
+new manual refresh is not latest-tail pagination, automatic polling or
+delta-sync integration. Implement those separately with explicit history
+visibility/revocation semantics rather than accumulating unchecked cached
+rows.

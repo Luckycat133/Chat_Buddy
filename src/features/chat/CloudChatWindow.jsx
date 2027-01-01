@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CloudSun } from 'lucide-react';
+import { ArrowLeft, CloudSun, RefreshCw } from 'lucide-react';
 import { MIRA_WELCOME_MESSAGE_KEY } from '../../../shared/contracts/message';
 import { authedCloudFetch } from '../../api/cloud-adapter';
 import { useLanguage } from '../../context/LanguageContext';
@@ -30,12 +30,13 @@ function CloudChatWindow({ conversationId, firstSequence }) {
   const [weatherSheetOpen, setWeatherSheetOpen] = useState(false);
   const {
     status,
+    refreshing,
     messages,
     error,
     sendStatus,
     sendError,
     sendMessage,
-    dismissSendError,
+    retryMessage,
     refetch,
     actorMap,
     currentActorId,
@@ -63,14 +64,12 @@ function CloudChatWindow({ conversationId, firstSequence }) {
     });
   }, [conversationId, welcomeId]);
 
-  const handleSend = async (content) => {
-    dismissSendError();
-    return sendMessage(content);
-  };
+  const handleSend = (content, submission) => sendMessage(content, submission);
 
   const handleRetry = (message) => {
-    // Retry resends the same content with a fresh idempotency key.
-    handleSend(message.content);
+    if (message.localOperation && message.canRetry) {
+      void retryMessage(message.clientIdempotencyKey);
+    }
   };
 
   if (status === 'loading') {
@@ -127,6 +126,15 @@ function CloudChatWindow({ conversationId, firstSequence }) {
           <ArrowLeft size={22} />
         </button>
         <h1 className="text-[17px] font-bold text-[var(--color-text-main)]">{t('cloud_chat_title')}</h1>
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={refetch}
+          className="p-2 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] disabled:opacity-50"
+          aria-label={t('cloud_messages_refresh')}
+        >
+          <RefreshCw size={20} className={refreshing ? 'animate-spin' : ''} />
+        </button>
         <button
           type="button"
           data-testid="weather-capability-button"

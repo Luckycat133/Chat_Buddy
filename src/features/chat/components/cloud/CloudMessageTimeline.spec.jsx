@@ -53,4 +53,22 @@ describe('cloud timeline viewport', () => {
     expect(screen.getByTestId('cloud-message-timeline')).not.toBe(viewport);
     expect(screen.getByText('message third')).toBeInTheDocument();
   });
+
+  it('keeps the same rendered bubble identity when the server acknowledges an optimistic row', () => {
+    const args = { conversationId: 'a', actorMap, currentActorId: 'me' };
+    const optimistic = { ...item('local'), clientIdempotencyKey: 'fixed-operation', status: 'pending', sequence: -1 };
+    const view = render(<CloudMessageTimeline {...args} messages={[optimistic]} />);
+    const node = screen.getByTestId('cloud-message-bubble');
+    view.rerender(<CloudMessageTimeline {...args} messages={[{ ...optimistic, id: 'committed', status: 'accepted', sequence: 4 }]} />);
+    expect(screen.getByTestId('cloud-message-bubble')).toBe(node);
+    expect(node).toHaveAttribute('data-message-id', 'committed');
+  });
+
+  it('does not present an executable retry action on a read-only authoritative failed row', () => {
+    render(<CloudMessageTimeline conversationId="a" actorMap={actorMap} currentActorId="me"
+      messages={[{ ...item('server-failed'), status: 'failed' }]} />);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'retry' })).not.toBeInTheDocument();
+  });
+
 });

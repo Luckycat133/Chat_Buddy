@@ -31,15 +31,16 @@ function CloudComposerSession({ draftKey, onSend, sendStatus }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const submission = beginSubmission();
-    if (!submission) return;
+    let submission;
     setUnexpectedFailure(false);
     try {
-      const result = await onSend(submission.content.trim());
+      submission = beginSubmission();
+      if (!submission) return;
+      const result = await onSend(submission.content.trim(), submission);
       submission.finish(result?.success === true);
       if (result?.success !== true && result?.success !== false) setUnexpectedFailure(true);
     } catch {
-      submission.finish(false);
+      submission?.finish(false);
       setUnexpectedFailure(true);
     }
   };
