@@ -5,7 +5,8 @@ import { cn } from '../../../../utils/cn';
 import { useLanguage } from '../../../../context/LanguageContext';
 import MessageTimeSeparator from '../MessageTimeSeparator';
 import { shouldShowTimeSeparator } from '../../../../utils/formatTime';
-import { PortableAttachmentSchema } from '../../../../../shared/contracts/portable-backup';
+import PortableMediaAttachment from '../../../../components/PortableMediaAttachment';
+import { liveCloudMedia } from '../../../../utils/portableMedia';
 import TTSButton from '../TTSButton';
 import { canQuoteMessage, quotePreviewText, resolveReplyPreview } from '../../hooks/cloudQuoteProjection';
 
@@ -29,6 +30,12 @@ function CloudQuoteSnippet({ preview, onJump }) {
 function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJump, reply, anchor }) {
   const { t } = useLanguage();
   const failed = ['failed', 'conflicted', 'rejected'].includes(message.status);
+  const { media, showContent } = liveCloudMedia(message);
+  const attachments = media.map((asset, index) => (
+    <div key={JSON.stringify([asset.id, index])} className="break-words">
+      <PortableMediaAttachment media={asset} className="max-w-full rounded" placeholderLabel={t('cloud_attachment_placeholder')} />
+    </div>
+  ));
 
   if (failed) {
     return (
@@ -42,7 +49,8 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJum
         <div className="flex-1 min-w-0">
           <p>{t(message.status === 'conflicted' ? 'cloud_message_send_conflicted' : message.status === 'rejected' ? 'cloud_message_send_rejected' : 'cloud_message_send_failed')}</p>
           {message.replyToMessageId && <CloudQuoteSnippet preview={reply} onJump={onJump} />}
-          <p className="mt-1 whitespace-pre-wrap break-words">{message.content}</p>
+          {showContent && <p className="mt-1 whitespace-pre-wrap break-words">{message.content}</p>}
+          {attachments}
         </div>
         {message.localOperation && message.canRetry && onRetry && (
           <button
@@ -59,14 +67,6 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJum
   }
 
   const pending = ['pending', 'queued', 'sending'].includes(message.status);
-  const refs = message.structuredPayload?.attachments;
-  const assets = Array.isArray(refs) ? refs.flatMap(value => {
-    const asset = PortableAttachmentSchema.safeParse(value);
-    return asset.success ? [asset.data] : [];
-  }) : [];
-  const inlineImage = asset => asset.contentBase64 && ['image/png', 'image/jpeg'].includes(asset.mimeType) &&
-    /^[A-Za-z0-9+/]+=*$/.test(asset.contentBase64) ? `data:${asset.mimeType};base64,${asset.contentBase64}` : null;
-
 
   return (
     <div
@@ -102,13 +102,8 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJum
             )}
           >
             {message.replyToMessageId && <CloudQuoteSnippet preview={reply} onJump={onJump} />}
-            {!assets.some(asset => message.kind === 'image' && inlineImage(asset) === message.content) &&
-              <p className="whitespace-pre-wrap break-words text-[16px] leading-relaxed">{message.content}</p>}
-            {assets.map((asset, index) => {
-              const source = inlineImage(asset);
-              return source ? <img key={index} className="max-w-full rounded" loading="lazy" alt={asset.name} src={source} />
-                : <p key={index}>{asset.name || asset.id}</p>;
-            })}
+            {showContent && <p className="whitespace-pre-wrap break-words text-[16px] leading-relaxed">{message.content}</p>}
+            {attachments}
           </div>
           {((!isMe && message.kind === 'text') || onQuote) && (
             <div className={cn('mt-1 flex items-center gap-2', isMe ? 'justify-end' : 'justify-start')}>
@@ -128,14 +123,14 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJum
 }
 
 export default function CloudMessageTimeline(props) {
-  return <CloudMessageTimelineSession key={props.conversationId ?? props.messages[0]?.conversationId ?? ''} {...props} />;
+  return <CloudMessageTimelineSession key={JSON.stringify([props.conversationId ?? props.messages[0]?.conversationId ?? '', props.restoredCursor ?? null])} {...props} />;
 }
 
 function CloudMessageTimelineSession({ conversationId, messages, actorMap, currentActorId, onRetry, onQuote, onJumpReply,
-  replyPreviews, quoteTarget, navigation, onFollowChange, emptyHint }) {
+  replyPreviews, quoteTarget, navigation, onFollowChange, emptyHint, restoredCursor }) {
   const { language, t } = useLanguage();
   const { viewportRef, contentRef, onScroll, moveToEdge, moveToAnchor } = useTimelineViewport(false, {
-    anchorAttribute: 'data-cloud-message-anchor', onFollowChange,
+    anchorAttribute: 'data-cloud-message-anchor', onFollowChange, followTail: restoredCursor === undefined,
   });
   const appliedNavigation = useRef(null);
   const items = useMemo(() => {

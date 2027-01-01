@@ -10,17 +10,30 @@ import CloudMessageTimeline from './components/cloud/CloudMessageTimeline';
 import { CloudComposerEditor } from './components/cloud/CloudChatComposer';
 import { useDraftSession, useDraftQuote } from './hooks/useDraft';
 import WeatherCapabilitySheet from './components/cloud/WeatherCapabilitySheet';
+import { readRestoredCursor } from '../../utils/restoredMessages';
 
 export default function CloudChatWindowRoute() {
   const { conversationId } = useParams();
   const scope = useCloudConversationScope(conversationId);
   const [search] = useSearchParams();
-  const from = Number(search.get('restoredFrom'));
-  const firstSequence = Number.isSafeInteger(from) && from > 0 && from <= 2147483647 ? from : undefined;
+  const route = readRestoredCursor(search);
+  // A damaged read-only deep link must never fall through into the live
+  // writable editor (including zero, a legal older retained sequence).
+  if (route.kind === 'invalid') return <InvalidRestoredLink />;
+  const firstSequence = route.cursor;
   // Remount for a different account/backend, conversation or read-only page.
   // Sharing a conversation ID is not sharing the editor or rendered state.
   const viewKey = JSON.stringify([scope, conversationId, firstSequence]);
   return <CloudChatWindow key={viewKey} conversationId={conversationId} firstSequence={firstSequence} scope={scope} />;
+}
+
+function InvalidRestoredLink() {
+  const { t } = useLanguage();
+  return <div role="alert" data-testid="cloud-restore-invalid"
+    className="flex flex-col flex-1 items-center justify-center gap-3 px-6 text-center">
+    <p>{t('cloud_restore_invalid')}</p>
+    <Link to="/chats" className="text-[var(--color-primary)]">{t('back')}</Link>
+  </div>;
 }
 
 function CloudChatWindow({ conversationId, firstSequence, scope }) {
@@ -43,6 +56,7 @@ function CloudChatWindow({ conversationId, firstSequence, scope }) {
     retryMessage,
     refetch,
     page,
+    restoredPage,
     legacy,
     navigation,
     replyPreviews,
@@ -132,17 +146,17 @@ function CloudChatWindow({ conversationId, firstSequence, scope }) {
   }
 
   if (restoredView) {
-    const last = messages.at(-1)?.sequence;
+    const nextCursor = restoredPage?.nextCursor;
     return (
       <div className="flex flex-col h-full bg-[var(--color-bg-chat)] flex-1">
         <header className="flex items-center gap-3 px-4 py-3 border-b border-[var(--color-border)]">
           <h1>{label('已恢复消息（只读）', 'Restored messages (read-only)')}</h1>
           <Link to={`/chats/${conversationId}`}>{label('打开在线会话', 'Open live conversation')}</Link>
-          {messages.length === 100 && last < 2147483647 &&
-            <Link to={`?restoredFrom=${last + 1}`}>{label('下一页', 'Next page')}</Link>}
+          {nextCursor != null && <Link to={`?restoredFrom=${nextCursor}`}>{label('下一页', 'Next page')}</Link>}
         </header>
         <CloudMessageTimeline conversationId={conversationId} messages={messages} actorMap={actorMap}
-          currentActorId={currentActorId} replyPreviews={replyPreviews} />
+          currentActorId={currentActorId} replyPreviews={replyPreviews} restoredCursor={firstSequence}
+          emptyHint={t('cloud_restore_empty')} />
       </div>
     );
   }

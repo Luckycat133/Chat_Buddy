@@ -161,4 +161,44 @@ describe('cloud timeline viewport', () => {
     expect(screen.getByTestId('cloud-message-timeline')).not.toHaveTextContent('cloud_quote_kind_image');
     expect(screen.queryByRole('button', { name: 'cloud_quote_open' })).not.toBeInTheDocument();
   });
+
+  it('opens each restored reader page at the beginning and never switches to tail-follow on late image layout', () => {
+    const args = { conversationId: 'a', actorMap, currentActorId: 'me' };
+    const view = render(<CloudMessageTimeline {...args} restoredCursor={1} messages={[item('first'), item('last')]} />);
+    const viewport = screen.getByTestId('cloud-message-timeline');
+    let height = 300;
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, get: () => height },
+      clientHeight: { configurable: true, get: () => 300 },
+    });
+    viewport.scrollTop = 0;
+    fireEvent.scroll(viewport); // short initial content, then a lazy image grows
+    height = 1700;
+    resize();
+    expect(viewport.scrollTop).toBe(0);
+    view.rerender(<CloudMessageTimeline {...args} restoredCursor={102} messages={[item('next')]} />);
+    expect(screen.getByTestId('cloud-message-timeline')).not.toBe(viewport);
+    expect(screen.getByTestId('cloud-message-timeline').scrollTop).toBe(0);
+  });
+
+  it('keeps embedded images lazy and replaces a browser decoding failure with an honest attachment placeholder', () => {
+    const attachment = { id: 'bad-image', name: 'Damaged.png', mimeType: 'image/png', byteLength: 6, contentBase64: 'YWJjZGVm' };
+    const message = { ...item('media'), structuredPayload: { attachments: [attachment] } };
+    render(<CloudMessageTimeline conversationId="a" actorMap={actorMap} currentActorId="me" messages={[message]} />);
+    const image = screen.getByRole('img', { name: 'Damaged.png' });
+    expect(image).toHaveAttribute('loading', 'lazy');
+    fireEvent.error(image);
+    expect(screen.queryByRole('img', { name: 'Damaged.png' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Damaged.png.*cloud_attachment_placeholder/)).toBeInTheDocument();
+  });
+
+  it('does not print encoded bytes in an authoritative failed image bubble', () => {
+    const content = 'data:image/png;base64,YWJjZA==';
+    const message = { ...item('failed-image', 'a', content), kind: 'image', status: 'failed' };
+    render(<CloudMessageTimeline conversationId="a" actorMap={actorMap} currentActorId="me" messages={[message]} />);
+    const failed = screen.getByRole('alert');
+    expect(failed).not.toHaveTextContent(content);
+    expect(screen.getByRole('img', { name: 'inline-image' })).toHaveAttribute('src', content);
+    expect(screen.queryByRole('button', { name: 'retry' })).not.toBeInTheDocument();
+  });
 });

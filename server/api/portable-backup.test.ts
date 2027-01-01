@@ -679,3 +679,61 @@ it('reopens a retained private conversation only for complete authoritative auth
   expect((await targeted()).json().items.map((row: { id: string }) => row.id)).toEqual([cid]);
   expect((await targeted(outsider)).json().items).toEqual([]);
 });
+
+it('reopens exact retained sequence-zero history without changing the legacy receipt or accepting an altered archive', async () => {
+  const owner = await seedSocialGraph(fixture.db);
+  const outsider = await seedSocialGraph(fixture.db);
+  const access = (await issueTokens(db, owner.accountId)).accessToken;
+  const otherAccess = (await issueTokens(db, outsider.accountId)).accessToken;
+  const conversationId = randomUUID();
+  await db.insert(conversations).values({
+    id: conversationId, socialGraphId: owner.graphId, type: 'direct', createdByActorId: owner.humanActorId,
+  });
+  await db.insert(conversationMembers).values([owner.humanActorId, owner.characterActorId].map(actorId => ({
+    conversationId, actorId, status: 'active' as const,
+  })));
+  const zeroId = randomUUID(), laterId = randomUUID();
+  await db.insert(messages).values([
+    { id: zeroId, conversationId, senderActorId: owner.humanActorId, sequence: 0,
+      clientIdempotencyKey: zeroId, kind: 'text', content: 'Retained zero' },
+    { id: laterId, conversationId, senderActorId: owner.characterActorId, sequence: 2,
+      clientIdempotencyKey: laterId, kind: 'text', content: 'Retained later', replyToMessageId: zeroId },
+  ]);
+  const document = (await download(access, '/live')).json();
+  const thread = document.cloudAccount.conversations.find((item: { id: string }) => item.id === conversationId);
+  expect(thread.messages.map((row: { sequence: number }) => row.sequence)).toEqual([0, 2]);
+  await db.update(conversations).set({ status: 'deleted' }).where(eq(conversations.id, conversationId));
+  const read = (token: string) => app.inject({
+    method: 'GET', url: `/v1/conversations/${conversationId}/messages?cursor=0&limit=101`, headers: auth(token),
+  });
+  const post = (step: string, body: object = {}) => app.inject({
+    method: 'POST', url: endpoint + '/merge/' + step + '?rebuild=1', headers: auth(access), payload: body,
+  });
+  expect((await read(access)).statusCode).toBe(403);
+  const forged = structuredClone(document);
+  const forgedThread = forged.cloudAccount.conversations.find((item: { id: string }) => item.id === conversationId);
+  forgedThread.messages[0].sequence = -1;
+  expect((await upload(access, JSON.stringify(forged))).statusCode).toBe(422);
+  forgedThread.messages[0].sequence = 1;
+  expect((await upload(access, JSON.stringify(forged))).statusCode).toBe(200);
+  expect((await post('preview')).json().unsupportedConversationIds).toContain(conversationId);
+  expect((await read(access)).statusCode).toBe(403);
+  expect((await upload(access, JSON.stringify(document))).statusCode).toBe(200);
+  const preview = await post('preview');
+  expect(preview.statusCode).toBe(200);
+  expect(preview.json().counts.conversations.insert).toBe(1);
+  expect(preview.json().restoredConversationIds).toEqual([conversationId]);
+  const commit = await post('commit', { previewToken: preview.json().previewToken, confirm: true });
+  expect(commit.statusCode).toBe(200);
+  // This existing positive-only cursor is stable for old clients. The new
+  // Web reader uses zero for a whole reopened conversation, not insertions.
+  expect(commit.json().affectedConversationStarts).toEqual({ [conversationId]: 1 });
+  expect(commit.json().restoredConversationIds).toEqual([conversationId]);
+  const restored = await read(access);
+  expect(restored.statusCode).toBe(200);
+  expect(restored.json().items.map((row: { id: string; sequence: number; replyToMessageId: string | null }) =>
+    [row.id, row.sequence, row.replyToMessageId])).toEqual([[zeroId, 0, null], [laterId, 2, zeroId]]);
+  expect((await read(otherAccess)).statusCode).toBe(403);
+  expect(await db.select().from(messages).where(eq(messages.conversationId, conversationId))).toHaveLength(2);
+  expect((await post('preview')).json().counts.conversations.insert).toBe(0);
+});

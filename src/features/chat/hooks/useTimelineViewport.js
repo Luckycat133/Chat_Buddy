@@ -8,10 +8,11 @@ const TAIL_TOLERANCE_PX = 64;
  * identity/offset on authorized history edits, rather than merely retaining
  * a numeric scrollTop after content above the reader changes height.
  */
-export function useTimelineViewport(suspendFollow = false, { anchorAttribute, onFollowChange } = {}) {
+export function useTimelineViewport(suspendFollow = false, { anchorAttribute, onFollowChange, followTail = true } = {}) {
     const viewportRef = useRef(null);
     const contentRef = useRef(null);
-    const following = useRef(true);
+    const following = useRef(followTail);
+    const initialized = useRef(false);
     const savedAnchors = useRef([]);
 
     const readAnchors = useCallback(() => {
@@ -54,11 +55,11 @@ export function useTimelineViewport(suspendFollow = false, { anchorAttribute, on
     const onScroll = useCallback(event => {
         const viewport = event.currentTarget;
         const remaining = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-        following.current = remaining <= TAIL_TOLERANCE_PX;
+        following.current = followTail && remaining <= TAIL_TOLERANCE_PX;
         if (following.current) savedAnchors.current = [];
         else capture(viewport);
         onFollowChange?.(following.current);
-    }, [capture, onFollowChange]);
+    }, [capture, onFollowChange, followTail]);
 
     const keepPosition = useCallback(() => {
         const viewport = viewportRef.current;
@@ -84,12 +85,12 @@ export function useTimelineViewport(suspendFollow = false, { anchorAttribute, on
     const moveToEdge = useCallback(edge => {
         const viewport = viewportRef.current;
         if (!viewport) return;
-        following.current = edge === 'tail';
+        following.current = followTail && edge === 'tail';
         savedAnchors.current = [];
-        viewport.scrollTop = following.current ? viewport.scrollHeight : 0;
+        viewport.scrollTop = edge === 'tail' ? viewport.scrollHeight : 0;
         if (!following.current) capture(viewport);
         onFollowChange?.(following.current);
-    }, [capture, onFollowChange]);
+    }, [capture, onFollowChange, followTail]);
 
     const moveToAnchor = useCallback(key => {
         const viewport = viewportRef.current;
@@ -107,6 +108,15 @@ export function useTimelineViewport(suspendFollow = false, { anchorAttribute, on
     }, [anchorAttribute, readAnchors, capture, onFollowChange]);
 
     useLayoutEffect(() => {
+        if (!initialized.current) {
+            initialized.current = true;
+            // An ascending restored page is a reader, not a growing live
+            // chat. Establish its top anchor before lazy images decode.
+            if (!followTail) {
+                moveToEdge('start');
+                return;
+            }
+        }
         if (suspendFollow) pauseFollow();
         else keepPosition();
     });

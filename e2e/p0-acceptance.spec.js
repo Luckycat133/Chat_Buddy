@@ -7,6 +7,7 @@
  * coverage-shaped artifact on CI without infra.
  */
 import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 const CLOUD_HEALTH_URL =
   process.env.E2E_CLOUD_BASE_URL ?? 'http://localhost:8080';
@@ -340,31 +341,114 @@ test.describe('P0 acceptance (ACCEPTANCE.md §2)', () => {
     expect([200, 201]).toContain(res.status());
   });
 
-  test('A19 proactive message reopens correctly', async ({ request }) => {
-    const tokens = await (
-      await request.post(`${CLOUD_HEALTH_URL}/v1/auth/dev-signin`, {
-        data: { displayName: 'A19 Tester' },
-      })
-    ).json();
-    const auth = { authorization: `Bearer ${tokens.accessToken}` };
+  test('A19 proactive message reopens correctly through an admitted contact', async ({ request, page }) => {
+    const signin = async displayName => {
+      const response = await request.post(`${CLOUD_HEALTH_URL}/v1/auth/dev-signin`, {
+        data: { displayName, email: `a19-${randomUUID()}@example.test` },
+      });
+      expect(response.status()).toBe(200);
+      return response.json();
+    };
+    const sender = await signin('A19 Sender');
+    const recipient = await signin('A19 Recipient');
+    const outsider = await signin('A19 Outsider');
+    const senderAuth = { authorization: `Bearer ${sender.accessToken}` };
+    const recipientAuth = { authorization: `Bearer ${recipient.accessToken}` };
+    const outsiderAuth = { authorization: `Bearer ${outsider.accessToken}` };
+    expect(sender.actorId).not.toBe(recipient.actorId);
+
     const notBefore = new Date(Date.now() - 60_000).toISOString();
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    const res = await request.post(
-      `${CLOUD_HEALTH_URL}/v1/proactive-intents`,
-      {
-        headers: { ...auth, 'content-type': 'application/json' },
-        data: {
-          targetActorId: tokens.actorId,
-          sourceEventId: '11111111-1111-4111-8111-111111111111',
-          reason: 'test',
-          desiredEffect: 'reopen',
-          notBefore,
-          expiresAt,
-          dedupeKey: `a19-${Date.now()}`,
-        },
-      },
-    );
-    expect([200, 201]).toContain(res.status());
+    const payload = {
+      targetActorId: recipient.actorId,
+      sourceEventId: randomUUID(),
+      reason: 'Synthetic important event',
+      desiredEffect: 'reopen',
+      notBefore, expiresAt, dedupeKey: `a19-${randomUUID()}`,
+    };
+    const schedule = data => request.post(`${CLOUD_HEALTH_URL}/v1/proactive-intents`, {
+      headers: senderAuth, data,
+    });
+    // Retain the self-contact guard and the independent consent boundary.
+    expect((await schedule({ ...payload, targetActorId: sender.actorId })).status()).toBe(422);
+    expect((await schedule(payload)).status()).toBe(403);
+
+    // Two actual human accounts accept a real invite; do not fabricate an
+    // accepted relationship in the database or weaken the server guard.
+    const invite = await request.post(`${CLOUD_HEALTH_URL}/v1/invites`, { headers: senderAuth, data: {} });
+    expect(invite.status()).toBe(201);
+    const redeemed = await request.post(`${CLOUD_HEALTH_URL}/v1/invites/redeem`, {
+      headers: recipientAuth, data: { code: (await invite.json()).code },
+    });
+    expect(redeemed.status()).toBe(200);
+    expect((await redeemed.json()).relationshipId).toBeTruthy();
+
+    const direct = await request.post(`${CLOUD_HEALTH_URL}/v1/conversations`, {
+      headers: senderAuth, data: { type: 'direct', inviteeActorIds: [recipient.actorId] },
+    });
+    expect(direct.status()).toBe(201);
+    const conversationId = (await direct.json()).id;
+    const history = `${CLOUD_HEALTH_URL}/v1/conversations/${conversationId}/messages`;
+    const important = 'Synthetic A19 important event';
+    const original = await request.post(history, {
+      headers: senderAuth, data: { content: important, clientIdempotencyKey: randomUUID() },
+    });
+    expect(original.status()).toBe(201);
+    const messageId = (await original.json()).id;
+    const events = await request.get(`${CLOUD_HEALTH_URL}/v1/world-events?types=message_sent`, { headers: senderAuth });
+    expect(events.status()).toBe(200);
+    const source = (await events.json()).items.find(event => event.conversationId === conversationId && event.payload.messageId === messageId);
+    expect(source?.id).toBeTruthy();
+    payload.sourceEventId = source.id;
+
+    const created = await schedule(payload);
+    expect(created.status()).toBe(201);
+    const receipt = await created.json();
+    expect(receipt.deduped).toBe(false);
+    const repeated = await schedule(payload);
+    expect(repeated.status()).toBe(200);
+    expect(await repeated.json()).toEqual({ id: receipt.id, deduped: true });
+    const intentUrl = `${CLOUD_HEALTH_URL}/v1/proactive-intents/${receipt.id}`;
+    const dueUrl = `${CLOUD_HEALTH_URL}/v1/proactive-intents/due`;
+    const due = await request.get(dueUrl, { headers: recipientAuth });
+    expect(due.status()).toBe(200);
+    expect((await due.json()).items).toContainEqual(expect.objectContaining({ id: receipt.id,
+      sourceActorId: sender.actorId, targetActorId: recipient.actorId, status: 'pending' }));
+    expect((await (await request.get(dueUrl, { headers: senderAuth })).json()).items.map(item => item.id)).not.toContain(receipt.id);
+    expect((await request.get(intentUrl, { headers: outsiderAuth })).status()).toBe(403);
+    const inspected = await request.get(intentUrl, { headers: recipientAuth });
+    expect(inspected.status()).toBe(200);
+    expect(await inspected.json()).toMatchObject({ id: receipt.id, status: 'pending', notBefore, expiresAt });
+
+    // The production generator is deliberately not wired to a real service.
+    // The worker regression exercises its synthetic delivery and push port.
+    // This browser acceptance independently verifies the legal destination
+    // and the recipient's ordinary conversation/reply route.
+    await page.addInitScript(session => {
+      for (const [key, value] of Object.entries({
+        access_token: session.accessToken, access_expires_at: session.accessExpiresAt,
+        refresh_token: session.refreshToken, refresh_expires_at: session.refreshExpiresAt,
+        account_id: session.accountId, actor_id: session.actorId,
+      })) sessionStorage.setItem('cb.' + key, value);
+      localStorage.setItem('chat-buddy-lang', '"en"');
+    }, recipient);
+    await page.goto(`/chats/${conversationId}`);
+    await expect(page.getByTestId('cloud-message-timeline').getByText(important, { exact: true })).toBeInViewport();
+    await page.getByRole('textbox').fill('Synthetic A19 ordinary reply');
+    const replied = page.waitForResponse(response => response.url() === history && response.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    expect((await replied).status()).toBe(201);
+    const normalHistory = (await (await request.get(history, { headers: senderAuth })).json()).items;
+    expect(normalHistory.map(row => row.content)).toEqual([important, 'Synthetic A19 ordinary reply']);
+
+    const blocked = await request.post(`${CLOUD_HEALTH_URL}/v1/actors/${sender.actorId}/block`, {
+      headers: recipientAuth, data: {},
+    });
+    expect(blocked.ok()).toBeTruthy();
+    expect((await (await request.get(intentUrl, { headers: recipientAuth })).json()).status).toBe('cancelled');
+    expect((await (await request.get(dueUrl, { headers: recipientAuth })).json()).items.map(item => item.id)).not.toContain(receipt.id);
+    const denied = await schedule({ ...payload, dedupeKey: `a19-${randomUUID()}` });
+    expect(denied.status()).toBe(403);
   });
 
   test('A20 weather is truthful', async ({ request }) => {

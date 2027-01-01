@@ -74,7 +74,9 @@ export async function reconcileDeletedPrivateThread(
 
   const bytes = Buffer.byteLength(JSON.stringify(original));
   addProjectedMergeBytes(state, bytes);
-  state.restored.set(thread.id, original[0]?.sequence || 1);
+  // Preserve the legacy positive-only receipt. A reopened thread includes
+  // its entire retained history; the Web read-only viewer starts at zero.
+  state.restored.set(thread.id, Math.max(1, original[0]?.sequence ?? 1));
   state.restoredRows += Math.max(1, original.length);
   state.restoredBytes += bytes;
   state.counts.conversations.insert++;

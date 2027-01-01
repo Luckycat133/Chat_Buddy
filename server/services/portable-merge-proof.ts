@@ -42,7 +42,7 @@ export function proveRetainedArchive(
       ? row.replyToMessageId
       : null;
     if (!m || !projected || !memberIds.has(row.senderActorId) || m.senderActorId !== row.senderActorId ||
-        row.sequence < 1 || row.sequence !== m.sequence || row.createdAt.toISOString() !== m.createdAt ||
+        row.sequence < 0 || row.sequence !== m.sequence || row.createdAt.toISOString() !== m.createdAt ||
         (row.editedAt?.toISOString() ?? null) !== m.editedAt || projectedReplyId !== m.replyToMessageId ||
         m.content !== row.content || m.kind !== row.kind || m.status !== row.status || row.content.length > 32_000 ||
         (row.kind === 'system' && row.senderActorId === actorId) ||

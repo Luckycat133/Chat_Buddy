@@ -392,6 +392,55 @@ server first for full functionality. The current bounded-page polling and
 current-tab receipt limitations above remain unchanged; no migration, new
 write route, authentication change, or durable outbox is introduced.
 
+### Restored history and embedded attachments (Web)
+
+A restored link is an explicitly read-only route. The absence of
+`restoredFrom` enters the live chat; an existing but malformed, duplicate,
+negative, or out-of-range cursor produces an invalid-link screen without
+mounting the composer or issuing a history read. Sequence zero is legal old
+history. A reopened private conversation is read from zero because the
+complete retained thread is visible again; an append-only merge still uses
+the first affected sequence returned by the server. The existing
+positive-only `affectedConversationStarts` receipt is unchanged for older
+clients. Reopening sequence zero requires the same exact server-retained
+authors, messages, reply chains, attachments and complete proof as higher
+sequences; it does not insert or rewrite the retained message rows.
+
+Each restored page reads the existing inclusive cursor with a limit of 101,
+renders at most 100 visible messages, and offers Next only if the authorized
+lookahead row actually exists. The lookahead and any quote preview referenced
+only by it are not rendered. The next inclusive cursor is the last displayed
+sequence plus one, so sparse histories do not duplicate or skip messages. A
+page switch replaces the view and starts at its beginning, not the live
+tail. The reader keeps its visible anchor during scrolling and late image
+layout rather than automatically following the end. There is no polling,
+draft restoration, sending or automatic live navigation from this route.
+
+Backup inspection and live/restored cloud message bubbles share the same
+read-only media projection. Only bounded embedded PNG/JPEG data URIs may
+be decoded by the browser; unknown/missing references, other file types,
+bad byte counts and actual decoder failures display a labeled attachment
+placeholder. Older inline image data remains readable without showing its
+raw encoded bytes. Images remain lazy and decode when the reader reaches
+them; do not force every attachment on a long page to load eagerly. Nothing
+about viewing or a decoder error changes the stored backup or its re-export
+bytes. Remote attachment references never trigger a remote image request.
+
+The CI Chromium acceptance uses production Vite preview explicitly on
+loopback, the locked Playwright browser, and no external font/provider
+traffic. The archive scenarios check actual in-viewport position and
+`naturalWidth` in Chromium, lazy decoding after reader scroll, decoder
+failure placeholders, exact-100 versus 101-row pagination, browser back,
+invalid restored links, retained sequence-zero history, and original backup
+bytes. A19 uses two distinct synthetic humans that accept a real invite and
+share a normal direct conversation, a real message event as the durable
+intent source, rejected self/unadmitted contact, dedupe and revocation. Its
+browser test verifies the recipient's ordinary chat and reply; the related
+PostgreSQL worker regression invokes the actual worker with recording-only
+generator/push ports and checks message commit before push, exact identity,
+expiry and revoked contact. This does not enable production generation or
+claim real push delivery.
+
 ### Cloud landing conversation catalog (Web)
 
 The production `/chats` cloud route uses the scoped conversation catalog

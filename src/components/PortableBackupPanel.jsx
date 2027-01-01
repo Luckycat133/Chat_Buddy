@@ -1,9 +1,12 @@
 import { Link } from 'react-router-dom';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { cloudAccountChangedEvent } from '../api/cloud-adapter';
 import { buildWebV2Backup } from '../config/apiConfig';
 import { parsePortableBackup, portableArchiveHash, readPortableBackup, requestPortableMerge, restorePortableBackup, StaleMergePreviewError } from '../api/portable-backup';
 import { MAX_PORTABLE_BACKUP_BYTES } from '../../shared/contracts/portable-backup';
+import { archiveCloudMedia, localBackupMedia } from '../utils/portableMedia';
+import { restoredConversationPath } from '../utils/restoredMessages';
+import PortableMediaAttachment from './PortableMediaAttachment';
 
 function download(document) {
     const url = URL.createObjectURL(new Blob([document], { type: 'application/json' }));
@@ -13,8 +16,6 @@ function download(document) {
     window.document.body.appendChild(link);
     try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 0); }
 }
-
-const imagePattern = /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/;
 
 function localChats(data) {
     const main = data.indexedDB['chat-buddy-main']?.kv.find(row => row.key === 'chat-buddy-chats');
@@ -29,18 +30,38 @@ function localChats(data) {
     }));
 }
 
-function localMedia(data, message) {
-    const images = data.indexedDB['chat-buddy-images']?.images ?? [];
-    const ids = new Set(Array.isArray(message.attachmentIds) ? message.attachmentIds.filter(id => typeof id === 'string') : []);
-    if (message.content.startsWith('[IMG:') && message.content.endsWith(']')) {
-        ids.add(message.content.slice(5, -1));
-    }
-    if (message.content.startsWith('[FILE]')) ids.add(message.content.slice(6).trim());
-    return [...ids].map((id, index) => {
-        const source = images.find(image => image.id === id)?.data ?? id;
-        return imagePattern.test(source) ? { id: imagePattern.test(id) ? `inline-image-${index}` : id, data: source } : { id };
-    });
-}
+const PortableBackupContents = memo(function PortableBackupContents({ data, chinese }) {
+    const placeholderLabel = chinese ? '附件占位' : 'attachment placeholder';
+    const local = useMemo(() => localChats(data), [data]);
+    const images = useMemo(() => new Map((data.indexedDB['chat-buddy-images']?.images ?? [])
+        .map(image => [image.id, image.data])), [data]);
+    const attachments = useMemo(() => new Map((data.attachments ?? []).map(item => [item.id, item])), [data]);
+    return <>
+        {local.map(thread => <details key={'local:' + thread.id}>
+            <summary>{thread.name || thread.id}</summary>
+            {thread.messages.map(message => <article key={message.id}>
+                <p><small>{message.senderId}</small></p>
+                {!message.content.startsWith('[IMG:') && <p>{message.content}</p>}
+                {localBackupMedia(images, message).map((item, i) => <div key={JSON.stringify([item.id, i])}>
+                    <PortableMediaAttachment media={item} placeholderLabel={placeholderLabel} className="max-w-full" />
+                </div>)}
+            </article>)}
+        </details>)}
+        {data.cloudAccount?.conversations.map(thread => <details key={'cloud:' + thread.id}>
+            <summary>{thread.publicName || thread.id}</summary>
+            {thread.messages.map(message => {
+                const { media, showContent } = archiveCloudMedia(attachments, message);
+                return <article key={message.id}>
+                    <p><small>{message.senderActorId}</small></p>
+                    {showContent && <p>{message.content}</p>}
+                    {media.map((item, i) => <div key={JSON.stringify([item.id, i])}>
+                        <PortableMediaAttachment media={item} placeholderLabel={placeholderLabel} className="max-w-full" />
+                    </div>)}
+                </article>;
+            })}
+        </details>)}
+    </>;
+});
 
 export function PortableBackupPanel({ chinese }) {
     const label = (zh, en) => chinese ? zh : en;
@@ -139,35 +160,16 @@ export function PortableBackupPanel({ chinese }) {
             {result && <>
                 <p role="status">{label(`已新增 ${result.counts.messages.insert} 条消息。`, `Added ${result.counts.messages.insert} messages.`)}</p>
                 {result.counts.conversations.insert > 0 && <p>{label(`已恢复 ${result.counts.conversations.insert} 个私有会话。`, `Restored ${result.counts.conversations.insert} private conversations.`)}</p>}
-                <ul>{result.affectedConversationIds.map(id => <li key={id}><Link to={`/chats/${id}?restoredFrom=${result.affectedConversationStarts[id]}`}>
-                    {label('查看恢复的在线消息', 'Open restored messages')}: {stored.data.cloudAccount?.conversations.find(thread => thread.id === id)?.publicName || id}
-                </Link></li>)}</ul>
+                <ul>{result.affectedConversationIds.map(id => {
+                    const path = restoredConversationPath(result, id);
+                    const name = stored.data.cloudAccount?.conversations.find(thread => thread.id === id)?.publicName || id;
+                    return <li key={id}>{path
+                        ? <Link to={path}>{label('查看恢复的在线消息', 'Open restored messages')}: {name}</Link>
+                        : <span>{label('恢复消息链接不可用', 'Restored message link unavailable')}: {name}</span>}
+                    </li>;
+                })}</ul>
             </>}
-            {localChats(stored.data).map(thread => <details key={'local:' + thread.id}>
-                <summary>{thread.name || thread.id}</summary>
-                {thread.messages?.map(message => <article key={message.id}>
-                    <p><small>{message.senderId}</small></p>
-                    {!message.content.startsWith('[IMG:') && <p>{message.content}</p>}
-                    {localMedia(stored.data, message).map(item => <div key={item.id}>
-                        {item.data ? <img loading="lazy" src={item.data} alt={item.id} />
-                            : <span>{item.id} ({label('附件占位', 'attachment placeholder')})</span>}
-                    </div>)}
-                </article>)}
-            </details>)}
-            {stored.data.cloudAccount?.conversations.map(thread => <details key={thread.id}>
-                <summary>{thread.publicName || thread.id}</summary>
-                {thread.messages.map(message => <article key={message.id}>
-                    <p><small>{message.senderActorId}</small></p>
-                    <p>{message.content}</p>
-                    {message.attachmentIds?.map(id => {
-                        const attachment = stored.data.attachments?.find(item => item.id === id);
-                        const inline = attachment?.contentBase64 && ['image/png', 'image/jpeg'].includes(attachment.mimeType);
-                        return <div key={id}>{inline
-                            ? <img loading="lazy" alt={attachment.name} src={`data:${attachment.mimeType};base64,${attachment.contentBase64}`} />
-                            : <span>{attachment?.name || id} ({label('附件占位', 'attachment placeholder')})</span>}</div>;
-                    })}
-                </article>)}
-            </details>)}
+            <PortableBackupContents data={stored.data} chinese={chinese} />
         </>}
         {error && <p role="alert">{error}</p>}
     </section>;

@@ -716,4 +716,56 @@ describe('CloudChatWindow', () => {
     await waitFor(() => expect(cloud.sendMessage).toHaveBeenCalledTimes(1));
     expect(cloud.sendMessage.mock.calls[0][1]).not.toHaveProperty('replyToMessageId');
   });
+
+  it('does not turn a malformed restored link into a writable live conversation', async () => {
+    for (const cursor of ['', 'NaN', '-1', '1e3', '2147483648', '1&restoredFrom=2']) {
+      const cloud = createMockCloud();
+      const view = renderRoute(cloud, '/chats/c1?restoredFrom=' + cursor);
+      await act(async () => {});
+      expect.soft(screen.queryByRole('alert')).toHaveTextContent('Invalid restored message link.');
+      expect.soft(screen.queryByRole('textbox')).not.toBeInTheDocument();
+      expect.soft(cloud.getMessages).not.toHaveBeenCalled();
+      expect.soft(cloud.sendMessage).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
+  it('uses a visible lookahead instead of a phantom next page when exactly one hundred restored rows remain', async () => {
+    const all = Array.from({ length: 100 }, (_, i) => quoteRow(i, 'Restored exact row ' + i));
+    const cloud = createMockCloud({ getMessages: vi.fn(async (_id, { cursor, limit }) => ({
+      items: all.filter(row => row.sequence >= cursor).slice(0, limit), replyPreviews: [],
+    })) });
+    renderRoute(cloud, '/chats/c1?restoredFrom=0');
+    expect(await screen.findByText('Restored exact row 0')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Restored messages (read-only)' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('cloud-message-bubble')).toHaveLength(100);
+    expect(screen.queryByRole('link', { name: 'Next page' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(cloud.getMessages).toHaveBeenCalledWith('c1', expect.objectContaining({ cursor: 0, limit: 101 }));
+  });
+
+  it('walks sparse restored pages with one authorized lookahead and never renders its quote projection', async () => {
+    const user = userEvent.setup();
+    const all = Array.from({ length: 101 }, (_, i) => quoteRow(2 * i + 1, 'Sparse restored row ' + i));
+    const sentinelTarget = quoteRow(0, 'Only referenced by the lookahead');
+    all[100].replyToMessageId = sentinelTarget.id;
+    const cloud = createMockCloud({ getMessages: vi.fn(async (_id, { cursor, limit }) => {
+      const items = all.filter(row => row.sequence >= cursor).slice(0, limit);
+      return { items, replyPreviews: items.includes(all[100]) ? [quotePreview(sentinelTarget)] : [] };
+    }) });
+    renderRoute(cloud, '/chats/c1?restoredFrom=1');
+    expect(await screen.findByText(all[0].content)).toBeInTheDocument();
+    expect(screen.getAllByTestId('cloud-message-bubble')).toHaveLength(100);
+    expect(screen.queryByText(all[100].content)).not.toBeInTheDocument();
+    expect(screen.getByTestId('cloud-message-timeline')).not.toHaveTextContent(sentinelTarget.content);
+    expect(cloud.getMessages.mock.calls[0][1]).toMatchObject({ cursor: 1, limit: 101 });
+    await user.click(screen.getByRole('link', { name: 'Next page' }));
+    expect(await screen.findByText(all[100].content)).toBeInTheDocument();
+    expect(screen.getAllByTestId('cloud-message-bubble')).toHaveLength(1);
+    expect(screen.getByTestId('cloud-message-timeline')).toHaveTextContent(sentinelTarget.content);
+    expect(cloud.getMessages.mock.calls.at(-1)[1]).toMatchObject({ cursor: 200, limit: 101 });
+    expect(screen.queryByRole('link', { name: 'Next page' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(cloud.sendMessage).not.toHaveBeenCalled();
+  });
 });

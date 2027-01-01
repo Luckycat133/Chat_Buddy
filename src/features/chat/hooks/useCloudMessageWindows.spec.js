@@ -256,7 +256,8 @@ describe('live cloud message windows', () => {
         const { result } = renderHook(() => useCloudMessages('c', 75));
         await ready(result);
         expect.soft(seqs(result)).toEqual(range(75, 174));
-        expect.soft(cloud.getMessages.mock.calls[0][1]).toMatchObject({ cursor: 75, limit: 100 });
+        expect.soft(cloud.getMessages.mock.calls[0][1]).toMatchObject({ cursor: 75, limit: 101 });
+        expect.soft(result.current.restoredPage).toEqual({ cursor: 75, nextCursor: 175 });
         vi.useFakeTimers();
         await act(async () => vi.advanceTimersByTimeAsync(pollMs * 3));
         await act(async () => { expect((await result.current.sendMessage('read only')).success).toBe(false); });

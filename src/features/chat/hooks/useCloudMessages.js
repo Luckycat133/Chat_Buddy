@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { getCloud, loadTokens } from '../../../api/cloud-adapter';
 import { readCloudConversationScope, useCloudConversationScope } from './useCloudConversationScope';
 import { cloudMessageBook, mergeMessageRows, PAGE_LIMIT } from './cloudMessageLedger';
-import { earlierWindow, laterWindow, LATEST_WINDOW, LIVE_MESSAGE_POLL_MS, LIVE_MESSAGE_READ_TIMEOUT_MS, readMessageWindow, refreshWindow } from './cloudMessageWindow';
+import { earlierWindow, laterWindow, LATEST_WINDOW, LIVE_MESSAGE_POLL_MS, LIVE_MESSAGE_READ_TIMEOUT_MS, RESTORED_PAGE_FETCH_LIMIT, readMessageWindow, refreshWindow } from './cloudMessageWindow';
 import { boundedCloudRead } from './cloudReadLifecycle';
 import { canQuoteMessage, normalizeQuoteId, resolveReplyPreview, resolveSelectedQuote } from './cloudQuoteProjection';
 
@@ -132,7 +132,7 @@ export function useCloudMessages(conversationId, firstSequence, draftQuoteId) {
             try {
                 let startedAt = book.stamp();
                 const options = () => ({
-                    limit: PAGE_LIMIT, replyPreviews: true,
+                    limit: firstSequence === undefined ? PAGE_LIMIT : RESTORED_PAGE_FETCH_LIMIT, replyPreviews: true,
                     ...(quoteId ? { quoteId } : {}),
                     ...(firstSequence === undefined ? target : { cursor: firstSequence }),
                     signal: controller.signal,
@@ -317,6 +317,7 @@ export function useCloudMessages(conversationId, firstSequence, draftQuoteId) {
         messages,
         error: view.error,
         page: view.page,
+        restoredPage: view.restoredPage,
         legacy: Boolean(view.legacy),
         navigation: view.navigation,
         replyPreviews: view.replyPreviews,

@@ -26,6 +26,13 @@ test('restore and re-export one bound Web v2 archive with real Chromium and a sy
     const thread = source.cloudAccount.conversations[0];
     thread.id = current.conversations[0].id;
     for (const message of thread.messages) message.senderActorId = current.actorId;
+    // Canonical archive bytes can still fail an actual image decoder.
+    // Preserve the archive unchanged and display an unavailable reference.
+    source.attachments.push({ id: 'damaged-preview', name: 'damaged.png', mimeType: 'image/png',
+        byteLength: 4, contentBase64: 'YWJjZA==' });
+    thread.messages.push({ ...thread.messages[0], id: 'cloud-damaged-image',
+        sequence: Math.max(...thread.messages.map(message => message.sequence)) + 1,
+        content: 'Corrupt archive attachment', replyToMessageId: null, attachmentIds: ['damaged-preview'] });
     const original = JSON.stringify(source, null, 2) + '\n';
     await page.addInitScript((session) => {
         sessionStorage.setItem('cb.access_token', session.accessToken);
@@ -49,14 +56,23 @@ test('restore and re-export one bound Web v2 archive with real Chromium and a sy
     await panel.locator('summary').filter({ hasText: '云端聊天' }).click();
     await panel.locator('summary').filter({ hasText: '本地聊天' }).click();
     const localImage = panel.getByRole('img', { name: 'image-local-1' });
+    await localImage.scrollIntoViewIfNeeded();
+    await expect(localImage).toBeInViewport();
     await expect.poll(() => localImage.evaluate(node => node.naturalWidth)).toBe(1);
     await expect(panel.getByText('missing-remote-image (attachment placeholder)')).toBeVisible();
     const legacyImage = panel.getByRole('img', { name: 'inline-image-0' });
+    await legacyImage.scrollIntoViewIfNeeded();
+    await expect(legacyImage).toBeInViewport();
     await expect.poll(() => legacyImage.evaluate(node => node.naturalWidth)).toBe(1);
     await expect(panel.getByText('云端消息 1')).toBeVisible();
     const image = panel.getByRole('img', { name: '小图.png' });
+    await image.scrollIntoViewIfNeeded();
+    await expect(image).toBeInViewport();
     await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBe(1);
     await expect(panel.getByText('offline.pdf (attachment placeholder)')).toBeVisible();
+    await panel.getByText('Corrupt archive attachment', { exact: true }).scrollIntoViewIfNeeded();
+    await expect(panel.getByText('damaged.png (attachment placeholder)')).toBeVisible();
+    await expect(panel.getByRole('img', { name: 'damaged.png' })).toHaveCount(0);
     const reexport = page.waitForEvent('download');
     await panel.getByRole('button', { name: 'Re-export original backup' }).click();
     const transfer = await reexport;
@@ -87,13 +103,16 @@ test('previews, explicitly commits and idempotently restores a private Mira chat
         content: 'Synthetic restored message', createdAt: new Date().toISOString(), editedAt: null,
         replyToMessageId: null, structuredPayload: null, attachmentIds: [golden.attachments[0].id],
     };
-    document.attachments = [golden.attachments[0]];
+    const lateAttachment = { ...golden.attachments[0], id: 'late-page-png', name: 'late-page.png' };
+    const nextAttachment = { ...golden.attachments[0], id: 'next-page-png', name: 'next-page.png' };
+    document.attachments = [golden.attachments[0], lateAttachment, nextAttachment];
     // Existing Mira authors are allowed to remain in the archive but not reinserted.
     const direction = cloud + '/v1/conversations/' + thread.id + '/messages';
     const ahead = async cursor => (await (await request.get(direction + '?limit=200' + (cursor ? '&cursor=' + cursor : ''), { headers })).json()).items;
     const before = await ahead();
     thread.messages.push(newMessage, ...Array.from({ length: 100 }, (_, index) => ({
-        ...newMessage, id: randomUUID(), sequence: newMessage.sequence + index + 1, attachmentIds: undefined,
+        ...newMessage, id: randomUUID(), sequence: newMessage.sequence + index + 1,
+        attachmentIds: index === 79 ? [lateAttachment.id] : index === 99 ? [nextAttachment.id] : undefined,
         content: `Synthetic restored page row ${index + 1}`,
     })));
     const backup = cloud + '/v1/account/backup';
@@ -137,11 +156,45 @@ test('previews, explicitly commits and idempotently restores a private Mira chat
     expect((await ahead()).slice(0, justOnline.length)).toEqual(justOnline);
     await panel.getByRole('link', { name: /Open restored messages/ }).click();
     await expect(page.getByRole('heading', { name: 'Restored messages (read-only)' })).toBeVisible();
-    await expect(page.getByTestId('cloud-message-timeline').getByText(newMessage.content)).toBeVisible();
+    const timeline = page.getByTestId('cloud-message-timeline');
+    // The restored reader must start at its first authorized message.
+    // Playwright's toBeVisible alone accepts DOM nodes far outside the viewport.
+    await expect(timeline.getByText(newMessage.content)).toBeVisible();
+    await expect(timeline.getByText(newMessage.content)).toBeInViewport();
+    await expect(timeline.getByTestId('cloud-message-bubble')).toHaveCount(100);
     const image = page.getByRole('img', { name: golden.attachments[0].name });
+    await expect(image).toBeInViewport();
     await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBe(1);
+    const later = timeline.getByText('Synthetic restored page row 80', { exact: true });
+    await expect(later).not.toBeInViewport();
+    await later.scrollIntoViewIfNeeded();
+    const lateImage = timeline.getByRole('img', { name: lateAttachment.name });
+    await lateImage.scrollIntoViewIfNeeded();
+    await expect(lateImage).toBeInViewport();
+    await expect.poll(() => lateImage.evaluate(node => node.naturalWidth)).toBe(1);
     await page.getByRole('link', { name: 'Next page' }).click();
-    await expect(page.getByTestId('cloud-message-timeline').getByText('Synthetic restored page row 100')).toBeVisible();
+    await expect(timeline.getByText('Synthetic restored page row 100')).toBeVisible();
+    await expect(timeline.getByText('Synthetic restored page row 100')).toBeInViewport();
+    await expect(timeline.getByTestId('cloud-message-bubble')).toHaveCount(1);
+    await expect(timeline.getByText(newMessage.content)).toHaveCount(0);
+    const finalImage = timeline.getByRole('img', { name: nextAttachment.name });
+    await expect(finalImage).toBeInViewport();
+    await expect.poll(() => finalImage.evaluate(node => node.naturalWidth)).toBe(1);
+    await expect(page.getByRole('link', { name: 'Next page' })).toHaveCount(0);
+    await expect(page.getByRole('textbox')).toHaveCount(0);
+    await page.goBack();
+    await expect(timeline.getByText(newMessage.content)).toBeInViewport();
+    await expect(timeline.getByTestId('cloud-message-bubble')).toHaveCount(100);
+    await expect.poll(() => timeline.getByRole('img', { name: golden.attachments[0].name }).evaluate(node => node.naturalWidth)).toBe(1);
+    // An exact 100-row remaining range has no imaginary extra page.
+    await page.goto(`/chats/${thread.id}?restoredFrom=${knownSequence + 2}`);
+    await expect(timeline.getByTestId('cloud-message-bubble')).toHaveCount(100);
+    await expect(timeline.getByText('Synthetic restored page row 1', { exact: true })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'Next page' })).toHaveCount(0);
+    // A malformed restore URL never silently becomes a writable chat.
+    await page.goto(`/chats/${thread.id}?restoredFrom=not-a-cursor`);
+    await expect(page.getByRole('alert')).toContainText('Invalid restored message link.');
+    await expect(page.getByRole('textbox')).toHaveCount(0);
     await page.goto('/settings');
     await panel.getByRole('button', { name: 'Open imported backup' }).click();
     await preview.click();
@@ -180,7 +233,9 @@ test('reopens a server-retained private chat after deletion and preserves assist
         const first = await request.post(history, { headers, data: { content: 'Synthetic human original', clientIdempotencyKey: randomUUID() } });
         expect(first.status()).toBe(201);
         const human = await first.json();
-        const assistant = randomUUID(), system = randomUUID();
+        const assistant = randomUUID(), system = randomUUID(), zero = randomUUID();
+        await sql`insert into messages (id, conversation_id, sender_actor_id, sequence, client_idempotency_key, content, kind)
+            values (${zero}, ${conversationId}, ${tokens.actorId}, 0, ${zero}, 'Synthetic retained sequence zero', 'text')`;
         await sql`insert into messages (id, conversation_id, sender_actor_id, sequence, client_idempotency_key, content, kind, reply_to_message_id)
             values (${assistant}, ${conversationId}, ${author}, ${human.sequence + 1}, ${assistant}, 'Synthetic assistant original', 'text', ${human.id}),
             (${system}, ${conversationId}, ${author}, ${human.sequence + 2}, ${system}, 'Synthetic system original', 'system', ${assistant})`;
@@ -212,11 +267,15 @@ test('reopens a server-retained private chat after deletion and preserves assist
         await panel.getByRole('checkbox', { name: 'I confirm adding the previewed messages to live conversations.' }).check();
         await commit.click();
         await expect(panel.getByText('Restored 1 private conversations.')).toBeVisible();
-        await panel.getByRole('link', { name: /Open restored messages/ }).click();
+        const link = panel.getByRole('link', { name: /Open restored messages/ });
+        await expect(link).toHaveAttribute('href', `/chats/${conversationId}?restoredFrom=0`);
+        await link.click();
         const timeline = page.getByTestId('cloud-message-timeline');
+        await expect(timeline.getByText('Synthetic retained sequence zero', { exact: true })).toBeInViewport();
         await expect(timeline.getByText('Synthetic system original', { exact: true })).toBeVisible();
         await expect(timeline.getByText('Reply to: Synthetic assistant original')).toBeVisible();
         const after = (await (await request.get(history, { headers })).json()).items;
+        expect(after[0]).toMatchObject({ id: zero, sequence: 0 });
         expect(after.at(-2)).toMatchObject({ id: assistant, senderActorId: author, replyToMessageId: human.id });
         expect(after.at(-1)).toMatchObject({ id: system, senderActorId: author, kind: 'system', replyToMessageId: assistant });
         const repeated = await request.post(backup + '/merge/preview?rebuild=1', { headers, data: {} });

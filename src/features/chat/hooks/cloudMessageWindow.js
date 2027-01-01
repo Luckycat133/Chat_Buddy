@@ -1,9 +1,10 @@
 import { normalizeMessagePage, PAGE_LIMIT } from './cloudMessageLedger';
 import { readQuoteProjection } from './cloudQuoteProjection';
+import { MAX_MESSAGE_SEQUENCE as MAX_SEQUENCE } from '../../../utils/restoredMessages';
 
 export const LIVE_MESSAGE_POLL_MS = 10_000;
 export const LIVE_MESSAGE_READ_TIMEOUT_MS = 30_000;
-const MAX_SEQUENCE = 2147483647;
+export const RESTORED_PAGE_FETCH_LIMIT = PAGE_LIMIT + 1;
 export const LATEST_WINDOW = Object.freeze({ window: 'latest' });
 
 /**
@@ -11,26 +12,38 @@ export const LATEST_WINDOW = Object.freeze({ window: 'latest' });
  * page (or a full legacy first page) is not evidence that it disappeared.
  */
 export function readMessageWindow(envelope, conversationId, target, firstSequence, requestedQuoteId) {
-    const items = normalizeMessagePage(envelope?.items, conversationId);
-    if (items.length > PAGE_LIMIT || items.some(row => row.sequence > MAX_SEQUENCE)) {
+    const rows = normalizeMessagePage(envelope?.items, conversationId);
+    const restored = firstSequence !== undefined;
+    if (rows.length > (restored ? RESTORED_PAGE_FETCH_LIMIT : PAGE_LIMIT) ||
+        rows.some(row => row.sequence > MAX_SEQUENCE)) {
         throw Error('Invalid cloud message window');
     }
-    const quotes = readQuoteProjection(envelope, items, requestedQuoteId);
+    const quotes = readQuoteProjection(envelope, rows, requestedQuoteId);
+    if (restored) {
+        // Keep the existing inclusive cursor; the extra authorized row
+        // proves continuation. Do not render it or its quote-only metadata.
+        if (envelope.page || rows.some(row => row.sequence < firstSequence || row.deletedAt)) {
+            throw Error('Invalid restored message page');
+        }
+        const items = rows.slice(0, PAGE_LIMIT);
+        const links = new Set(items.map(row => row.replyToMessageId));
+        const replyPreviews = new Map([...quotes.replyPreviews].filter(([id]) => links.has(id)));
+        const nextCursor = rows.length > PAGE_LIMIT ? items.at(-1).sequence + 1 : null;
+        return { items, ...quotes, replyPreviews,
+            restoredPage: { cursor: firstSequence, nextCursor }, page: null, legacy: false, covers: () => false };
+    }
+    const items = rows;
     const first = items[0]?.sequence;
     const last = items.at(-1)?.sequence;
     const page = envelope.page;
     if (!page) {
-        if (firstSequence !== undefined) {
-            if (items.some(row => row.sequence < firstSequence)) throw Error('Invalid restored message page');
-            return { items, ...quotes, page: null, legacy: false, covers: () => false };
-        }
         if (target.window !== 'latest') throw Error('Cloud server does not support message windows');
         // Old deployments ignore the new query and return the ascending page.
         // Do not label it the latest or delete a receipt beyond its end.
         return { items, ...quotes, page: null, legacy: true, covers: sequence => items.length < PAGE_LIMIT || sequence <= last };
     }
 
-    if (firstSequence !== undefined || page.window !== target.window || page.anchor !== target.anchor ||
+    if (page.window !== target.window || page.anchor !== target.anchor ||
         typeof page.hasOlder !== 'boolean' || typeof page.hasNewer !== 'boolean' ||
         (page.window === 'latest' && page.hasNewer)) {
         throw Error('Invalid cloud message window');
