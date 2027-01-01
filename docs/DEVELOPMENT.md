@@ -325,3 +325,76 @@ server's legacy envelope from a window response, retains its first-page
 behavior with a clear update notice, and does not interpret the first page
 as a latest window or silently advance an unsupported cursor. Old clients
 may continue using their existing inclusive ascending contract.
+
+### Cloud landing conversation catalog (Web)
+
+The production `/chats` cloud route uses the scoped conversation catalog
+hook. An explicitly requested `GET /v1/conversations?catalog=1&limit=100`
+returns a recent-activity page:
+
+- `items`: active, non-hidden memberships, sorted by visible activity
+  descending with a deterministic conversation-ID tie-breaker. The latest
+  message is selected by sequence under the existing group-admission
+  visibility predicate. Deleted or pre-admission messages never contribute
+  to the preview, activity order or continuation.
+- `catalog.nextCursor`: opaque continuation, or `null`. Pass it as
+  `cursor` alongside `catalog=1`. The key retains PostgreSQL microsecond
+  precision. Page size is bounded to 200 (Web requests 100); the Web keeps
+  one authoritative page and a stack of *cursor values*, not previous page
+  contents. An activity update can move a conversation between pages;
+  returning to Recent chats reads the new ordering, not a stale cache.
+- `catalog.firstContact`: the authorized direct onboarding contact owned
+  by the caller, outside the ordinary page limit and excluded from
+  `items`. Its `welcomeUnread` is the existing welcome-message marker
+  only, **not** a count of unread normal messages.
+- `catalog.onboarding`: `active`, genuinely `missing`, or
+  `unavailable` (including a retained deleted or withdrawn first contact).
+
+The latest text preview and ordinary title are bounded to 160 and 120
+Unicode characters respectively. Images and structured attachments carry
+only their message kind/status/sequence/date in this projection, never an
+inline data URL or attachment payload. Internal `onboarding:` snapshots
+are not display titles. Membership, first contact, its welcome marker,
+visible previews and continuation are evaluated in one read-only
+repeatable-read transaction. The cursor is a selection boundary, not
+authorization. There is no schema migration or new normal-message read
+or write endpoint.
+
+Existing clients without `catalog=1` retain their original newest-by-
+creation `{ items }` shape, limit and targeted `ids` lookup. For the
+reserved legacy `onboarding:` marker only, the direct conversation's
+creator still receives the original string (compatibility with old owner
+clients); a non-creator member or a non-direct conversation now receives
+`publicName: null` instead of another owner's serialized onboarding
+facts. Ordinary titles and legacy membership selection are unchanged.
+
+The Web catalog is scoped to backend + account + actor; changing that
+scope immediately replaces the rendered view and discards old navigation
+cursors. Revalidation coalesces concurrent reads, aborts superseded
+requests and hides a failed/revoked page. The new catalog polls every
+15 seconds only while visible, and refreshes on return/focus; a stuck
+read is bounded by a 30-second deadline. It does not accumulate stale
+membership pages or create a background message-send or read-receipt
+queue.
+
+First-contact bootstrap is deliberately separate from list reads. The
+initial foreground catalog may make one implicit existing bootstrap POST
+only when the new server reports a genuinely missing contact (at most one
+attempt per owner/backend in this tab, without persisted credentials or
+contact content). A slow, refused or ambiguous bootstrap does not block
+other already-authorized chats; a subsequent read-only catalog response,
+not the POST receipt, determines which first contact is displayed. Ordinary
+polls do not retry a write. A failed attempt can be explicitly retried
+after the user chooses to; an unavailable historical contact is not
+recreated by refreshing. Authorization denial aborts outstanding
+initialization and clears the view.
+
+Deploy the server first when possible. A legacy server ignores the
+opt-in query and returns the old list. Web identifies that fallback,
+preserves compatible display with an update notice, and uses the old
+one-time-per-mount bootstrap to identify the contact. Its receipt is
+rechecked against an active visible membership (using the existing
+targeted lookup if it fell outside the old cap). The legacy fallback
+does not claim recent-activity paging, automatically poll or repeatedly
+POST. Normal feature flags, local chats, authentication and the server's
+existing onboarding write invariants remain unchanged.

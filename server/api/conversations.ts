@@ -11,6 +11,7 @@ import {
 import { requireActorId, requireAuth } from '../auth/middleware.js';
 import { ApiError, ApiErrorCodes } from '../errors.js';
 import { newId } from '../../shared/contracts/ids.js';
+import { ConversationCatalogQuerySchema, readConversationCatalog } from '../services/conversation-catalog.js';
 import { findRelationship, lockContactActors, requireActiveContact } from '../services/contact-relationships.js';
 import {
   ConversationMemberStatus,
@@ -33,6 +34,10 @@ export function registerConversationRoutes(app: FastifyInstance): void {
     async (request) => {
       const db = request.server.db as Database;
       const actorId = requireActorId(request);
+      if (request.query && typeof request.query === 'object' && 'catalog' in request.query) {
+        const query = ConversationCatalogQuerySchema.parse(request.query);
+        return readConversationCatalog(db, actorId, query);
+      }
       // Repair receipts may refer to older conversations excluded from the
       // default newest-200 list. Narrow, never broaden, the same permissions.
       const { ids } = z.object({
@@ -42,7 +47,12 @@ export function registerConversationRoutes(app: FastifyInstance): void {
         .select({
           id: conversations.id,
           type: conversations.type,
-          publicName: conversations.publicName,
+          // A legacy direct owner may still parse the original onboarding
+          // marker. Other members (or invalid group markers) must not
+          // receive the creator's internally serialized facts as a title.
+          publicName: sql<string | null>`CASE WHEN ${conversations.publicName} LIKE 'onboarding:%'
+            AND (${conversations.createdByActorId} <> ${actorId}::uuid OR ${conversations.type} <> 'direct')
+            THEN NULL ELSE ${conversations.publicName} END`,
           avatarAssetId: conversations.avatarAssetId,
           createdAt: conversations.createdAt,
           lastReadSequence: conversationMembers.lastReadSequence,

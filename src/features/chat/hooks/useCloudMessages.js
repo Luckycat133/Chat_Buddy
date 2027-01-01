@@ -8,25 +8,11 @@ import { getCloud, loadTokens } from '../../../api/cloud-adapter';
 import { readCloudConversationScope, useCloudConversationScope } from './useCloudConversationScope';
 import { cloudMessageBook, mergeMessageRows, PAGE_LIMIT } from './cloudMessageLedger';
 import { earlierWindow, laterWindow, LATEST_WINDOW, LIVE_MESSAGE_POLL_MS, LIVE_MESSAGE_READ_TIMEOUT_MS, readMessageWindow, refreshWindow } from './cloudMessageWindow';
+import { boundedCloudRead } from './cloudReadLifecycle';
 
 const emptyView = { key: null, status: 'loading', items: [], actors: [], page: null, error: null, refreshing: false };
 const changed = () => ({ success: false, error: 'Conversation unavailable' });
 const ACTOR_REFRESH_MS = 60_000;
-
-/** Cancel and settle the view request even if a transport/refresh ignores the
- * AbortSignal or a response body never finishes. Late work is still fenced
- * by the lifetime's request identity. */
-function boundedRead(controller, work, expire) {
-    let settle;
-    const abandoned = new Promise(resolve => { settle = resolve; });
-    const onAbort = () => settle();
-    controller.signal.addEventListener('abort', onAbort, { once: true });
-    const deadline = setTimeout(expire, LIVE_MESSAGE_READ_TIMEOUT_MS);
-    return Promise.race([work(), abandoned]).finally(() => {
-        clearTimeout(deadline);
-        controller.signal.removeEventListener('abort', onAbort);
-    });
-}
 
 function createViewLifetime(_viewKey) {
     let active = false, authorized = false, pending = null;
@@ -134,7 +120,7 @@ export function useCloudMessages(conversationId, firstSequence) {
             ? life.nextNavigation(navigationEdge)
             : previous?.navigation;
 
-        request.promise = boundedRead(controller, async () => {
+        request.promise = boundedCloudRead(controller, LIVE_MESSAGE_READ_TIMEOUT_MS, async () => {
             try {
                 let startedAt = book.stamp();
                 const options = () => ({

@@ -1,62 +1,41 @@
-/**
- * Cloud conversation list for the /chats landing route.
- *
- * WEB_IMPLEMENTATION.md §7/§8: /chats is the default landing destination and
- * its server state comes from the cloud client. This hook fetches the
- * account's visible conversations through the authed cloud adapter and
- * exposes truthful loading/ready/error states — the UI renders the
- * [data-testid="chat-list"] container in every state (empty included) and
- * never fakes data while the gateway is unreachable.
- *
- * Legacy local chats (ChatEngine) keep rendering alongside cloud rows during
- * the incremental migration; legacy mode (VITE_USE_CLOUD!=true) is untouched.
- */
-import { useEffect, useState } from 'react';
-import { cloudEnabled, authedCloudFetch } from '../../../api/cloud-adapter';
+/** The actual /chats landing catalog uses this scoped session, rather than
+ * a second unscoped list hook. No legacy/local chat state is touched. */
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+import { cloudEnabled } from '../../../api/cloud-adapter';
+import { useCloudAccountScope } from './useCloudConversationScope';
+import { CATALOG_POLL_MS, createConversationCatalog } from './cloudConversationCatalog';
 
 export function useCloudConversations() {
     const enabled = cloudEnabled();
-    // Initial state derives from the build-time flag so the effect body never
-    // needs a synchronous setState (avoids cascading renders on mount).
-    const [state, setState] = useState(() =>
-        cloudEnabled()
-            ? { status: 'loading', items: [], error: null }
-            : { status: 'idle', items: [], error: null }
-    );
+    const scope = useCloudAccountScope();
+    const store = useMemo(() => createConversationCatalog(scope, enabled), [scope, enabled]);
+    const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+
+    useLayoutEffect(() => {
+        store.connect();
+        return () => store.disconnect();
+    }, [store]);
 
     useEffect(() => {
         if (!enabled) return undefined;
         let cancelled = false;
-        (async () => {
-            try {
-                const response = await authedCloudFetch('/v1/conversations');
-                const data = await response.json().catch(() => null);
-                if (!response.ok) {
-                    // Truthful failure: surface the server error envelope
-                    // (e.g. gateway 503) instead of silently showing nothing.
-                    throw new Error(data?.error?.message || `HTTP ${response.status}`);
-                }
-                if (!cancelled) {
-                    setState({
-                        status: 'ready',
-                        items: Array.isArray(data?.items) ? data.items : [],
-                        error: null,
-                    });
-                }
-            } catch (err) {
-                if (!cancelled) {
-                    setState({
-                        status: 'error',
-                        items: [],
-                        error: err?.message || String(err),
-                    });
-                }
-            }
-        })();
+        queueMicrotask(() => { if (!cancelled) void store.start(); });
+        const timer = setInterval(() => store.poll(), CATALOG_POLL_MS);
+        const visibility = () => store.poll(true);
+        const focus = () => store.poll();
+        document.addEventListener('visibilitychange', visibility);
+        globalThis.addEventListener('focus', focus);
         return () => {
             cancelled = true;
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', visibility);
+            globalThis.removeEventListener('focus', focus);
         };
-    }, [enabled]);
+    }, [enabled, store]);
 
-    return { enabled, ...state };
+    return {
+        ...state,
+        refetch: store.refresh, initialize: store.initialize,
+        next: store.next, previous: store.previous, latest: store.latest,
+    };
 }

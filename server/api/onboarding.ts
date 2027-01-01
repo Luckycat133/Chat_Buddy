@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../../db/index.js';
 import {
@@ -18,6 +18,7 @@ import { withConversationWrite, type ConversationWriteTransaction } from '../ser
 import { acceptRelationship, lockContactActors, requireActiveContact, singleRelationship } from '../services/contact-relationships.js';
 import { contactAccountsActive, readContactPreference } from '../services/contact-accounts.js';
 import { MIRA_WELCOME_MESSAGE_KEY } from '../../shared/contracts/message.js';
+import { loadOnboardingConversation } from '../services/onboarding-contact.js';
 
 /**
  * Mira onboarding state machine per DEMO_EXPERIENCE §4.
@@ -152,23 +153,6 @@ export function registerOnboardingRoutes(app: FastifyInstance): void {
       });
     },
   );
-}
-
-async function loadOnboardingConversation(
-  db: Pick<Database, 'select'>,
-  actorId: string,
-  includeUnavailable = false,
-): Promise<typeof conversations.$inferSelect | null> {
-  const rows = await db.select().from(conversations).where(and(
-    includeUnavailable ? undefined : eq(conversations.status, 'active'),
-    eq(conversations.type, 'direct'), eq(conversations.createdByActorId, actorId),
-    sql`${conversations.publicName} LIKE 'onboarding:%'`,
-    includeUnavailable ? undefined : sql`EXISTS (
-      SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = ${conversations.id}
-        AND cm.actor_id = ${actorId} AND cm.status = 'active'
-    )`,
-  )).orderBy(desc(conversations.createdAt), desc(conversations.id)).limit(1);
-  return rows[0] ?? null;
 }
 
 async function requireOnboardingMember(
