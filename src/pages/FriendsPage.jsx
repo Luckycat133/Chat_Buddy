@@ -10,8 +10,14 @@ import { SkeletonList, SkeletonFriendCard } from '../components/Skeleton';
 import HighlightText from '../components/HighlightText';
 import { cn } from '../utils/cn';
 import { saveCustomPersona } from '../data/personas';
+import { cloudEnabled } from '../api/cloud-adapter';
+import CloudContactsPage from '../features/contacts/CloudContactsPage';
 
 export default function FriendsPage() {
+    return cloudEnabled() ? <CloudContactsPage /> : <LegacyFriendsPage />;
+}
+
+function LegacyFriendsPage() {
     const navigate = useNavigate();
     const { personas, addPersona } = useChat();
     const { groups, getFriendMeta, getDisplayName, getStarredFriends, getFriendsInGroup, getFriendSubtitle } = useFriend();
@@ -31,7 +37,7 @@ export default function FriendsPage() {
 
     // Filter friends based on search and active filter
     const getFilteredFriends = () => {
-        let filtered = personas;
+        let filtered = [...personas];
 
         // Apply search filter
         if (searchTerm) {

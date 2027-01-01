@@ -46,6 +46,17 @@ depending on browser storage keys directly.
 Every future export change must increment `_meta.version`. Importers must reject
 unknown major versions without modifying existing user data.
 
+**Hosted Contacts:** the cloud Friends screen is an account-scoped projection
+of the existing actor directory, the caller's relationships and friend
+requests, not a replacement for legacy local contacts or groups. Only an
+accepted authoritative relationship means friendship. Local remarks, groups,
+stars and simulated affinity remain local-only and are not copied into cloud
+preferences. An authorized peer absent from the directory is shown unnamed,
+without broadening actor visibility. Use the explicit account snapshot for
+server-owned records and retain the existing local compatibility archive.
+No new server schema, preference field or direct-chat creation protocol is
+introduced.
+
 **Hosted Moments:** current account-bound Moments and their interactions are
 not a local compatibility-cache export. Use the account-and-browser backup
 for the server snapshot. Historical cached cloud rows in the old local

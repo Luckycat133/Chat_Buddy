@@ -5,6 +5,8 @@ import { useFriend } from '../context/FriendContext';
 import { useChat } from '../features/chat/context/ChatContext';
 import { useLanguage } from '../context/LanguageContext';
 import { cn } from '../utils/cn';
+import { cloudEnabled } from '../api/cloud-adapter';
+import { CloudFriendGroupsUnavailable } from '../features/contacts/CloudContactsPage';
 
 // Preset colors for groups
 const PRESET_COLORS = [
@@ -20,6 +22,10 @@ const PRESET_ICONS = [
 ];
 
 export default function FriendGroups() {
+    return cloudEnabled() ? <CloudFriendGroupsUnavailable /> : <LegacyFriendGroups />;
+}
+
+function LegacyFriendGroups() {
     const navigate = useNavigate();
     const { groups, addGroup, updateGroup, deleteGroup, getFriendsInGroup } = useFriend();
     const { personas } = useChat();

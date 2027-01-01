@@ -392,6 +392,47 @@ server first for full functionality. The current bounded-page polling and
 current-tab receipt limitations above remain unchanged; no migration, new
 write route, authentication change, or durable outbox is introduced.
 
+### Hosted Contacts and local compatibility
+
+When cloud mode is selected, the existing Friends route reads the current
+account's actor directory, relationships and friend requests from the three
+existing endpoints. It does not read or rewrite legacy
+`chat-buddy-friend-data`, synthesize friends from local personas, display a
+local private remark/affinity as hosted information, or bootstrap a demo
+account from a contacts read. The local mode and its existing chat creation
+and group editing remain available when the cloud flag is off; local list
+sorting no longer mutates the shared persona array.
+
+Only an authoritative accepted relationship is shown as an accepted friend;
+public directory membership, a pending request, or a terminal request from
+history alone is not friendship. An authorized relationship or request may
+refer to a peer absent from the current directory. The UI retains that
+record with an explicitly unnamed identity suffix, not an expanded actor
+lookup or a fabricated profile. Contradictory retained relationships are
+not writable, and a server response at its 200-record limit does not prove
+the absence of older relationships or requests.
+
+The account/backend-scoped in-memory directory, request view and pending
+operations are discarded on explicit session/account replacement, including
+replacement of the same identity. Reads and writes have bounded lifetimes;
+late responses cannot repopulate another account. A request, decision or
+relationship change uses only an existing authorized endpoint and current
+record, waits for the actual receipt and then reconciles the three lists.
+A crossed/deduplicated request, expired decision or remaining independent
+block is shown using the returned state rather than the attempted action.
+An unconfirmed response withdraws the stale view and requires a fresh read
+before the next action; no mutation is automatically retried.
+
+The hosted contact screen does not expose the old local group, star, remark,
+or direct-chat creation controls. There is no claim to read current
+relationship preferences or block ownership, and the current conversation
+catalog does not offer a peer-addressed get-or-create direct chat operation.
+Use the Chats list for existing conversations. The existing relationship
+decision endpoint can remove a friendship, block it, or release only one's
+own possible block with explicit confirmation; the other party's block can
+remain. No server endpoint, response field, migration or visibility policy
+is added by this Web repair.
+
 ### Hosted Moments feed and local compatibility
 
 The Moments provider keeps the hosted feed, cursor, pending operations and
