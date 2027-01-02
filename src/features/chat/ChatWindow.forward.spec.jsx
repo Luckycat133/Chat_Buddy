@@ -6,6 +6,9 @@ import { LanguageProvider } from '../../context/LanguageContext';
 import { chatEngine } from '../../core/chat/ChatEngine';
 import { memoryStore } from '../../core/memory/MemoryStore';
 import chatStorage from '../../services/storage/ChatStorageService';
+import {storage} from '../../services/storage/StorageService';
+import {LocalChatArchiveSession} from '../../core/chat/ChatPersistenceStore';
+import {localChatArchiveEpoch} from '../../core/chat/localChatArchiveAuthority';
 import { ChatProvider } from './context/ChatContext';
 import ChatWindow from './ChatWindow';
 
@@ -46,17 +49,21 @@ describe('Local forwarding through ChatWindow, ChatProvider and ChatEngine', () 
     }));
     chatEngine.typingIndicators = {};
     chatEngine.editingIndicators = {};
+    // Explicitly admit the synthetic in-memory fixture. Mocking init alone
+    // must not reactivate a retired real archive session.
+    const archive=new LocalChatArchiveSession({storage,chatStorage});
+    archive.observePrimary(null);archive.setStatus('ready');
+    chatEngine._archiveSession=archive;chatEngine._storageChain=null;
+    chatEngine._localArchiveEpoch=localChatArchiveEpoch();chatEngine._localChatReady=true;chatEngine._runtimeRetired=false;
     vi.spyOn(chatEngine, 'init').mockResolvedValue(true);
     vi.spyOn(chatEngine, '_triggerAIResponse').mockImplementation(() => {});
     vi.spyOn(chatEngine, 'markMessagesAsRead').mockImplementation(() => {});
     vi.spyOn(memoryStore, 'applyDecay').mockResolvedValue();
-    vi.spyOn(chatStorage, 'saveChats').mockResolvedValue();
+    vi.spyOn(chatStorage,'saveChats').mockResolvedValue({status:'committed'});
   });
 
-  afterEach(() => {
-    cleanup();
-    chatEngine.destroy();
-    vi.restoreAllMocks();
+  afterEach(async()=>{
+    cleanup();chatEngine.destroy();await chatEngine._storageChain;vi.restoreAllMocks();
   });
 
   it('retries only the busy chat, never the locally queued chat', async () => {
@@ -199,12 +206,14 @@ describe('Local forwarding through ChatWindow, ChatProvider and ChatEngine', () 
 
   it('records a local receipt at queue time, not as proof of durable delivery', async () => {
     await openForward();
-    vi.mocked(chatStorage.saveChats).mockResolvedValue(false);
+    vi.mocked(chatStorage.saveChats).mockRejectedValue(new Error('synthetic primary abort'));
     fireEvent.click(target('Alpha'));
     submit();
     expect(screen.getByText('Queued locally')).toBeInTheDocument();
     expect(chatEngine._saveTimer).not.toBeNull();
     await vi.waitFor(() => expect(chatStorage.saveChats).toHaveBeenCalledTimes(1));
+    await vi.waitFor(()=>expect(chatEngine.getState().localChatPersistenceStatus).toBe('unsaved'));
+    expect(localStorage.getItem('chat-buddy-chats')).toBeNull();
     expect(messages('Alpha')).toHaveLength(1);
   });
 

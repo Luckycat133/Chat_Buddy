@@ -21,7 +21,7 @@ export default function GroupDetails(){
 }
 function GroupDetailsSession({id,chat}){
     const navigate=useNavigate();
-    const {personas,captureLocalChatReceipt,applyLocalChatCommand,localChatActionsAvailable=true}=useChat();
+    const {personas,captureLocalChatReceipt,applyLocalChatCommand,localChatActionsAvailable=true,localChatPersistenceStatus}=useChat();
     const {t,language}=useLanguage();
     const [nameDraft,setNameDraft]=useState(null),[error,setError]=useState(null);
     const [pending,setPending]=useState(false),busyRef=useRef(false),owner=useRef(null);
@@ -31,6 +31,7 @@ function GroupDetailsSession({id,chat}){
     const [showPoll,setShowPoll]=useState(null);
     const [showAddMember,setShowAddMember]=useState(null);
     const locked=pending||!localChatActionsAvailable||!applyLocalChatCommand;
+    const archiveStale=!localChatActionsAvailable&&!['unsaved','unavailable'].includes(localChatPersistenceStatus);
     const receipt=()=>captureLocalChatReceipt?.(id,chat)??null;
     const run=async(command,opened)=>{
         if(busyRef.current)return {success:false,error:'local_data_busy'};
@@ -129,9 +130,9 @@ function GroupDetailsSession({id,chat}){
                 <h1 className="text-[17px] font-medium text-[var(--color-text-main)]">{t('chat_info_title')}</h1>
             </div>
 
-            {(!localChatActionsAvailable||error)&&<p role="alert" className="px-4 py-3 text-sm text-red-500">
+            {(archiveStale||error)&&<p role="alert" className="px-4 py-3 text-sm text-red-500">
                 {error||localGroupError('chat_details_unavailable',language)}
-                {!localChatActionsAvailable&&<button type="button" onClick={()=>window.location.reload()} className="ml-2 underline">{language==='zh'?'刷新页面':'Reload this page'}</button>}
+                {archiveStale&&<button type="button" onClick={()=>window.location.reload()} className="ml-2 underline">{language==='zh'?'刷新页面':'Reload this page'}</button>}
             </p>}
             {/* Members Grid */}
             <div className="bg-[var(--color-bg-white)] p-4 mb-2">

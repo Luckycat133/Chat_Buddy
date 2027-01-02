@@ -6,7 +6,7 @@ import { isLocalTaskAgentRecord, sameAgentRecord } from '../core/agents/agentRec
 import { INITIAL_PERSONAS, getTaskSpecialists, getCustomPersonas } from '../data/personas.js';
 import { notifyMemoryChanged } from '../core/memory/memoryAuthority.js';
 import { isMemoryConsentKey, rotateAllMemoryConsents, rotateMemoryConsent } from '../core/memory/memoryConsent.js';
-import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, withLocalBackupOperation } from './localBackupStore.js';
+import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, replaceBackupRecord, rollbackBackupRecord, withLocalBackupOperation } from './localBackupStore.js';
 import { importPortablePreferences } from './portablePreferences';
 import { BOOKMARKS_KEY, LEGACY_BOOKMARKS_KEY, notifyBookmarksChanged } from '../features/chat/services/bookmarkAuthority.js';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
@@ -16,7 +16,7 @@ import { FRIEND_DATA_KEY, notifyFriendDataChanged } from '../services/storage/fr
 import { STICKER_KEY, notifyStickerChanged } from '../services/storage/stickerAuthority.js';
 import { PREFERENCE_KEYS, notifyPreferencesChanged } from './preferenceAuthority.js';
 import { SOCIAL_KEY, notifySocialChanged } from '../services/storage/socialAuthority.js';
-import {CHAT_ARCHIVE_KEYS,notifyLocalChatArchiveChanged} from '../core/chat/localChatArchiveAuthority.js';
+import {CHAT_ARCHIVE_KEYS,CHAT_MIGRATION_RECEIPT,notifyLocalChatArchiveChanged} from '../core/chat/localChatArchiveAuthority.js';
 import {MOMENTS_KEY,notifyMomentsChanged,withoutLegacyMomentCredential} from '../features/moments/services/localMomentsStore.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
@@ -239,11 +239,11 @@ export function clearAllAppData(onClearSession) {
         invalidateLocalSpeech();
         // Clearing is deliberately best-effort. Unlike restore, never undo a
         // successful deletion when an independently owned store is inaccessible.
-        let incomplete = false, legacyDocumentRemovalFailed = false, legacyBookmarkRemovalFailed = false;
+        let incomplete = false, legacyDocumentRemovalFailed = false, legacyBookmarkRemovalFailed = false, legacyChatRemovalFailed=false;
         const failedLegacyBackgrounds = new Set();
         try { resetImportSession(onClearSession); } catch { incomplete = true; }
         try { rotateAllMemoryConsents({ disable: true }); } catch { incomplete = true; }
-        const keysToRemove = new Set(['chat-buddy-chats', ...PREFERENCE_KEYS, SOCIAL_KEY, MOMENTS_KEY, STICKER_KEY, DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, LEGACY_BOOKMARKS_KEY, BOOKMARKS_KEY]);
+        const keysToRemove = new Set([...CHAT_ARCHIVE_KEYS,CHAT_MIGRATION_RECEIPT, ...PREFERENCE_KEYS, SOCIAL_KEY, MOMENTS_KEY, STICKER_KEY, DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, LEGACY_BOOKMARKS_KEY, BOOKMARKS_KEY]);
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const key = localStorage.key(i);
@@ -255,6 +255,7 @@ export function clearAllAppData(onClearSession) {
                 incomplete = true;
                 if (key === DOCUMENTS_KEY || key === DOCUMENT_INDEX_KEY) legacyDocumentRemovalFailed = true;
                 if (key === LEGACY_BOOKMARKS_KEY) legacyBookmarkRemovalFailed = true;
+                if(CHAT_ARCHIVE_KEYS.includes(key))legacyChatRemovalFailed=true;
                 if (key === LEGACY_GLOBAL_BACKGROUND_KEY || key === LEGACY_CHAT_BACKGROUNDS_KEY) failedLegacyBackgrounds.add(key);
             }
         }
@@ -277,6 +278,11 @@ export function clearAllAppData(onClearSession) {
                 const results = await Promise.allSettled(INDEXED_DB_SCHEMAS.map(clearBackupStore));
                 if (results.some(({ status }) => status === 'rejected')) incomplete = true;
                 const main = INDEXED_DB_SCHEMAS.findIndex(schema => schema.dbName === mainStoreSchema.dbName);
+                if(legacyChatRemovalFailed&&results[main]?.status==='fulfilled'){
+                    // Incomplete clear must not seed the primary from a
+                    // denied legacy removal on the next startup.
+                    try{localStorage.setItem(CHAT_MIGRATION_RECEIPT,'1');}catch{incomplete=true;}
+                }
                 if (legacyDocumentRemovalFailed && results[main]?.status === 'fulfilled') {
                     // The main store was actually cleared. A failed removal
                     // of a legacy local key must not resurrect deleted docs.
@@ -373,6 +379,23 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
     if (storePlans.length && !isBrowserIndexedDBAvailable()) throw new Error('indexeddb_unavailable');
     const localWrites = Object.entries(localStorageData).map(([key, value]) => [key, serializeLocalValue(key, value)]);
     const importedLocalCount = localWrites.length;
+    const explicitMain=storePlans.some(plan=>plan.schema.dbName===mainStoreSchema.dbName);
+    const legacyChatKey=CHAT_ARCHIVE_KEYS.find(key=>Object.hasOwn(localStorageData,key));
+    let chatPatch=null;
+    if(explicitMain){
+        // An explicit empty or partial main store is authoritative. Keep
+        // unlisted local mirror bytes for recovery, but do not migrate them.
+        localWrites.push([CHAT_MIGRATION_RECEIPT,'1']);
+    }else if(legacyChatKey){
+        const value=localStorageData[legacyChatKey];
+        if(!Array.isArray(value))throw new Error('invalid_backup_chat_archive');
+        // Canonical beats the historical alias when both are explicitly
+        // supplied; an alias-only v1 still replaces the effective mirror.
+        if(legacyChatKey!==CHAT_ARCHIVE_KEYS[0])localWrites.push([CHAT_ARCHIVE_KEYS[0],serializeLocalValue(CHAT_ARCHIVE_KEYS[0],value)]);
+        const primary=isBrowserIndexedDBAvailable();
+        if(primary)chatPatch={schema:mainStoreSchema,record:{key:CHAT_ARCHIVE_KEYS[0],value,updatedAt:Date.now()}};
+        localWrites.push([CHAT_MIGRATION_RECEIPT,primary?'1':null]);
+    }
     // An explicitly replaced main store is authoritative even when empty.
     // Preserve any unlisted raw legacy bytes, but do not re-migrate them over
     // that restored state after reload. A legacy-only import can still use
@@ -390,6 +413,7 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
     try {
         // Resolve every destination before the first destructive action.
         for (const plan of storePlans) destinations.push({ ...plan, db: await openBackupStore(plan.schema) });
+        if(chatPatch)destinations.push({...chatPatch,db:await openBackupStore(chatPatch.schema)});
         if (storePlans.some(plan => plan.schema.dbName === memoryStoreSchema.dbName)) rotateAllMemoryConsents();
         const builtinIds = new Set([...INITIAL_PERSONAS, ...getTaskSpecialists()].map(persona => persona.id));
         if (Object.hasOwn(localStorageData, LOCAL_CUSTOM_PERSONAS_KEY)) {
@@ -397,7 +421,7 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
                 row => row && typeof row.id === 'string' && Boolean(row.id));
         }
         for (const destination of destinations) {
-            const previous = await replaceBackupStore(destination.db, destination.schema, destination.records, budget);
+            const previous = destination.record?await replaceBackupRecord(destination.db,destination.schema,destination.record,budget):await replaceBackupStore(destination.db, destination.schema, destination.records, budget);
             committed.push({ ...destination, previous });
             if (destination.schema.dbName === agentStoreSchema.dbName) {
                 const reserved = new Set([...builtinIds, ...getCustomPersonas().filter(Boolean).map(persona => persona.id)]);
@@ -427,8 +451,8 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
                 else localStorage.setItem(key, previous);
             } catch (failure) { failures.push({ key, failure }); }
         }
-        for (const { db, schema, records, previous } of committed.reverse()) {
-            try { await rollbackBackupStore(db, schema, previous, records); }
+        for (const { db, schema, records, record, previous } of committed.reverse()) {
+            try { if(record)await rollbackBackupRecord(db,schema,previous,record);else await rollbackBackupStore(db, schema, previous, records); }
             catch (failure) { failures.push({ database: schema.dbName, failure }); }
         }
         if (failures.length) throw new BackupRollbackIncomplete(error, failures);

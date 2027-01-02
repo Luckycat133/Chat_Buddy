@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => {
     chatStorage: {
       migrateFromLocalStorage: vi.fn().mockResolvedValue(undefined),
       loadChats: vi.fn().mockResolvedValue(null),
-      saveChats: vi.fn().mockResolvedValue(undefined),
+      saveChats:vi.fn().mockResolvedValue({status:'committed'}),
     },
     cleanMessageContent: vi.fn((content) => String(content || '').trim()),
     callAI: vi.fn(),
@@ -111,7 +111,7 @@ describe('ChatEngine', () => {
     mocks.chatStorage.loadChats.mockReset();
     mocks.chatStorage.loadChats.mockResolvedValue(null);
     mocks.chatStorage.saveChats.mockReset();
-    mocks.chatStorage.saveChats.mockResolvedValue(undefined);
+    mocks.chatStorage.saveChats.mockResolvedValue({status:'committed'});
     mocks.cleanMessageContent.mockReset();
     mocks.cleanMessageContent.mockImplementation((content) => String(content || '').trim());
     mocks.callAI.mockReset();
@@ -125,11 +125,13 @@ describe('ChatEngine', () => {
     mocks.isBookmarked.mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    const chains=[];
     while (createdEngines.length > 0) {
       const engine = createdEngines.pop();
-      engine.destroy();
+      engine.destroy();chains.push(engine._storageChain);
     }
+    await Promise.all(chains);
     vi.restoreAllMocks();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -162,7 +164,7 @@ describe('ChatEngine', () => {
     expect(engine.getState().personas).toEqual(initial);
   });
 
-  it('test_when_legacy_storage_key_exists_should_migrate_and_store_metadata', () => {
+  it('test_when_legacy_storage_key_exists_should_migrate_and_store_metadata', async () => {
     // Given
     mocks.store.set('chat-buddy:chat-buddy-chats', [
       { id: 'chat-legacy', participants: ['user-me', 'ai-1'], messages: [] },
@@ -170,11 +172,13 @@ describe('ChatEngine', () => {
 
     // When
     const engine = new ChatEngine();
-    engine.init(personas);
+    const hydration=engine.init(personas);
     createdEngines.push(engine);
 
     // Then
     expect(engine.chats).toHaveLength(1);
+    expect(mocks.storage.set).not.toHaveBeenCalled();
+    await hydration;
     expect(mocks.storage.set).toHaveBeenCalledWith('chat-buddy-chats', expect.any(Array));
     expect(mocks.storage.set).toHaveBeenCalledWith(
       'migrations',

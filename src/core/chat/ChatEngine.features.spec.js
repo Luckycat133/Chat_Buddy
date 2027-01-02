@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => {
     chatStorage: {
       migrateFromLocalStorage: vi.fn().mockResolvedValue(undefined),
       loadChats: vi.fn().mockResolvedValue(null),
-      saveChats: vi.fn().mockResolvedValue(undefined),
+      saveChats:vi.fn().mockResolvedValue({status:'committed'}),
     },
     cleanMessageContent: vi.fn((content) => String(content || '').trim()),
     callAI: vi.fn(),
@@ -114,7 +114,7 @@ describe('ChatEngine', () => {
     mocks.chatStorage.loadChats.mockReset();
     mocks.chatStorage.loadChats.mockResolvedValue(null);
     mocks.chatStorage.saveChats.mockReset();
-    mocks.chatStorage.saveChats.mockResolvedValue(undefined);
+    mocks.chatStorage.saveChats.mockResolvedValue({status:'committed'});
     mocks.cleanMessageContent.mockReset();
     mocks.cleanMessageContent.mockImplementation((content) => String(content || '').trim());
     mocks.callAI.mockReset();
@@ -128,11 +128,13 @@ describe('ChatEngine', () => {
     mocks.isBookmarked.mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    const chains=[];
     while (createdEngines.length > 0) {
       const engine = createdEngines.pop();
-      engine.destroy();
+      engine.destroy();chains.push(engine._storageChain);
     }
+    await Promise.all(chains);
     vi.restoreAllMocks();
     vi.clearAllTimers();
     vi.useRealTimers();

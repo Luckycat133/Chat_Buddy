@@ -16,7 +16,7 @@ export default function FriendDetail({ friend, onClose }) {
     const { groups, getFriendMeta, setStarred, setRemark, setFriendGroup, getDisplayName, getSignature, getRecentActivity,
         friendSnapshot, friendDataReadFailed, retryFriendDataRead } = useFriend();
     const { pending, error, run, cancel } = useFriendDataMutation();
-    const { chats, createChat, presenceMap } = useChat();
+    const { chats, createChat, presenceMap,localChatActionsAvailable=true,chatsHydrated=true,localChatPersistenceStatus } = useChat();
     const { t, language } = useLanguage();
     const { getIntimacy, getIntimacyLevel } = useSocial();
 
@@ -61,7 +61,9 @@ export default function FriendDetail({ friend, onClose }) {
         if (existingChat) {
             navigate(`/chat/${existingChat.id}`);
         } else {
+            if(!localChatActionsAvailable||!chatsHydrated)return;
             const chatId = createChat(displayName, [friend.id]);
+            if(!chatId)return;
             navigate(`/chat/${chatId}`);
         }
         close();
@@ -261,11 +263,15 @@ export default function FriendDetail({ friend, onClose }) {
                 <div className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-bg-white)] px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]">
                     <button
                         onClick={handleStartChat}
+                        disabled={!existingChat&&(!localChatActionsAvailable||!chatsHydrated)}
                         className="w-full py-3 bg-[var(--color-primary)] text-[var(--color-on-primary)] rounded-lg font-medium flex items-center justify-center gap-2 hover:bg-[var(--color-primary-hover)] transition-all"
                     >
                         <MessageCircle size={20} />
                         {existingChat ? (t('view_chat') || 'View Chat') : (t('start_chat') || 'Start Chat')}
                     </button>
+                    {!existingChat&&(!localChatActionsAvailable||!chatsHydrated)&&<p className="pt-2 text-sm text-[var(--color-text-muted)]">
+                        {localChatPersistenceStatus==='loading'||!localChatPersistenceStatus&&!chatsHydrated?(language==='zh'?'聊天记录正在加载。':'Local chat history is loading.'):(language==='zh'?'本地聊天归档不可写；请前往聊天页重试保存或刷新。':'Local chat history is not writable. Open Chats to retry saving or reload.')}
+                    </p>}
                 </div>
             </div>
         </div>

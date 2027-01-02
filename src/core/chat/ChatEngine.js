@@ -20,8 +20,8 @@ import {
     DEFAULT_MIGRATION_META_KEY,
     flushPendingChatSave,
     hydrateChatsFromIndexedDB,
-    loadChatsWithMigration,
     scheduleDebouncedChatSave,
+    LocalChatArchiveSession,durableChats,withChatArchiveMutation,readChatMirror,chatMigrationSuppressed,
 } from './ChatPersistenceStore';
 import {
     applyAIStreamUpdate,
@@ -102,8 +102,11 @@ export class ChatEngine {
         this._replyTriggers = new Map();
         this._dispatchingReplies = new Set();
         this._destroying = false;
+        this._runtimeRetired=false;
         this._groupMemoryControllers = new Map();
         this._saveTimer = null;
+        this._archiveSession=null;
+        this._storageChain=null;
         this._mutationRevision = 0;
         this._hydrationGeneration = 0;
         this._localChatGeneration=0;
@@ -131,62 +134,88 @@ export class ChatEngine {
     init(personas) {
         this.destroy();
         const hydrationGeneration = ++this._hydrationGeneration;
-        this._localChatReady=true;this._localArchiveEpoch=localChatArchiveEpoch();
+        this._runtimeRetired=false;this._localChatReady=true;this._localArchiveEpoch=localChatArchiveEpoch();
         this._retireAllLocalChatReceipts();
         this._mutationRevision = 0;
         this._replyTriggers.clear();
         this.personas = [...personas];
-        this.chats = this._loadChatsWithMigration();
-        const hydration = this._hydrateFromIndexedDB(hydrationGeneration, this._mutationRevision);
-        const { chats: dedupedChats, changed } = dedupeDirectSocialChats(
-            this.chats,
-            this.personas,
-            this.currentUserId,
-            { requireKnownPeer: true }
-        );
-        if (changed) {
-            this.chats = dedupedChats;
-            storage.set(this.storageKey, this.chats);
-        }
+        const session=new LocalChatArchiveSession({storage,chatStorage,storageKey:this.storageKey,candidates:this.storageKeyCandidates,
+            notify:()=>{if(this._archiveSession===session)this._notify();}});
+        this._archiveSession=session;
+        const projectPreview=()=>dedupeDirectSocialChats(session.preview(),this.personas,this.currentUserId,{requireKnownPeer:true}).chats;
+        this.chats=projectPreview();
+        const revision=this._mutationRevision,previous=this._storageChain;
+        const start=()=>{
+            if(hydrationGeneration!==this._hydrationGeneration||!session.current())return false;
+            if(previous&&this._mutationRevision===revision){
+                // A preceding legitimate teardown flush may have committed
+                // since this new runtime took its provisional preview.
+                session.mirror=readChatMirror(storage,this.storageKeyCandidates);
+                session.suppressed=chatMigrationSuppressed();
+                this.chats=projectPreview();
+            }
+            return this._hydrateFromIndexedDB(hydrationGeneration,revision,session);
+        };
+        const hydration=(previous?previous.then(start):start());
+        const settled=Promise.resolve(hydration).catch(error=>{
+            if(this._archiveSession===session&&session.current()){
+                session.setStatus('unavailable');console.warn('[Chat] Local history unavailable:',error?.message);
+            }
+            return false;
+        });
+        this._storageChain=settled;
+        const result=settled.then(current=>{
+            if(this._archiveSession!==session||hydrationGeneration!==this._hydrationGeneration||!session.current()||current===false)return false;
+            if(session.pending){
+                clearTimeout(this._saveTimer);this._saveTimer=null;
+                this._queueArchiveSnapshot(session,session.pending);
+            }
+            return session.loaded;
+        });
         console.log('[ChatEngine] Initialized with', this.chats.length, 'chats');
-
         this._startPresenceUpdates(this.personas);
         this._startGreetingChecker();
         this._notify();
-        return hydration.then(() => hydrationGeneration === this._hydrationGeneration);
+        return result;
     }
 
-    async _hydrateFromIndexedDB(
-        generation = this._hydrationGeneration,
-        revisionAtStart = this._mutationRevision
-    ) {
-        const result = await hydrateChatsFromIndexedDB({
-            chatStorage,
-            storage,
-            storageKey: this.storageKey,
-            storageKeyCandidates: this.storageKeyCandidates,
-            isCurrentGeneration: () => generation === this._hydrationGeneration,
-            hasConcurrentMutation: () => this._mutationRevision !== revisionAtStart,
-            getCurrentChats: () => this.chats,
-            personas: this.personas,
-            getPersonas: () => this.personas,
-            requireKnownPeer: true,
-            currentUserId: this.currentUserId,
-        });
-        if (result.status === 'replaced' && result.chats) {
-            this._retireAllLocalChatReceipts();
-            this.chats = result.chats;
-            this._notify();
-        }
-    }
-
-    _loadChatsWithMigration() {
-        return loadChatsWithMigration({
-            storage,
-            storageKey: this.storageKey,
-            storageKeyCandidates: this.storageKeyCandidates,
-            migrationMetaKey: this.migrationMetaKey,
-            chatMigrationFlag: this.chatMigrationFlag,
+    async _hydrateFromIndexedDB(generation=this._hydrationGeneration,revisionAtStart=this._mutationRevision,session=this._archiveSession){
+        if(!session)return false;
+        // A previous explicitly authoritative native restore may have left
+        // older raw mirror bytes for recovery. Loss of native access is not
+        // evidence that its primary is empty.
+        if(session.suppressed&&!globalThis.indexedDB)throw new Error('chat_storage_unavailable');
+        return withChatArchiveMutation(async()=>{
+            const current=()=>generation===this._hydrationGeneration&&session.current()&&this._archiveSession===session;
+            const mutated=()=>this._mutationRevision!==revisionAtStart;
+            const result=await hydrateChatsFromIndexedDB({
+                chatStorage,storageKeyCandidates:this.storageKeyCandidates,
+                isCurrentGeneration:current,hasConcurrentMutation:mutated,getCurrentChats:()=>this.chats,
+                personas:this.personas,getPersonas:()=>this.personas,requireKnownPeer:true,currentUserId:this.currentUserId,
+                onPrimary:value=>session.observePrimary(value),
+                preserveMutation:primary=>{
+                    if(!session.compatiblePreview(primary)){session.revoke();return {status:'conflict',chats:null};}
+                    session.pending=durableChats(this.chats);
+                    return {status:'preserved_local_mutation',chats:null};
+                },
+                synchronizeMirror:(chats,primary)=>session.synchronizeMirror(chats,primary),
+            });
+            if(!current()||result.status==='aborted'||result.status==='conflict'){
+                if(this._archiveSession===session&&!session.current())this.refreshLocalChatAuthority();
+                return false;
+            }
+            if(result.status==='replaced'&&result.chats){
+                this._retireAllLocalChatReceipts();this.chats=result.chats;
+            }
+            if(mutated()&&!session.pending)session.pending=durableChats(this.chats);
+            if(result.status==='empty'&&!mutated()&&!session.suppressed)session.synchronizeMirror(this.chats,null);
+            // Explicitly empty primary after a restore is not an absent
+            // legacy archive. Its omitted raw fallback remains untouched.
+            if(result.status==='empty'&&session.suppressed&&!mutated()&&this.chats.length){
+                this._retireAllLocalChatReceipts();this.chats=[];
+            }
+            session.setStatus(session.mirrorRetained?'mirror-warning':'ready');
+            this._notify();return true;
         });
     }
 
@@ -267,7 +296,8 @@ export class ChatEngine {
             chats: this.chats,
             personas: this.personas,
             localChatGeneration:this._localChatGeneration,
-            localChatActionsAvailable:this._localChatReady&&this._localArchiveEpoch===localChatArchiveEpoch(),
+            localChatActionsAvailable:this._canMutateLocalArchive(),
+            localChatPersistenceStatus:this._archiveSession?.status??'loading',
             typingIndicators: { ...this.typingIndicators },
             editingIndicators: { ...this.editingIndicators },
             presenceMap: { ...this.presenceMap },
@@ -287,10 +317,31 @@ export class ChatEngine {
         this._localChatGeneration++;this._chatReceiptTokens=new WeakMap();
     }
 
-    refreshLocalChatAuthority(){this._notify();}
+    _canMutateLocalArchive(){
+        const session=this._archiveSession;
+        if(this._destroying||this._runtimeRetired)return false;
+        // A standalone in-memory domain engine may be explicitly populated
+        // by an embedding caller without a browser archive. The application
+        // singleton does not admit actions before its first initialization.
+        if(!session)return this.chats.length>0;
+        return this._localChatReady&&session.current()&&!['stale','unavailable','unsaved'].includes(session.status);
+    }
+
+    refreshLocalChatAuthority(){
+        const session=this._archiveSession;
+        if(session&&!session.current()){
+            session.revoke();
+            clearTimeout(this._saveTimer);this._saveTimer=null;
+            this._turnRegistry.abortAllTurns();this._dispatchingReplies.clear();this._replyTriggers.clear();
+            for(const chatId of this._groupMemoryControllers.keys())this._cancelGroupMemory(chatId);
+            clearAllScheduledMessages(this._scheduledMessages);
+            this.typingIndicators={};this.editingIndicators={};
+        }
+        this._notify();
+    }
 
     captureLocalChatReceipt(chatId,openedChat){
-        if(!this._localChatReady||this._destroying||this._localArchiveEpoch!==localChatArchiveEpoch())return null;
+        if(!this._canMutateLocalArchive()||this._localArchiveEpoch!==localChatArchiveEpoch())return null;
         const rows=this.chats.filter(row=>row.id===chatId);
         if(rows.length!==1||openedChat&&rows[0]!==openedChat||!rows[0].participants.includes(this.currentUserId))return null;
         const chat=rows[0];
@@ -300,7 +351,7 @@ export class ChatEngine {
     }
 
     _resolveLocalChatReceipt(receipt){
-        if(!receipt||!this._localChatReady||this._destroying||receipt.generation!==this._localChatGeneration||
+        if(!receipt||!this._canMutateLocalArchive()||receipt.generation!==this._localChatGeneration||
             receipt.archiveEpoch!==this._localArchiveEpoch||this._localArchiveEpoch!==localChatArchiveEpoch())return -1;
         const matches=this.chats.map((chat,index)=>({chat,index})).filter(row=>row.chat.id===receipt.chatId);
         if(matches.length!==1)return -1;
@@ -316,17 +367,42 @@ export class ChatEngine {
         this.chats = nextChats;
     }
 
+    _queueArchiveSnapshot(session,snapshot){
+        if(!session||!session.current())return;
+        session.pending=snapshot;
+        if(session.queued||['unsaved','unavailable','stale'].includes(session.status))return;
+        session.queued=true;
+        const work=async()=>{
+            try{
+                while(session.pending&&session.current()){
+                    if(!session.loaded)throw new Error('chat_storage_unavailable');
+                    const latest=session.pending;session.pending=null;session.setStatus('saving');
+                    try{await session.commit(latest);}
+                    catch(error){session.pending??=latest;throw error;}
+                    if(session.current())session.setStatus(session.mirrorRetained?'mirror-warning':'ready');
+                }
+            }catch(error){
+                if(error?.message==='chat_archive_changed'||!session.current()){session.revoke();if(this._archiveSession===session)this.refreshLocalChatAuthority();}
+                else session.setStatus(session.loaded?'unsaved':'unavailable');
+            }finally{session.queued=false;}
+        };
+        this._storageChain=Promise.resolve(this._storageChain).then(work);
+    }
+
+    retryLocalChatSave(){
+        const session=this._archiveSession;
+        if(!session||!session.current()||session.status!=='unsaved'||!session.pending||!session.loaded)return false;
+        session.setStatus('ready');this._queueArchiveSnapshot(session,session.pending);return true;
+    }
+
     save() {
         this._mutationRevision += 1;
+        const session=this._archiveSession;
+        if(!session||!session.current()){this._notify();return;}
         this._saveTimer = scheduleDebouncedChatSave({
-            previousTimer: this._saveTimer,
-            storage,
-            chatStorage,
-            storageKey: this.storageKey,
-            getChats: () => {
-                this._saveTimer = null;
-                return this.chats;
-            },
+            previousTimer:this._saveTimer,
+            getChats:()=>{this._saveTimer=null;return this.chats;},
+            persistSnapshot:snapshot=>this._queueArchiveSnapshot(session,snapshot),
         });
         this._notify();
     }
@@ -353,7 +429,7 @@ export class ChatEngine {
     }
 
     _sendMessage(chatId, content, senderId, quotedMessageId, onQueued) {
-        if (this._destroying) return;
+        if (!this._canMutateLocalArchive()) return {success:false,error:'chat_archive_unavailable'};
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
         if (!this.chats[chatIndex].participants.includes(senderId) ||
@@ -498,6 +574,7 @@ export class ChatEngine {
     }
 
     deleteMessage(chatId, messageId) {
+        if(!this._canMutateLocalArchive())return;
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
@@ -509,6 +586,7 @@ export class ChatEngine {
     }
 
     createChat(name, participantIds, avatar = null) {
+        if(!this._canMutateLocalArchive())return;
         const resolution = resolveOrCreateChatRecord(this.chats, {
             name,
             participantIds,
@@ -528,6 +606,7 @@ export class ChatEngine {
     }
 
     updateChat(chatId, updates) {
+        if(!this._canMutateLocalArchive())return;
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
@@ -548,6 +627,7 @@ export class ChatEngine {
     }
 
     deleteChat(chatId) {
+        if(!this._canMutateLocalArchive())return;
         const nextChats = this.chats.filter((c) => c.id !== chatId);
         if (nextChats.length === this.chats.length) return;
 
@@ -561,6 +641,7 @@ export class ChatEngine {
     }
 
     clearChatMessages(chatId) {
+        if(!this._canMutateLocalArchive())return;
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
@@ -580,6 +661,7 @@ export class ChatEngine {
     }
 
     pinMessage(chatId, messageId, isPinned) {
+        if(!this._canMutateLocalArchive())return;
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
@@ -591,6 +673,7 @@ export class ChatEngine {
     }
 
     votePoll(chatId,pollId,optionId,action='switch',definition,receipt){
+        if(!this._canMutateLocalArchive())return localGroupFailure('chat_details_unavailable');
         const chatIndex=receipt?this._resolveLocalChatReceipt(receipt):this.chats.findIndex(c=>c.id===chatId);
         if(chatIndex===-1||this.chats[chatIndex].id!==chatId)return localGroupFailure('chat_details_unavailable');
         const current=this.chats[chatIndex];
@@ -624,6 +707,7 @@ export class ChatEngine {
     }
 
     markMessagesAsRead(chatId, readerId = 'user-me') {
+        if(!this._canMutateLocalArchive())return;
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
@@ -644,7 +728,7 @@ export class ChatEngine {
     _handleAIStream(chatId, aiId, content) { handleAIStream(this, chatId, aiId, content); }
     _handleAIMessage(chatId, content, aiId) { handleAIMessage(this, chatId, content, aiId); }
     _handleAIError(chatId, aiId, details = {}) { handleAIError(this, chatId, aiId, details); }
-    retryAIResponse(chatId, errorMessageId) { return retryChatAIResponse(this, chatId, errorMessageId); }
+    retryAIResponse(chatId, errorMessageId) { if(!this._canMutateLocalArchive())return {success:false,error:'chat_archive_unavailable'};return retryChatAIResponse(this, chatId, errorMessageId); }
     _handleToolStart(chatId, aiId, toolName, args) { return handleToolStart(this, chatId, aiId, toolName, args); }
     _handleToolEnd(chatId, msgId, result, error) { handleToolEnd(this, chatId, msgId, result, error); }
     _cancelSchedulesForChat(chatId) {
@@ -685,7 +769,7 @@ export class ChatEngine {
     }
 
     _destroyRuntime() {
-        this._localChatReady=false;this._retireAllLocalChatReceipts();
+        this._runtimeRetired=true;this._localChatReady=false;this._retireAllLocalChatReceipts();
         this._hydrationGeneration += 1;
         this._turnRegistry.abortAllTurns();
         this._dispatchingReplies.clear();
@@ -702,10 +786,8 @@ export class ChatEngine {
         if (
             flushPendingChatSave({
                 pendingTimer: this._saveTimer,
-                storage,
-                chatStorage,
-                storageKey: this.storageKey,
-                chats: this.chats,
+                chats:this.chats,
+                persistSnapshot:snapshot=>this._queueArchiveSnapshot(this._archiveSession,snapshot),
             })
         ) {
             this._saveTimer = null;

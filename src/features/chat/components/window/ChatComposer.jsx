@@ -32,9 +32,10 @@ export default function ChatComposer(props) {
     return <ChatComposerSession key={props.chat?.id ?? ''} {...props} />;
 }
 
-function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, quotedMessage: externalQuotedMessage, onCancelQuote, onOpenGift, onOpenRedPacket, onOpenGame, onOpenPoll, onError, isWaitingForReply = false }) {
+function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, quotedMessage: externalQuotedMessage, onCancelQuote, onOpenGift, onOpenRedPacket, onOpenGame, onOpenPoll, onError,isWaitingForReply=false,archiveBlocked=false }) {
     const { t, language } = useLanguage();
     const { personas } = useChat();
+    const archiveBlockedText=language==='zh'?'本地聊天归档不可写，草稿仍保留。':'The local chat archive is not writable. Your draft is still here.';
 
     const {
         draftContent: inputValue,
@@ -128,6 +129,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
     const handleSend = (e, submittedValue = inputValue) => {
         e.preventDefault();
         if (!submittedValue.trim()) return;
+        if(archiveBlocked){onError?.(archiveBlockedText);return;}
         if (isWaitingForReply) {
             onError?.(t('wait_for_ai_reply'));
             return;
@@ -141,7 +143,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
             return;
         }
         if (result?.success !== true) {
-            onError?.(t(result?.error === 'ai_busy' ? 'wait_for_ai_reply' : 'message_send_unconfirmed'));
+            onError?.(result?.error==='chat_archive_unavailable'?archiveBlockedText:t(result?.error==='ai_busy'?'wait_for_ai_reply':'message_send_unconfirmed'));
             return;
         }
         if (clearDraft(submitted.revision)) onCancelQuote?.();
@@ -208,6 +210,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
     };
 
     const handleStickerSelect = emoji => {
+        if(archiveBlocked){onError?.(archiveBlockedText);return {success:false,error:'archive_unavailable'};}
         if (isWaitingForReply) return { success: false, error: 'ai_busy' };
         try { return onSendSticker?.(emoji); }
         catch { return { success: false, error: 'unconfirmed' }; }
@@ -326,9 +329,9 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
                         {inputValue.trim() ? (
                             <button
                                 type="submit"
-                                className={cn("composer-send-btn", isWaitingForReply && "opacity-50 cursor-not-allowed")}
+                                className={cn("composer-send-btn", (isWaitingForReply||archiveBlocked)&&"opacity-50 cursor-not-allowed")}
                                 aria-label={t('send') || 'Send'}
-                                disabled={isWaitingForReply}
+                                disabled={isWaitingForReply||archiveBlocked}
                             >
                                 <Send size={22} className="ml-0.5" />
                             </button>
@@ -340,7 +343,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
                                 onClick={() => { closeAll(); setShowPlusMenu(!showPlusMenu); }}
                                 aria-label={t('more') || 'More'}
                                 ref={moreButtonRef}
-                                disabled={isWaitingForReply}
+                                disabled={isWaitingForReply||archiveBlocked}
                             >
                                 <Plus size={24} />
                             </button>
@@ -357,7 +360,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
             )}
             {showStickerPicker && (
                 <div className="absolute bottom-full left-4 mb-3 z-30 animate-scale-spring">
-                    <StickerPicker aiId={headerInfo.id} onSelect={handleStickerSelect} onClose={() => setShowStickerPicker(false)} onNotice={onError} sendDisabled={isWaitingForReply} />
+                    <StickerPicker aiId={headerInfo.id} onSelect={handleStickerSelect} onClose={() => setShowStickerPicker(false)} onNotice={onError} sendDisabled={isWaitingForReply||archiveBlocked} />
                 </div>
             )}
             {showPlusMenu && (

@@ -9,6 +9,7 @@ import { useOnboarding } from '../hooks/useOnboarding';
 import KeyboardShortcutsModal from './KeyboardShortcutsModal';
 import { cloudEnabled } from '../api/cloud-adapter';
 import OnboardingTutorial from './OnboardingTutorial';
+import LocalChatArchiveNotice from '../features/chat/components/LocalChatArchiveNotice';
 
 const MessageSearchPanel = React.lazy(() => import('../features/chat/components/MessageSearchPanel'));
 const BackgroundLayer = React.lazy(() => import('../features/background/BackgroundLayer'));
@@ -17,6 +18,8 @@ export default function Layout() {
     const { t } = useLanguage();
     const location = useLocation();
     const navigate = useNavigate();
+    const archiveRoute=(!cloudEnabled()&&/^\/(?:chats\/?)?$/.test(location.pathname))||/^\/chat\/|^\/agents\/[^/]+\/?$|^\/create\/?$/.test(location.pathname);
+    const groupChatId=/^\/chat\/([^/]+)\/details\/?$/.exec(location.pathname)?.[1]??null;
     const mainRef = useRef(null);
     const prevPathRef = useRef(location.pathname);
     const [globalPanel, setGlobalPanel] = useState(null);
@@ -124,6 +127,7 @@ export default function Layout() {
                     {/* Background sheen for the main container */}
                     <div aria-hidden="true" className="hidden md:block absolute inset-0 bg-gradient-to-br from-[var(--color-bg-white)]/40 to-transparent pointer-events-none opacity-50"></div>
 
+                    {archiveRoute&&<LocalChatArchiveNotice groupChatId={groupChatId}/>}
                     <Outlet />
                 </main>
             </div>

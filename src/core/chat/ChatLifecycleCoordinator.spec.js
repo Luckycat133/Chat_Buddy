@@ -485,6 +485,7 @@ describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () =>
             storage: { set: storageSet },
             isCurrentGeneration: () => generationCurrent,
             hasConcurrentMutation: () => mutated,
+            preserveMutation:async()=>{await chatStorage.saveChats([]);return {status:'preserved_local_mutation',chats:null};},
             getCurrentChats: () => [
                 { id: 'chat-new', name: 'New', participants: ['user-me', 'ai-1'], messages: [] },
             ],

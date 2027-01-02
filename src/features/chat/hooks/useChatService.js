@@ -21,7 +21,7 @@ function getSnapshot() {
     if (!_prev ||
         _prev.chats !== next.chats ||
         _prev.personas !== next.personas ||
-        _prev.localChatGeneration!==next.localChatGeneration||_prev.localChatActionsAvailable!==next.localChatActionsAvailable||
+        _prev.localChatGeneration!==next.localChatGeneration||_prev.localChatActionsAvailable!==next.localChatActionsAvailable||_prev.localChatPersistenceStatus!==next.localChatPersistenceStatus||
         JSON.stringify(_prev.typingIndicators) !== JSON.stringify(next.typingIndicators) ||
         JSON.stringify(_prev.editingIndicators) !== JSON.stringify(next.editingIndicators) ||
         JSON.stringify(_prev.presenceMap) !== JSON.stringify(next.presenceMap) ||
@@ -42,7 +42,7 @@ function getServerSnapshot() {
     return {
         chats: [],
         personas: [],
-        localChatGeneration:0,localChatActionsAvailable:false,
+        localChatGeneration:0,localChatActionsAvailable:false,localChatPersistenceStatus:'loading',
         typingIndicators: {},
         editingIndicators: {},
         presenceMap: {},
@@ -200,6 +200,7 @@ export function useChatService() {
         }
     },[]);
 
+    const retryLocalChatSave=useCallback(()=>chatEngine.retryLocalChatSave(),[]);
     const sendMessage = useCallback((chatId, content, quotedId) => chatEngine.sendMessage(chatId, content, 'user-me', quotedId), []);
     const forwardMessage = useCallback((chatId, content) => chatEngine.forwardMessage(chatId, content), []);
     const queueLocalMessage = useCallback((chatId, content) => chatEngine.queueLocalMessage(chatId, content), []);
@@ -229,7 +230,7 @@ export function useChatService() {
 
     return {
         chats: state.chats,
-        chatsHydrated,localChatGeneration:state.localChatGeneration,localChatActionsAvailable:state.localChatActionsAvailable,
+        chatsHydrated,localChatGeneration:state.localChatGeneration,localChatActionsAvailable:state.localChatActionsAvailable,localChatPersistenceStatus:state.localChatPersistenceStatus,retryLocalChatSave,
         captureLocalChatReceipt,applyLocalChatCommand,
         typingIndicators: state.typingIndicators,
         editingIndicators: state.editingIndicators || {},

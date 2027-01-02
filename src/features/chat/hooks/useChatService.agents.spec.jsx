@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 const mocks = vi.hoisted(() => ({ getAll: vi.fn(), save: vi.fn(), delete: vi.fn(), decay: vi.fn() }));
 vi.mock('../../../core/agents/AgentStore', () => ({ agentStore: { getAllAgents: mocks.getAll, saveAgent: mocks.save, deleteAgent: mocks.delete } }));
-vi.mock('../../../services/storage/ChatStorageService', () => ({ default: { migrateFromLocalStorage: vi.fn().mockResolvedValue(), loadChats: vi.fn().mockResolvedValue(null), saveChats: vi.fn().mockResolvedValue() } }));
+vi.mock('../../../services/storage/ChatStorageService', () => ({ default: { migrateFromLocalStorage: vi.fn().mockResolvedValue(), loadChats: vi.fn().mockResolvedValue(null), saveChats:vi.fn().mockResolvedValue({status:'committed'}) } }));
 vi.mock('../../../core/memory/MemoryStore', () => ({ memoryStore: { applyDecay: mocks.decay } }));
 import { useChatService } from './useChatService';
 import { chatEngine } from '../../../core/chat/ChatEngine';

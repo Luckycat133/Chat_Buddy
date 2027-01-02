@@ -136,3 +136,14 @@ it('the poll menu transfers focus to its persistent opener and cannot cover the 
   expect(screen.queryByRole('button',{name:'poll'})).not.toBeInTheDocument();
   expect(more).toHaveFocus();
 });
+
+it('retains the text and reports the archive rather than a fictional busy AI after local write authority is withdrawn',()=>{
+  localStorage.clear();
+  const send=vi.fn(),onError=vi.fn();
+  render(<ChatComposer chat={chat} archiveBlocked onSendMessage={send} onError={onError}/>);
+  const input=screen.getByRole('textbox');fireEvent.change(input,{target:{value:'Keep unsubmitted draft'}});
+  expect(screen.getByRole('button',{name:'发送'})).toBeDisabled();
+  fireEvent.keyDown(input,{key:'Enter',code:'Enter'});
+  expect(send).not.toHaveBeenCalled();expect(input).toHaveValue('Keep unsubmitted draft');
+  expect(onError).toHaveBeenCalledWith('本地聊天归档不可写，草稿仍保留。');
+});

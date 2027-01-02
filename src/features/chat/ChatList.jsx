@@ -155,10 +155,10 @@ function EmptyState({ onCreateChat }) {
 }
 
 // ========== Context Menu Item Helper ==========
-function ContextMenuItem({ icon, label, onClick, active, colorClass = "text-[var(--color-primary)]" }) {
+function ContextMenuItem({ icon, label, onClick, active, disabled=false, colorClass = "text-[var(--color-primary)]" }) {
     return (
         <button
-            onClick={onClick}
+            onClick={onClick} disabled={disabled}
             className="w-full px-4 py-2.5 text-left text-sm flex items-center gap-3 
                 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-main)] transition-colors group"
         >
@@ -178,7 +178,7 @@ function ContextMenuItem({ icon, label, onClick, active, colorClass = "text-[var
 
 // ========== Main ChatList Component ==========
 export default function ChatList() {
-    const { chats, personas, typingIndicators, presenceMap, pinChat, markChatUnread, deleteChat } = useChat();
+    const { chats, personas, typingIndicators, presenceMap, pinChat, markChatUnread, deleteChat,localChatActionsAvailable=true,chatsHydrated=true } = useChat();
     const { friendMeta } = useFriend();
     const { t, language } = useLanguage();
     const [searchTerm, setSearchTerm] = useState('');
@@ -383,12 +383,14 @@ export default function ChatList() {
                         onClick={(e) => e.stopPropagation()}
                     >
                         <ContextMenuItem
+                            disabled={!localChatActionsAvailable||!chatsHydrated}
                             icon={<Pin size={16} />}
                             label={chats.find(c => c.id === contextMenu.chatId)?.isPinned ? t('unpin') : t('pin')}
                             active={chats.find(c => c.id === contextMenu.chatId)?.isPinned}
                             onClick={() => handlePin(contextMenu.chatId)}
                         />
                         <ContextMenuItem
+                            disabled={!localChatActionsAvailable||!chatsHydrated}
                             icon={<Circle size={16} />}
                             label={chats.find(c => c.id === contextMenu.chatId)?.isUnread ? t('mark_read') : t('mark_unread')}
                             active={chats.find(c => c.id === contextMenu.chatId)?.isUnread}
@@ -399,6 +401,7 @@ export default function ChatList() {
                         <div className="h-px bg-[var(--color-border)] my-1 mx-3 opacity-50" />
 
                         <ContextMenuItem
+                            disabled={!localChatActionsAvailable||!chatsHydrated}
                             icon={<Trash2 size={16} />}
                             label={t('delete')}
                             colorClass="text-[var(--color-danger)]"

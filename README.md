@@ -341,3 +341,5 @@ Browser-local social rewards use committed ledger receipts and share the backup 
 Browser-local Moments now use committed draft, publication and interaction receipts, coordinate with backup maintenance, and do not replay restored history as new simulated engagement.
 
 Local group details and poll creation now use one guarded local save-queue receipt, including the ordinary activity marker; unavailable older ballots remain retained without writable controls.
+
+Local chat snapshots now distinguish enqueue receipts from native transaction completion, retain unsaved edits for explicit persistence retry, and honor the authoritative older or explicitly empty archive on reload.

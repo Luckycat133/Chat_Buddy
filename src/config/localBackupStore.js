@@ -190,3 +190,28 @@ export function rollbackBackupStore(db, schema, previous, imported) {
         });
     });
 }
+
+// An explicit older chat-only archive is a patch to its own kv record, not
+// permission to clear documents, indexes or other independently owned data.
+export function replaceBackupRecord(db,schema,record,budget){
+    return transaction(db,schema,'readwrite',(store,done,guard)=>{
+        const key=schema.storeName==='kv'?'key':'id';
+        const request=store.get(record[key]);
+        request.onsuccess=guard(()=>{
+            const previous=request.result;
+            if(previous!==undefined)budget.reserve(previous,1);
+            store.put(record);done(previous);
+        });
+    });
+}
+export function rollbackBackupRecord(db,schema,previous,imported){
+    return transaction(db,schema,'readwrite',(store,_done,guard)=>{
+        const key=schema.storeName==='kv'?'key':'id',identity=imported[key];
+        const request=store.get(identity);
+        request.onsuccess=guard(()=>{
+            if(!sameImportedValue(request.result,imported))throw new Error('backup_rollback_conflict');
+            if(previous===undefined)store.delete(identity);
+            else store.put(previous);
+        });
+    });
+}

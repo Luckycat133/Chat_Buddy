@@ -10,7 +10,7 @@ import { formatChatListTime } from '../utils/formatTime';
 export default function AgentWorkspace() {
     const { agentId } = useParams();
     const navigate = useNavigate();
-    const { chats, createChat, personas, localAgentCatalog, refreshCustomAgents } = useChat();
+    const { chats, createChat, personas, localAgentCatalog, refreshCustomAgents , localChatActionsAvailable=true,chatsHydrated=true} = useChat();
     const { t, language } = useLanguage();
 
     const [selection, setSelection] = useState(null);
@@ -38,7 +38,7 @@ export default function AgentWorkspace() {
     const unavailable = !agent;
     // Handle creating a new chat
     const handleNewChat = () => {
-        if (!agent) return;
+        if (!agent||!localChatActionsAvailable||!chatsHydrated) return;
         const newId = createChat(localizedNewTopicName, [agentId], agent.avatar);
         if (newId) setSelection({ agentId, chatId: newId });
     };
@@ -98,7 +98,7 @@ export default function AgentWorkspace() {
                     </div>
 
                     {unavailable ? <p role="status" className="text-sm text-[var(--color-text-muted)]">{t('agent_history_retained')}</p> : <button
-                        type="button" onClick={handleNewChat}
+                        type="button" onClick={handleNewChat} disabled={!localChatActionsAvailable||!chatsHydrated}
                         className="w-full py-3 bg-[var(--gradient-aurora)] hover:shadow-glow-strong text-[var(--color-on-primary)] rounded-[var(--radius-lg)] font-bold flex items-center justify-center gap-2 transition-all duration-300 hover:-translate-y-0.5 active:scale-95 active:translate-y-0 text-[15px]"
                     >
                         <Plus size={20} />

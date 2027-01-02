@@ -257,7 +257,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
 
     // T05: Window-open greeting check
     useEffect(() => {
-        if (!chat?.id || chat.participants.length !== 2) return;
+        if (!chatsHydrated||!localChatActionsAvailable||!chat?.id || chat.participants.length !== 2) return;
         if (greetedChatIdRef.current === chat.id) return;
         greetedChatIdRef.current = chat.id;
 
@@ -273,7 +273,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
         }, 1000);
 
         return () => clearTimeout(timer);
-    }, [chat, personas, language, triggerGreeting]);
+    }, [chat,personas,language,triggerGreeting,chatsHydrated,localChatActionsAvailable]);
 
     useEffect(() => () => {
         if (toastTimerRef.current) {
@@ -283,10 +283,10 @@ function ChatWindowSession({ id, assistantUnavailable }) {
 
     // Opening a stale local preview must not write it over the primary history.
     useEffect(() => {
-        if (chatsHydrated && chat?.id) {
+        if (chatsHydrated&&localChatActionsAvailable&&chat?.id) {
             markMessagesAsRead(chat.id, 'user-me');
         }
-    }, [chatsHydrated, chat?.id, chat?.messages?.length, markMessagesAsRead]);
+    }, [chatsHydrated,localChatActionsAvailable,chat?.id,chat?.messages?.length,markMessagesAsRead]);
 
     // Keep bookmarked IDs in sync with bookmark storage for current chat.
     // Derived state: recompute when chat changes (avoids setState-in-effect pattern).
@@ -347,7 +347,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                 onVotePoll={handleVotePoll}
                 focusMessageId={focusedMessageId}
                 onFocusHandled={handleFocusHandled}
-                onRetryAI={missingTaskAssistant ? undefined : retryAIResponse}
+                onRetryAI={missingTaskAssistant||!chatsHydrated||!localChatActionsAvailable?undefined:retryAIResponse}
             />
 
             {missingTaskAssistant ? <p role="status" className="px-4 py-3 text-sm text-[var(--color-text-muted)] bg-[var(--color-bg-white)] border-t border-[var(--color-border)]">{t('agent_history_retained')}</p> : <ChatComposer
@@ -359,6 +359,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                 isWaitingForReply={Boolean(
                     typingIndicators?.[chat.id]?.length || editingIndicators?.[chat.id]?.length
                 )}
+                archiveBlocked={!chatsHydrated||!localChatActionsAvailable}
                 onSendMessage={(content, qId) => {
                     const result = sendMessage(chat.id, content, qId);
                     if (result?.success !== true) return result;

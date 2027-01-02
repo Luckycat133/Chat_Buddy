@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     flushPendingChatSave,
     hydrateChatsFromIndexedDB,
-    loadChatsWithMigration,
+    LocalChatArchiveSession,
     scheduleDebouncedChatSave,
 } from './ChatPersistenceStore';
 import chatStorageService from '../../services/storage/ChatStorageService.js';
 import { storage as appStorage, StorageService } from '../../services/storage/StorageService.js';
+import {withLocalBackupOperation} from '../../config/localBackupStore';
+
+const readPreview=storage=>new LocalChatArchiveSession({storage,chatStorage:{}}).preview();
 
 function createMemoryStorage(initial = {}) {
     const map = new Map(Object.entries(initial));
@@ -34,9 +37,11 @@ describe('ChatPersistenceStore', () => {
             ],
         });
 
-        const chats = loadChatsWithMigration({ storage });
-
+        const session=new LocalChatArchiveSession({storage,chatStorage:{}});
+        const chats=session.preview();
         expect(chats).toHaveLength(1);
+        expect(storage.set).not.toHaveBeenCalled();
+        session.observePrimary(null);session.synchronizeMirror(chats,null);
         expect(storage.map.get('chat-buddy-chats')).toHaveLength(1);
         expect(storage.map.get('migrations')).toEqual(
             expect.objectContaining({
@@ -66,9 +71,9 @@ describe('ChatPersistenceStore', () => {
         });
         const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
-            expect(loadChatsWithMigration({ storage })).toEqual([]);
+            expect(readPreview(storage)).toEqual([]);
             expect(items.get(key)).toBe(raw);
-            expect(loadChatsWithMigration({ storage }).map(chat => chat.id)).toEqual(['saved']);
+            expect(readPreview(storage).map(chat => chat.id)).toEqual(['saved']);
         } finally {
             quiet.mockRestore();
         }
@@ -76,7 +81,7 @@ describe('ChatPersistenceStore', () => {
 
     it('does not seed an empty canonical snapshot when no source exists', () => {
         const storage = createMemoryStorage();
-        expect(loadChatsWithMigration({ storage })).toEqual([]);
+        expect(readPreview(storage)).toEqual([]);
         expect(storage.set).not.toHaveBeenCalled();
     });
 
@@ -85,7 +90,7 @@ describe('ChatPersistenceStore', () => {
             'chat-buddy-chats': [],
             'chat-buddy:chat-buddy-chats': [{ id: 'deleted', messages: [] }],
         });
-        expect(loadChatsWithMigration({ storage })).toEqual([]);
+        expect(readPreview(storage)).toEqual([]);
         expect(storage.map.get('chat-buddy-chats')).toEqual([]);
         expect(storage.map.has('migrations')).toBe(false);
     });
@@ -114,63 +119,35 @@ describe('ChatPersistenceStore', () => {
         expect(chatStorage.loadChats).not.toHaveBeenCalled();
     });
 
-    it('preserves newer in-memory mutations when IndexedDB snapshot finishes late', async () => {
-        const storage = createMemoryStorage();
-        const latestLocal = [{ id: 'c-new', participants: ['user-me', 'ai-1'], messages: [{ id: 'm1', content: 'hi' }] }];
-        const chatStorage = {
-            migrateFromLocalStorage: vi.fn().mockResolvedValue(undefined),
-            loadChats: vi.fn().mockResolvedValue([{ id: 'c-stale', participants: ['user-me', 'ai-1'], messages: [] }]),
-            saveChats: vi.fn().mockResolvedValue(undefined),
-        };
-
-        const result = await hydrateChatsFromIndexedDB({
-            chatStorage,
-            storage,
-            isCurrentGeneration: () => true,
-            hasConcurrentMutation: () => true,
-            getCurrentChats: () => latestLocal,
-            personas: [],
-        });
-
-        expect(result.status).toBe('preserved_local_mutation');
-        expect(storage.set).toHaveBeenCalledWith('chat-buddy-chats', latestLocal);
-        expect(chatStorage.saveChats).toHaveBeenCalledWith(latestLocal);
+    it('keeps newer in-memory edits with the authority callback; an unrelated primary is not blindly replaced',async()=>{
+        const storage=createMemoryStorage(),latestLocal=[{id:'c-new',participants:['user-me','ai-1'],messages:[{id:'m1',content:'hi'}]}];
+        const oldPrimary=[{id:'c-stale',participants:['user-me','ai-1'],messages:[]}];
+        const chatStorage={migrateFromLocalStorage:vi.fn().mockResolvedValue(),loadChats:vi.fn().mockResolvedValue(oldPrimary),saveChats:vi.fn()};
+        const preserveMutation=vi.fn(()=>({status:'conflict',chats:null}));
+        const args={chatStorage,isCurrentGeneration:()=>true,hasConcurrentMutation:()=>true,getCurrentChats:()=>latestLocal,personas:[]};
+        expect(await hydrateChatsFromIndexedDB({...args,preserveMutation})).toEqual({status:'conflict',chats:null});
+        expect(preserveMutation).toHaveBeenCalledWith(oldPrimary);
+        expect(await hydrateChatsFromIndexedDB(args)).toEqual({status:'conflict',chats:null});
+        expect(chatStorage.saveChats).not.toHaveBeenCalled();expect(storage.set).not.toHaveBeenCalled();
+        expect(latestLocal[0].messages[0].content).toBe('hi');
     });
 
-    it('debounces dual-store saves and flushes pending timer on teardown', () => {
-        const storage = createMemoryStorage();
-        const chatStorage = { saveChats: vi.fn().mockResolvedValue(undefined) };
-        const chats = [{ id: 'c1' }];
-
-        const timer1 = scheduleDebouncedChatSave({
-            previousTimer: null,
-            storage,
-            chatStorage,
-            storageKey: 'chat-buddy-chats',
-            getChats: () => chats,
-        });
-        expect(storage.set).not.toHaveBeenCalled();
-
-        const flushed = flushPendingChatSave({
-            pendingTimer: timer1,
-            storage,
-            chatStorage,
-            storageKey: 'chat-buddy-chats',
-            chats,
-        });
-        expect(flushed).toBe(true);
-        expect(storage.set).toHaveBeenCalledWith('chat-buddy-chats', chats);
-
-        vi.runAllTimers();
-        expect(chatStorage.saveChats).toHaveBeenCalledTimes(1);
-        expect(chatStorage.saveChats).toHaveBeenCalledWith(chats);
+    it('debounces snapshot submission and flushes the exact pending timer once on teardown',()=>{
+        const persistSnapshot=vi.fn(),chats=[{id:'c1'}];
+        const timer=scheduleDebouncedChatSave({previousTimer:null,getChats:()=>chats,persistSnapshot});
+        expect(persistSnapshot).not.toHaveBeenCalled();
+        expect(flushPendingChatSave({pendingTimer:timer,chats,persistSnapshot})).toBe(true);
+        vi.runAllTimers();expect(persistSnapshot).toHaveBeenCalledOnce();expect(persistSnapshot).toHaveBeenCalledWith(chats);
     });
+
 });
 
 it('recovers preview and activity from valid history when a saved preview is incomplete', async () => {
     const message = { id: 'm1', senderId: 'ai-1', content: 'retained answer', timestamp: '2026-12-17T09:00:00Z' };
     const storage = createMemoryStorage();
+    const session=new LocalChatArchiveSession({storage,chatStorage:{}});
     const result = await hydrateChatsFromIndexedDB({
+        synchronizeMirror:(chats,primary)=>session.synchronizeMirror(chats,primary),
         chatStorage: {
             migrateFromLocalStorage: async () => {},
             loadChats: async () => [{
@@ -326,7 +303,9 @@ it.each([false, true])('preserves canonical mute preferences when deduping in ei
     const older = makeChat('older', '2026-12-16T00:00:00Z', { 'user-me': true, 'ai-1': true });
     const newer = makeChat('newer', '2026-12-17T00:00:00Z', { 'user-me': false });
     const storage = createMemoryStorage();
+    const session=new LocalChatArchiveSession({storage,chatStorage:{}});
     const result = await hydrateChatsFromIndexedDB({
+        synchronizeMirror:(chats,primary)=>session.synchronizeMirror(chats,primary),
         chatStorage: {
             migrateFromLocalStorage: async () => {},
             loadChats: async () => reverse ? [newer, older] : [older, newer],
@@ -347,31 +326,58 @@ it.each([false, true])('preserves canonical mute preferences when deduping in ei
 });
 
 
-it('retains teardown edits after IndexedDB hydration', async () => {
+it('retains a teardown snapshot after its actual admitted primary commit and later hydration',async()=>{
     vi.useFakeTimers();
-    try {
-        const key = 'chat-buddy-chats';
-        const old = [{ id: 'c1', name: 'Old', participants: ['user-me', 'ai-1'], messages: [] }];
-        const latest = [{ ...old[0], name: 'Renamed', messages: [
-            { id: 'm1', senderId: 'user-me', content: 'latest' },
-        ] }];
-        const storage = createMemoryStorage({ [key]: old });
-        let primary = old;
-        const chatStorage = {
-            saveChats: vi.fn(async (chats) => { primary = chats; }),
-            loadChats: async () => primary,
-            migrateFromLocalStorage: async () => {},
-        };
-        const pendingTimer = scheduleDebouncedChatSave({
-            storage, chatStorage, storageKey: key, getChats: () => latest,
-        });
-        flushPendingChatSave({ pendingTimer, storage, chatStorage, storageKey: key, chats: latest });
-        await hydrateChatsFromIndexedDB({
-            storage, chatStorage, storageKey: key, isCurrentGeneration: () => true,
-            hasConcurrentMutation: () => false, getCurrentChats: () => storage.get(key), personas: [],
-        });
-        expect(storage.get(key)[0]).toMatchObject({ name: 'Renamed', messages: [{ content: 'latest' }] });
-    } finally {
-        vi.useRealTimers();
-    }
+    try{
+        const key='chat-buddy-chats',old=[{id:'c1',name:'Old',participants:['user-me','ai-1'],messages:[]}];
+        const latest=[{...old[0],name:'Renamed',messages:[{id:'m1',senderId:'user-me',content:'latest'}]}];
+        const storage=createMemoryStorage({[key]:old});let primary=old;
+        const chatStorage={saveChats:vi.fn(async(chats,{expected})=>{expect(expected).toEqual(old);primary=chats;return {status:'committed'};}),loadChats:async()=>primary,migrateFromLocalStorage:async()=>{}};
+        const session=new LocalChatArchiveSession({storage,chatStorage});session.observePrimary(old);
+        let commit;const persistSnapshot=chats=>{commit=session.commit(chats);};
+        const timer=scheduleDebouncedChatSave({getChats:()=>latest,persistSnapshot});
+        expect(flushPendingChatSave({pendingTimer:timer,chats:latest,persistSnapshot})).toBe(true);
+        await commit;vi.runAllTimers();expect(chatStorage.saveChats).toHaveBeenCalledOnce();
+        const hydrated=await hydrateChatsFromIndexedDB({chatStorage,isCurrentGeneration:()=>true,hasConcurrentMutation:()=>false,getCurrentChats:()=>[],personas:[]});
+        expect(hydrated.chats[0]).toMatchObject({name:'Renamed',messages:[{content:'latest'}]});
+        expect(storage.get(key)[0]).toMatchObject({name:'Renamed',messages:[{content:'latest'}]});
+    }finally{vi.useRealTimers();}
+});
+
+
+describe('admitted local archive commits',()=>{
+    it('holds the native maintenance admission until the primary transaction settles and only then writes the mirror',async()=>{
+        const old=[{id:'old'}],next=[{id:'new'}],storage=createMemoryStorage({'chat-buddy-chats':old});
+        let complete;const saveChats=vi.fn(()=>new Promise(resolve=>{complete=resolve;}));
+        const session=new LocalChatArchiveSession({storage,chatStorage:{saveChats}});session.observePrimary(old);
+        const pending=session.commit(next);
+        await vi.waitFor(()=>expect(saveChats).toHaveBeenCalledOnce());
+        expect(storage.set).not.toHaveBeenCalled();
+        await expect(withLocalBackupOperation(()=>{})).rejects.toThrow('local_data_busy');
+        complete({status:'committed'});await pending;
+        expect(storage.map.get('chat-buddy-chats')).toEqual(next);
+        expect(await withLocalBackupOperation(()=>42)).toBe(42);
+    });
+    it('a native primary success is not a mirror failure or a retryable resend',async()=>{
+        const old=[{id:'old'}],next=[{id:'new'}],storage=createMemoryStorage({'chat-buddy-chats':old});
+        storage.set.mockImplementation(()=>{});const saveChats=vi.fn().mockResolvedValue({status:'committed'});
+        const session=new LocalChatArchiveSession({storage,chatStorage:{saveChats}});session.observePrimary(old);
+        await session.commit(next);expect(session.expected).toEqual(next);expect(session.mirrorRetained).toBe(true);expect(storage.map.get('chat-buddy-chats')).toEqual(old);
+        expect(saveChats).toHaveBeenCalledOnce();
+    });
+    it('uses the existing mirror only when native storage is genuinely absent and verifies the fallback write',async()=>{
+        const old=[{id:'old'}],next=[{id:'new'}],storage=createMemoryStorage({'chat-buddy-chats':old}),saveChats=vi.fn().mockResolvedValue({status:'fallback'});
+        const session=new LocalChatArchiveSession({storage,chatStorage:{saveChats}});session.observePrimary(null);
+        await session.commit(next);expect(storage.map.get('chat-buddy-chats')).toEqual(next);
+        storage.set.mockImplementation(()=>{});
+        await expect(session.commit([{id:'later'}])).rejects.toThrow('chat_storage_unavailable');
+        expect(storage.map.get('chat-buddy-chats')).toEqual(next);
+    });
+    it('does not turn a retained divergent mirror into a writable fallback or overwrite it after a primary commit',async()=>{
+        const old=[{id:'old'}],primary=[{id:'authoritative'}],next=[{id:'new'}];
+        const storage=createMemoryStorage({'chat-buddy-chats':old}),saveChats=vi.fn().mockResolvedValueOnce({status:'committed'}).mockResolvedValueOnce({status:'fallback'});
+        const session=new LocalChatArchiveSession({storage,chatStorage:{saveChats}});session.observePrimary(primary);session.synchronizeMirror(primary,primary);
+        await session.commit(next);expect(storage.map.get('chat-buddy-chats')).toEqual(old);
+        await expect(session.commit([{id:'later'}])).rejects.toThrow('chat_storage_unavailable');expect(storage.map.get('chat-buddy-chats')).toEqual(old);
+    });
 });

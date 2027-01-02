@@ -7,7 +7,7 @@ import { cn } from '../../utils/cn';
 
 export default function CreateChat() {
     const navigate = useNavigate();
-    const { personas, createChat } = useChat();
+    const { personas, createChat,localChatActionsAvailable=true,chatsHydrated=true } = useChat();
     const { t, language } = useLanguage();
     const [selectedIds, setSelectedIds] = useState([]);
     const [groupName, setGroupName] = useState('');
@@ -22,7 +22,7 @@ export default function CreateChat() {
     };
 
     const handleCreate = () => {
-        if (selectedIds.length === 0) return;
+        if (selectedIds.length === 0||!localChatActionsAvailable||!chatsHydrated) return;
 
         let finalName = groupName;
         if (!finalName) {
@@ -39,7 +39,7 @@ export default function CreateChat() {
         }
 
         const newChatId = createChat(finalName, selectedIds);
-        navigate(`/chat/${newChatId}`);
+        if(newChatId)navigate(`/chat/${newChatId}`);
     };
 
     const filteredPersonas = personas.filter(p => {
@@ -58,7 +58,7 @@ export default function CreateChat() {
                 <button
                     type="button"
                     onClick={handleCreate}
-                    disabled={selectedIds.length === 0}
+                    disabled={selectedIds.length===0||!localChatActionsAvailable||!chatsHydrated}
                     className={cn(
                         "min-h-11 px-2 text-[16px] font-medium",
                         selectedIds.length > 0 ? "text-[var(--color-primary)]" : "text-[var(--color-text-muted)]"
