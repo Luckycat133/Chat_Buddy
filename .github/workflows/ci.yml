@@ -103,6 +103,13 @@ jobs:
           cache: 'npm'
       - run: npm ci --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
+      - name: Verify local friend data using the default production web build
+        env:
+          VITE_USE_CLOUD: 'false'
+          VITE_CLOUD_BASE_URL: 'http://127.0.0.1:8080'
+        run: |
+          npm run build
+          npx playwright test --project=chromium e2e/local-friend-data.spec.js
       - name: Verify migration and upgrade on PostgreSQL
         env:
           MIGRATION_TEST_DATABASE_URL: postgres://chat_buddy:chat_buddy@127.0.0.1:5432/chat_buddy

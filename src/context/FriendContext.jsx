@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useCallback, useMemo } from 'react';
-import { useLocalStorage } from '../hooks/useLocalStorage';
+import React, { createContext, useContext, useCallback, useMemo, useEffect, useState } from 'react';
+import { ACTIVITY_TYPES, getProjectedMeta, mutateFriendData, readFriendDataSnapshot } from '../services/storage/friendDataStore';
+import { FRIEND_DATA_KEY, FRIEND_DATA_CHANGE, FRIEND_DATA_CHANNEL, receiveFriendDataChange } from '../services/storage/friendDataAuthority';
 
 const FriendContext = createContext();
 
@@ -9,12 +10,6 @@ export const useFriend = () => {
     if (!context) throw new Error('useFriend must be used within a FriendProvider');
     return context;
 };
-
-// Default groups
-const DEFAULT_GROUPS = [
-    { id: 'group-anime', name: '二次元', name_en: 'Anime', color: '#FF6B9D', icon: '🌸' },
-    { id: 'group-study', name: '学习伙伴', name_en: 'Study Buddies', color: '#4ECDC4', icon: '📚' }
-];
 
 // Default signatures for AI friends (used when no custom signature)
 const DEFAULT_SIGNATURES = {
@@ -39,194 +34,100 @@ const DEFAULT_SIGNATURES = {
     'agent-pixel': { en: 'Creating visual magic 🎨', zh: '创造视觉魔法 🎨' }
 };
 
-// Activity types for interaction records
-const ACTIVITY_TYPES = {
-    VIEWED_MOMENT: { en: 'viewed your moment', zh: '查看了你的动态' },
-    SENT_GIFT: { en: 'sent you a gift', zh: '送了你一份礼物' },
-    CHATTED: { en: 'had a chat with you', zh: '和你聊了天' },
-    LIKED_MOMENT: { en: 'liked your moment', zh: '赞了你的动态' },
-    COMMENTED: { en: 'commented on your moment', zh: '评论了你的动态' },
-    MENTIONED: { en: 'mentioned you', zh: '提到了你' }
-};
-
-const DEFAULT_FRIEND_DATA = {
-    groups: DEFAULT_GROUPS,
-    friendMeta: {},
-    interactions: {}
-};
+const UNREADABLE_VIEW = Object.freeze({ groups: [], friendMeta: {}, interactions: {} });
+function readState() {
+    try { return { snapshot: readFriendDataSnapshot(), friendDataReadFailed: false }; }
+    catch { return { snapshot: null, friendDataReadFailed: true }; }
+}
 
 export const FriendProvider = ({ children }) => {
-    const [friendData, setFriendData] = useLocalStorage('chat-buddy-friend-data', DEFAULT_FRIEND_DATA);
+    const [{ snapshot, friendDataReadFailed }, publish] = useState(readState);
+    const view = snapshot?.view || UNREADABLE_VIEW;
+    const { groups, friendMeta, interactions, unavailableGroups, hasRetainedIssues } = view;
+    const retryFriendDataRead = useCallback(() => {
+        const state = readState();
+        publish(state);
+        return state.snapshot;
+    }, []);
 
-    // Ensure groups and friendMeta exist (memoized to prevent dependency churn)
-    const groups = friendData.groups || DEFAULT_GROUPS;
-    const friendMeta = useMemo(() => friendData.friendMeta || {}, [friendData.friendMeta]);
-
-    // ========== Group Management ==========
-
-    // Add new group
-    const addGroup = useCallback((name, name_en, color, icon) => {
-        const newGroup = {
-            id: `group-${Date.now()}`,
-            name,
-            name_en: name_en || name,
-            color: color || '#808080',
-            icon: icon || '📁'
+    useEffect(() => {
+        const refresh = () => retryFriendDataRead();
+        const storageChanged = event => { if (event.key === FRIEND_DATA_KEY || event.key === null) refresh(); };
+        const visible = () => { if (!document.hidden) refresh(); };
+        globalThis.addEventListener(FRIEND_DATA_CHANGE, refresh);
+        globalThis.addEventListener('storage', storageChanged);
+        globalThis.addEventListener('focus', refresh);
+        document.addEventListener('visibilitychange', visible);
+        let channel;
+        try {
+            if (typeof BroadcastChannel === 'function') {
+                channel = new BroadcastChannel(FRIEND_DATA_CHANNEL);
+                channel.onmessage = event => { if (receiveFriendDataChange(event.data)) refresh(); };
+            }
+        } catch { /* native storage events and focus refresh still work */ }
+        return () => {
+            globalThis.removeEventListener(FRIEND_DATA_CHANGE, refresh);
+            globalThis.removeEventListener('storage', storageChanged);
+            globalThis.removeEventListener('focus', refresh);
+            document.removeEventListener('visibilitychange', visible);
+            channel?.close();
         };
-        setFriendData(prev => ({
-            ...prev,
-            groups: [...(prev.groups || DEFAULT_GROUPS), newGroup]
-        }));
-        return newGroup.id;
-    }, [setFriendData]);
+    }, [retryFriendDataRead]);
 
-    // Update group
-    const updateGroup = useCallback((groupId, updates) => {
-        setFriendData(prev => ({
-            ...prev,
-            groups: (prev.groups || DEFAULT_GROUPS).map(g =>
-                g.id === groupId ? { ...g, ...updates } : g
-            )
-        }));
-    }, [setFriendData]);
+    // All commands return durable receipts. Forms may pass the snapshot they
+    // opened with and cancel a pending native lock on unmount or cancellation.
+    const submit = useCallback((operation, opened = snapshot, signal) =>
+        mutateFriendData(opened, operation, signal), [snapshot]);
+    const addGroup = useCallback((name, name_en, color, icon, opened, signal) =>
+        submit({ kind: 'addGroup', fields: { name, name_en: name_en || name, color: color || '#808080', icon: icon || '📁' } }, opened, signal), [submit]);
+    const updateGroup = useCallback((id, fields, opened, signal) =>
+        submit({ kind: 'updateGroup', id, fields }, opened, signal), [submit]);
+    const deleteGroup = useCallback((id, opened, signal) =>
+        submit({ kind: 'deleteGroup', id }, opened, signal), [submit]);
+    const toggleStar = useCallback((id, opened, signal) =>
+        submit({ kind: 'meta', id, field: 'starred', toggle: true }, opened, signal), [submit]);
+    const setStarred = useCallback((id, value, opened, signal) =>
+        submit({ kind: 'meta', id, field: 'starred', value }, opened, signal), [submit]);
+    const togglePinned = useCallback((id, opened, signal) =>
+        submit({ kind: 'meta', id, field: 'pinned', toggle: true }, opened, signal), [submit]);
+    const setRemark = useCallback((id, remark, opened, signal) =>
+        submit({ kind: 'meta', id, field: 'remark', value: typeof remark === 'string' ? remark.slice(0, 20) : remark }, opened, signal), [submit]);
+    const setSignature = useCallback((id, signature, opened, signal) =>
+        submit({ kind: 'meta', id, field: 'signature', value: typeof signature === 'string' ? signature.slice(0, 50) : signature }, opened, signal), [submit]);
+    const setFriendGroup = useCallback((id, groupId, opened, signal) =>
+        submit({ kind: 'meta', id, field: 'groupId', value: groupId }, opened, signal), [submit]);
+    const recordInteraction = useCallback((id, type, opened, signal) =>
+        submit({ kind: 'interaction', id, type }, opened, signal), [submit]);
 
-    // Delete group (moves friends to ungrouped)
-    const deleteGroup = useCallback((groupId) => {
-        setFriendData(prev => {
-            // Remove group
-            const newGroups = (prev.groups || DEFAULT_GROUPS).filter(g => g.id !== groupId);
-
-            // Unassign friends from this group
-            const newFriendMeta = { ...prev.friendMeta };
-            Object.keys(newFriendMeta).forEach(friendId => {
-                if (newFriendMeta[friendId]?.groupId === groupId) {
-                    newFriendMeta[friendId] = { ...newFriendMeta[friendId], groupId: null };
-                }
-            });
-
-            return {
-                ...prev,
-                groups: newGroups,
-                friendMeta: newFriendMeta
-            };
-        });
-    }, [setFriendData]);
-
-    // ========== Friend Metadata ==========
-
-    // Get friend metadata
-    const getFriendMeta = useCallback((friendId) => {
-        return friendMeta[friendId] || { starred: false, groupId: null, remark: '', pinned: false };
-    }, [friendMeta]);
-
-    const updateFriendMeta = useCallback((friendId, patch) => {
-        setFriendData(prev => {
-            const current = prev.friendMeta?.[friendId] || {};
-            return {
-                ...prev,
-                friendMeta: { ...prev.friendMeta, [friendId]: { ...current, ...patch(current) } }
-            };
-        });
-    }, [setFriendData]);
-
-    const toggleStar = useCallback(friendId => {
-        updateFriendMeta(friendId, current => ({ starred: !current.starred }));
-    }, [updateFriendMeta]);
-
-    const togglePinned = useCallback(friendId => {
-        updateFriendMeta(friendId, current => ({ pinned: !current.pinned }));
-    }, [updateFriendMeta]);
-
-    const setRemark = useCallback((friendId, remark) => {
-        updateFriendMeta(friendId, () => ({ remark: remark.slice(0, 20) }));
-    }, [updateFriendMeta]);
-
-    const setFriendGroup = useCallback((friendId, groupId) => {
-        updateFriendMeta(friendId, () => ({ groupId }));
-    }, [updateFriendMeta]);
-
-    // Get display name (remark or original name)
+    const getFriendMeta = useCallback(friendId => getProjectedMeta(view, friendId), [view]);
     const getDisplayName = useCallback((friend, language = 'en') => {
-        const meta = friendMeta[friend.id];
-        if (meta?.remark) return meta.remark;
-        return language === 'zh' ? (friend.name_zh || friend.name) : friend.name;
-    }, [friendMeta]);
-
-    // Get group for friend
-    const getFriendGroup = useCallback((friendId) => {
-        const meta = friendMeta[friendId];
-        if (!meta?.groupId) return null;
-        return groups.find(g => g.id === meta.groupId) || null;
-    }, [friendMeta, groups]);
-
-    // Get friends in a group
-    const getFriendsInGroup = useCallback((groupId, allFriends) => {
-        return allFriends.filter(f => {
-            const meta = friendMeta[f.id];
-            return meta?.groupId === groupId;
-        });
-    }, [friendMeta]);
-
-    // Get starred friends
-    const getStarredFriends = useCallback((allFriends) => {
-        return allFriends.filter(f => friendMeta[f.id]?.starred);
-    }, [friendMeta]);
-
-    // Get ungrouped friends
-    const getUngroupedFriends = useCallback((allFriends) => {
-        return allFriends.filter(f => {
-            const meta = friendMeta[f.id];
-            return !meta?.groupId;
-        });
-    }, [friendMeta]);
-
-    // ========== Signature System ==========
-
+        const remark = getFriendMeta(friend.id).remark;
+        return remark || (language === 'zh' ? (friend.name_zh || friend.name) : friend.name) || '';
+    }, [getFriendMeta]);
+    const getFriendGroup = useCallback(friendId => {
+        const groupId = getFriendMeta(friendId).groupId;
+        return groups.find(group => group.id === groupId) || null;
+    }, [getFriendMeta, groups]);
+    const getFriendsInGroup = useCallback((groupId, allFriends) =>
+        allFriends.filter(friend => getFriendMeta(friend.id).groupId === groupId), [getFriendMeta]);
+    const getStarredFriends = useCallback(allFriends =>
+        allFriends.filter(friend => getFriendMeta(friend.id).starred), [getFriendMeta]);
+    const getUngroupedFriends = useCallback(allFriends =>
+        allFriends.filter(friend => !getFriendMeta(friend.id).groupId), [getFriendMeta]);
     const getSignature = useCallback((friendId, language = 'en') => {
-        const meta = friendMeta[friendId];
-        if (meta?.signature) return meta.signature;
-        const defaultSig = DEFAULT_SIGNATURES[friendId];
+        const signature = getFriendMeta(friendId).signature;
+        if (signature) return signature;
+        const defaultSig = Object.hasOwn(DEFAULT_SIGNATURES, friendId) ? DEFAULT_SIGNATURES[friendId] : null;
         if (defaultSig) return language === 'zh' ? defaultSig.zh : defaultSig.en;
         return language === 'zh' ? '这个AI很神秘，什么都没写~' : 'This AI is mysterious...';
-    }, [friendMeta]);
-
-    const setSignature = useCallback((friendId, signature) => {
-        updateFriendMeta(friendId, () => ({ signature: signature.slice(0, 50) }));
-    }, [updateFriendMeta]);
-
-    // ========== Interaction Records ==========
-
-    const interactions = useMemo(() => friendData.interactions || {}, [friendData.interactions]);
-
-    const recordInteraction = useCallback((friendId, activityType) => {
-        const activity = ACTIVITY_TYPES[activityType];
-        if (!activity) return;
-
-        setFriendData(prev => {
-            const currentInteractions = prev.interactions || {};
-            const friendInteractions = currentInteractions[friendId] || [];
-            return {
-                ...prev,
-                interactions: {
-                    ...currentInteractions,
-                    [friendId]: [
-                        {
-                            type: activityType,
-                            timestamp: new Date().toISOString()
-                        },
-                        ...friendInteractions.slice(0, 9)
-                    ]
-                }
-            };
-        });
-    }, [setFriendData]);
+    }, [getFriendMeta]);
 
     const getRecentActivity = useCallback((friendId, language = 'en') => {
-        const friendInteractions = interactions[friendId] || [];
+        const friendInteractions = Object.hasOwn(interactions, friendId) ? interactions[friendId] : [];
         if (friendInteractions.length === 0) return null;
 
         const latest = friendInteractions[0];
-        const activity = ACTIVITY_TYPES[latest.type];
+        const activity = Object.hasOwn(ACTIVITY_TYPES, latest.type) ? ACTIVITY_TYPES[latest.type] : null;
         if (!activity) return null;
 
         const timestamp = new Date(latest.timestamp);
@@ -258,39 +159,19 @@ export const FriendProvider = ({ children }) => {
         };
     }, [interactions]);
 
-    const getFriendSubtitle = useCallback((friendId, language = 'en') => {
-        const signature = getSignature(friendId, language);
-        const activity = getRecentActivity(friendId, language);
-        return { signature, recentActivity: activity };
-    }, [getSignature, getRecentActivity]);
+    const getFriendSubtitle = useCallback((friendId, language = 'en') => ({
+        signature: getSignature(friendId, language), recentActivity: getRecentActivity(friendId, language),
+    }), [getSignature, getRecentActivity]);
 
-    const value = {
-        groups,
-        friendMeta,
-        interactions,
-        addGroup,
-        updateGroup,
-        deleteGroup,
-        getFriendMeta,
-        toggleStar,
-        setRemark,
-        setFriendGroup,
-        togglePinned,
-        getDisplayName,
-        getFriendGroup,
-        getFriendsInGroup,
-        getStarredFriends,
-        getUngroupedFriends,
-        getSignature,
-        setSignature,
-        recordInteraction,
-        getRecentActivity,
-        getFriendSubtitle
-    };
-
-    return (
-        <FriendContext.Provider value={value}>
-            {children}
-        </FriendContext.Provider>
-    );
+    const value = useMemo(() => ({
+        friendSnapshot: snapshot, friendDataReadFailed, retryFriendDataRead, unavailableGroups, hasRetainedIssues,
+        groups, friendMeta, interactions, addGroup, updateGroup, deleteGroup,
+        getFriendMeta, toggleStar, setStarred, setRemark, setFriendGroup, togglePinned,
+        getDisplayName, getFriendGroup, getFriendsInGroup, getStarredFriends, getUngroupedFriends,
+        getSignature, setSignature, recordInteraction, getRecentActivity, getFriendSubtitle,
+    }), [snapshot, friendDataReadFailed, retryFriendDataRead, unavailableGroups, hasRetainedIssues, groups, friendMeta, interactions,
+        addGroup, updateGroup, deleteGroup, getFriendMeta, toggleStar, setStarred, setRemark, setFriendGroup, togglePinned,
+        getDisplayName, getFriendGroup, getFriendsInGroup, getStarredFriends, getUngroupedFriends,
+        getSignature, setSignature, recordInteraction, getRecentActivity, getFriendSubtitle]);
+    return <FriendContext.Provider value={value}>{children}</FriendContext.Provider>;
 };

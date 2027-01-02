@@ -203,6 +203,7 @@ npm run dev
 
 ### Settings
 
+- **Browser-local friends**: groups, remarks and stars are browser-local; remarks require Save, and group changes preserve existing metadata and old backup records. Hosted Contacts is separate.
 - **Browser-local profile**: nickname, signature and avatar are saved together only when Save confirms. This profile is not your hosted account; existing avatar bytes or references stay in the Web backup.
 - **Language**: Switch between English and Chinese
 - **Theme**: Macaroon Orange (default)

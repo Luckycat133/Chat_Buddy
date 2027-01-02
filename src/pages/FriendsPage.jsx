@@ -20,12 +20,15 @@ export default function FriendsPage() {
 function LegacyFriendsPage() {
     const navigate = useNavigate();
     const { personas, addPersona } = useChat();
-    const { groups, getFriendMeta, getDisplayName, getStarredFriends, getFriendsInGroup, getFriendSubtitle } = useFriend();
+    const { groups, getFriendMeta, getDisplayName, getStarredFriends, getFriendsInGroup, getFriendSubtitle, friendDataReadFailed, retryFriendDataRead, hasRetainedIssues } = useFriend();
     const { t, language } = useLanguage();
 
     const [searchTerm, setSearchTerm] = useState('');
     const [searchFocused, setSearchFocused] = useState(false);
-    const [activeFilter, setActiveFilter] = useState('all'); // 'all', 'starred', or group id
+    const [filter, setActiveFilter] = useState({ kind: 'all' });
+    // A group filter belongs to the live group catalog, not a dangling ID.
+    // Keep special filters separate from arbitrary retained group identities.
+    const activeFilter = filter.kind === 'group' && !groups.some(group => group.id === filter.id) ? { kind: 'all' } : filter;
     const [selectedFriend, setSelectedFriend] = useState(null);
     const [isLoading, setIsLoading] = useState(true);
     const [showCreator, setShowCreator] = useState(false);
@@ -50,10 +53,10 @@ function LegacyFriendsPage() {
         }
 
         // Apply category filter
-        if (activeFilter === 'starred') {
+        if (activeFilter.kind === 'starred') {
             filtered = getStarredFriends(filtered);
-        } else if (activeFilter !== 'all') {
-            filtered = getFriendsInGroup(activeFilter, filtered);
+        } else if (activeFilter.kind === 'group') {
+            filtered = getFriendsInGroup(activeFilter.id, filtered);
         }
 
         // Sort: starred first, then alphabetically
@@ -153,17 +156,22 @@ function LegacyFriendsPage() {
                     </div>
                 </div>
 
+                {hasRetainedIssues && <p role="status" className="text-sm text-[var(--color-text-muted)]">{t('friend_data_retained_notice')}</p>}
+                {friendDataReadFailed && <div role="alert" className="card p-3">
+                    <p>{t('friend_data_read_failed')}</p>
+                    <button type="button" onClick={retryFriendDataRead} className="text-[var(--color-primary)]">{t('friend_data_reload')}</button>
+                </div>}
                 {/* Filter Tabs - Premium Pills */}
                 <div className="flex gap-2 py-2 overflow-x-auto scrollbar-hide px-1 animate-fade-slide-up" style={{ animationDelay: '150ms' }}>
                     <FilterTab
-                        active={activeFilter === 'all'}
-                        onClick={() => setActiveFilter('all')}
+                        active={activeFilter.kind === 'all'}
+                        onClick={() => setActiveFilter({ kind: 'all' })}
                         label={t('all_friends') || 'All'}
                         count={personas.length}
                     />
                     <FilterTab
-                        active={activeFilter === 'starred'}
-                        onClick={() => setActiveFilter('starred')}
+                        active={activeFilter.kind === 'starred'}
+                        onClick={() => setActiveFilter({ kind: 'starred' })}
                         label={<><Star size={14} className="inline mr-1" />{t('starred_friends') || 'Starred'}</>}
                         count={starredCount}
                         highlight
@@ -171,8 +179,8 @@ function LegacyFriendsPage() {
                     {groups.map(group => (
                         <FilterTab
                             key={group.id}
-                            active={activeFilter === group.id}
-                            onClick={() => setActiveFilter(group.id)}
+                            active={activeFilter.kind === 'group' && activeFilter.id === group.id}
+                            onClick={() => setActiveFilter({ kind: 'group', id: group.id })}
                             label={<><span className="mr-1">{group.icon}</span>{language === 'zh' ? group.name : group.name_en}</>}
                             count={getFriendsInGroup(group.id, personas).length}
                             color={group.color}
@@ -277,6 +285,7 @@ function LegacyFriendsPage() {
             {/* Friend Detail Modal */}
             {selectedFriend && (
                 <FriendDetail
+                    key={selectedFriend.id}
                     friend={selectedFriend}
                     onClose={() => setSelectedFriend(null)}
                 />
@@ -298,6 +307,7 @@ function FilterTab({ active, onClick, label, count, highlight, color }) {
         <button
             type="button"
             onClick={onClick}
+            aria-pressed={active}
             className={cn(
                 "min-h-11 px-4 py-2 rounded-xl text-[13px] font-semibold whitespace-nowrap flex items-center gap-1.5",
                 "transition-all duration-300 shadow-sm border",

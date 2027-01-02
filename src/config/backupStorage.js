@@ -12,6 +12,7 @@ import { BOOKMARKS_KEY, LEGACY_BOOKMARKS_KEY, notifyBookmarksChanged } from '../
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
 import { invalidateLocalSpeech } from '../services/speechAuthority.js';
 import { PROFILE_KEY, notifyProfileChanged } from '../services/storage/profileAuthority.js';
+import { FRIEND_DATA_KEY, notifyFriendDataChanged } from '../services/storage/friendDataAuthority.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
 const ENV_OVERRIDE_STORAGE_SLOT = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
@@ -278,7 +279,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); } });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); notifyFriendDataChanged(true); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -433,7 +434,7 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false;
+    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false, touchesFriendData = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') return importPortablePreferences(data);
@@ -447,7 +448,8 @@ export function importData(file, onImportSessionReset) {
         touchesMemories = Array.isArray(indexedDBData?.[memoryStoreSchema.dbName]?.[memoryStoreSchema.storeName]);
         touchesBookmarks = Object.hasOwn(localStorageData, BOOKMARKS_KEY);
         touchesProfile = Object.hasOwn(localStorageData, PROFILE_KEY);
+        touchesFriendData = Object.hasOwn(localStorageData, FRIEND_DATA_KEY);
         invalidateLocalSpeech();
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); if (touchesFriendData) notifyFriendDataChanged(true); });
 }

@@ -909,3 +909,10 @@ existing onboarding write invariants remain unchanged.
 Both avatar pickers share the abortable FileReader/Image pipeline; crop serializes only after synchronously drawing the actual decoded image, with centered bounds matching the visible zoom. Encoded budgets remain 2 MiB (quick) and 5 MiB (advanced); decoded raster pixel count is bounded. Presets/close/reselection cancel old decodes; errors are visible and retry is explicit. No microphone, camera, external upload or provider request is added.
 
 `e2e/local-profile.spec.js` uses disposable browser profile data, native canvas-generated color bands and actual Web Locks; its hosted Moments self-projection case uses the disposable PostgreSQL/server fixture.
+
+
+### Browser-local friend data
+
+`friendDataStore.js` projects display-safe groups, metadata and activity history without migrating the original key. Explicit mutations re-read the current record under the existing shared maintenance permit and a friend-specific Web Lock. Group and remark draft fields are compared to their initial snapshot; disjoint edits merge, conflicting or replaced records fail with the draft retained. New groups use distinct IDs; deletion and member unassignment share one write. Same-origin native storage events, local notifications, identifier-free BroadcastChannel notices and focus/visibility refresh keep the views current. A queued lock is aborted when its form or route closes. Without Web Locks only same-tab serialization is guaranteed; cross-tab replacement notices are asynchronous, so the raw field/record checks also execute at commit.
+
+Run `npm run build` in default local mode, then `CI=true npx playwright test --project=chromium e2e/local-friend-data.spec.js`. It runs separately from the hosted build, exercising real localStorage, native Web Locks, old backup restore and stale form cancellation with synthetic data. The separate existing hosted Contacts acceptance continues to verify that local groups and private remarks are not hosted contact state.
