@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { X, Image as ImageIcon, MapPin, Eye, ChevronDown, Check } from 'lucide-react';
 import { useMoments } from '../context/MomentsContext';
 import { useUser } from '../../../context/UserContext';
+import ProfileAvatar from '../../../components/ProfileAvatar';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
@@ -42,6 +43,7 @@ function PostComposerForm({ onClose, initialPrompt }) {
     const { createPost, draft, saveDraft, clearDraft, cloudMode, cloudReady, cloudMutating, cloudNeedsRefresh, refreshMoments } = useMoments();
     const { userProfile, getDisplayName } = useUser();
     const { t, language } = useLanguage();
+    const ownName = cloudMode ? t('you') : getDisplayName(language);
 
     const hasRestoredDraft = Boolean(draft && (draft.content || draft.images?.length > 0 || draft.location));
     const [content, setContent] = useState(() => hasRestoredDraft ? (draft.content || '') : initialPrompt);
@@ -224,17 +226,15 @@ function PostComposerForm({ onClose, initialPrompt }) {
             {/* User Info */}
             <div className="flex items-center gap-3 p-4">
                 <div className="w-10 h-10 rounded-full overflow-hidden bg-[var(--color-primary)]">
-                    {userProfile.avatar ? (
-                        <img src={userProfile.avatar} alt="You" className="w-full h-full object-cover" />
-                    ) : (
+                    <ProfileAvatar src={cloudMode ? null : userProfile.avatar} alt={ownName} fallback={
                         <div className="w-full h-full flex items-center justify-center text-white font-bold">
-                            {getDisplayName(language).charAt(0).toUpperCase()}
+                            {ownName.charAt(0).toUpperCase()}
                         </div>
-                    )}
+                    } />
                 </div>
                 <div className="flex flex-col">
                     <span className="font-medium text-[var(--color-text-main)]">
-                        {getDisplayName(language)}
+                        {ownName}
                     </span>
                     {/* Visibility Selector */}
                     <button

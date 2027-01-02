@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useRef, useCallback, useMe
 import { useChatService } from '../hooks/useChatService';
 import { useSocial } from '../../../context/SocialContext';
 import { useLanguage } from '../../../context/LanguageContext';
+import { useOptionalUser } from '../../../context/UserContext';
+import { localChatAvatar } from '../../../services/storage/profileStore';
 import { chatEngine } from '../../../core/chat/ChatEngine';
 
 // Facade Context for backward compatibility
@@ -31,6 +33,12 @@ export const ChatProvider = ({ children }) => {
     const service = useChatService();
     const { addChatIntimacy, getIntimacyLevel, getIntimacy } = useSocial();
     const { resolvedAiLanguage, language } = useLanguage();
+    const profile = useOptionalUser();
+    const profileName = profile?.getDisplayName(language) || (language === 'zh' ? '你' : 'You');
+    const profileAvatar = localChatAvatar(profile?.userProfile.avatar);
+    // The local sender ID is fixed by the local chat engine, never by a
+    // profile imported from another device or a hosted actor.
+    const currentUser = useMemo(() => ({ id: 'user-me', name: profileName, avatar: profileAvatar }), [profileName, profileAvatar]);
 
     // Compatibility Refs (some old components might rely on refs for async closures)
     // We mock them or link them to current state if absolutely necessary
@@ -84,10 +92,11 @@ export const ChatProvider = ({ children }) => {
     // Our service does exactly that, so we can pass it directly.
     const contextValue = useMemo(() => ({
         ...service,
+        currentUser,
         // Legacy props that were part of state providers
         chatsRef,
         scheduledMessagesRef
-    }), [service, chatsRef, scheduledMessagesRef]);
+    }), [service, currentUser, chatsRef, scheduledMessagesRef]);
 
     return (
         <ChatContext.Provider value={contextValue}>

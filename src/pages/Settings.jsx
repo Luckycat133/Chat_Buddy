@@ -4,6 +4,7 @@ import React, { useState, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { useUser } from '../context/UserContext';
+import ProfileAvatar from '../components/ProfileAvatar';
 import { useNotification } from '../context/NotificationContext';
 import { useTheme } from '../context/ThemeContext';
 import { useSocial } from '../context/SocialContext';
@@ -87,7 +88,6 @@ export default function Settings() {
     const [showLearningReport, setShowLearningReport] = useState(false);
     const [showPrivacyModal, setShowPrivacyModal] = useState(false);
     const fileInputRef = React.useRef(null);
-    const { resetProfile } = useUser();
     const memorySelectorRef = useFocusTrap(showMemorySelector, () => setShowMemorySelector(false));
     const privacyModalRef = useFocusTrap(showPrivacyModal, () => setShowPrivacyModal(false));
 
@@ -133,7 +133,6 @@ export default function Settings() {
         return runDataAction(async () => {
             try { await clearAllAppData(); }
             catch (error) { alert(t(busyError(error) ? 'local_data_busy' : 'data_clear_failed')); return; }
-            resetProfile();
             alert(t('logout_success'));
             navigate('/');
             window.location.reload();
@@ -145,7 +144,6 @@ export default function Settings() {
         return runDataAction(async () => {
             try { await clearAllAppData(); }
             catch (error) { alert(t(busyError(error) ? 'local_data_busy' : 'data_clear_failed')); return; }
-            resetProfile();
             setShowPrivacyModal(false);
             alert(t('data_cleared'));
             window.location.reload();
@@ -193,13 +191,11 @@ export default function Settings() {
                                         aria-label={`${t('profile') || 'Profile'}: ${getDisplayName(language)}`}
                                     >
                                     <div className="profile-avatar mb-4">
-                                        {userProfile.avatar ? (
-                                            <img src={userProfile.avatar} alt="Avatar" className="w-full h-full object-cover rounded-[var(--radius-xl)]" />
-                                        ) : (
+                                        <ProfileAvatar src={userProfile.avatar} alt={t('avatar')} imageClassName="w-full h-full object-cover rounded-[var(--radius-xl)]" fallback={
                                             <div className="w-full h-full flex items-center justify-center text-3xl font-display font-bold text-[var(--color-primary)]">
                                                 {getDisplayName(language).charAt(0).toUpperCase()}
                                             </div>
-                                        )}
+                                        } />
                                         <div className="profile-avatar-ring" />
                                     </div>
 
@@ -209,6 +205,7 @@ export default function Settings() {
                                     <p className="profile-id mb-4">
                                         ID: {userProfile.id}
                                     </p>
+                                    <p className="text-xs text-[var(--color-text-muted)]">{t('local_profile_scope')}</p>
                                     </button>
 
                                     <div className="grid grid-cols-3 gap-2 w-full">

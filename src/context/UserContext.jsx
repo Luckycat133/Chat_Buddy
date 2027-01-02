@@ -1,135 +1,93 @@
-import React, { createContext, useContext, useCallback, useMemo, useState } from 'react';
+import React, { createContext, useContext, useCallback, useEffect, useMemo, useState } from 'react';
+import { profileView, readProfileSnapshot, saveProfilePatch, resetSavedProfile } from '../services/storage/profileStore';
+import {
+    PROFILE_KEY, PROFILE_CHANGE_EVENT, PROFILE_CHANGE_CHANNEL, receiveProfileChange,
+} from '../services/storage/profileAuthority';
 
 const UserContext = createContext();
+// eslint-disable-next-line react-refresh/only-export-components
+export const useOptionalUser = () => useContext(UserContext);
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const useUser = () => {
-    const context = useContext(UserContext);
+    const context = useOptionalUser();
     if (!context) throw new Error('useUser must be used within a UserProvider');
     return context;
 };
 
-const DEFAULT_PROFILE = {
-    id: 'user-me',
-    nickname: '',
-    avatar: null,
-    signature: '',
-    createdAt: new Date().toISOString()
-};
-
-const PROFILE_KEY = 'chat-buddy-user-profile';
-
-function readProfile() {
-    const raw = window.localStorage.getItem(PROFILE_KEY);
-    if (raw === null) return DEFAULT_PROFILE;
-    const profile = JSON.parse(raw);
-    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
-        throw new Error('Invalid local profile');
-    }
-    return profile;
+function readState() {
+    try { return { snapshot: readProfileSnapshot(), profileReadFailed: false }; }
+    catch { return { snapshot: null, profileReadFailed: true }; }
 }
-
-function readProfileState() {
-    try {
-        return { userProfile: readProfile(), profileReadFailed: false };
-    } catch {
-        // A fallback for display is not an editable copy of an unread profile.
-        return { userProfile: DEFAULT_PROFILE, profileReadFailed: true };
-    }
-}
+const EMPTY_PROFILE = profileView(null);
 
 export const UserProvider = ({ children }) => {
-    const [{ userProfile, profileReadFailed }, publishProfile] = useState(readProfileState);
-    const retryProfileRead = useCallback(() => publishProfile(readProfileState()), []);
-
-    // Write once, outside React's state updater. A failed write must not publish
-    // a partial profile or cause the editor to navigate away.
-    const setUserProfile = useCallback((value) => {
-        try {
-            const next = typeof value === 'function' ? value(readProfile()) : value;
-            window.localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
-            publishProfile({ userProfile: next, profileReadFailed: false });
-            return true;
-        } catch {
-            return false;
-        }
+    const [{ snapshot, profileReadFailed }, publishProfile] = useState(readState);
+    const userProfile = snapshot?.view || EMPTY_PROFILE;
+    const retryProfileRead = useCallback(() => {
+        const result = readState();
+        publishProfile(result);
+        return result.snapshot;
     }, []);
 
-    const updateProfileDetails = useCallback((nickname, signature, opened) => {
+    useEffect(() => {
+        const refresh = () => retryProfileRead();
+        const storageChanged = event => { if (event.key === PROFILE_KEY || event.key === null) refresh(); };
+        const visible = () => { if (!document.hidden) refresh(); };
+        globalThis.addEventListener(PROFILE_CHANGE_EVENT, refresh);
+        globalThis.addEventListener('storage', storageChanged);
+        globalThis.addEventListener('focus', refresh);
+        document.addEventListener('visibilitychange', visible);
+        let channel;
+        try {
+            if (typeof BroadcastChannel === 'function') {
+                channel = new BroadcastChannel(PROFILE_CHANGE_CHANNEL);
+                channel.onmessage = event => { if (receiveProfileChange(event.data)) refresh(); };
+            }
+        } catch { /* native storage events and focus refresh still work */ }
+        return () => {
+            globalThis.removeEventListener(PROFILE_CHANGE_EVENT, refresh);
+            globalThis.removeEventListener('storage', storageChanged);
+            globalThis.removeEventListener('focus', refresh);
+            document.removeEventListener('visibilitychange', visible);
+            channel?.close();
+        };
+    }, [retryProfileRead]);
+
+    const saveProfile = useCallback((opened, changes, isCurrent, signal) => saveProfilePatch(opened, changes, isCurrent, signal), []);
+    // Legacy convenience methods still operate on the same profile record;
+    // callers now get a real asynchronous write receipt instead of optimism.
+    const updateFields = useCallback(async (changes) => {
+        try { return (await saveProfilePatch(readProfileSnapshot(), changes)).ok; }
+        catch { return false; }
+    }, []);
+    const updateProfileDetails = useCallback(async (nickname, signature, opened) => {
+        if (typeof nickname !== 'string' || !nickname.trim() || typeof signature !== 'string') return false;
+        let current;
+        try { current = readProfileSnapshot(); } catch { return false; }
         const normalized = nickname.trim().slice(0, 20);
-        if (!normalized) return false;
-        // Merge only edits made in this form, not a stale copy of the other field.
         const changes = {};
         if (!opened || (nickname !== opened.nickname && normalized !== opened.nickname)) {
+            if (opened && current.view.nickname !== opened.nickname && current.view.nickname !== normalized) return false;
             changes.nickname = normalized;
         }
-        if (!opened || signature !== opened.signature) changes.signature = signature.slice(0, 100);
-        if (!Object.keys(changes).length) {
-            const current = readProfileState();
-            if (current.profileReadFailed) return false;
-            publishProfile(current);
-            return true;
+        if (!opened || signature !== opened.signature) {
+            if (opened && current.view.signature !== opened.signature && current.view.signature !== signature) return false;
+            changes.signature = signature.slice(0, 100);
         }
-        return setUserProfile(prev => ({ ...prev, ...changes }));
-    }, [setUserProfile]);
-
-    // Update nickname
-    const updateNickname = useCallback((nickname) => {
-        const normalized = nickname.trim().slice(0, 20);
-        if (!normalized) return false;
-
-        setUserProfile(prev => ({
-            ...prev,
-            nickname: normalized // Max 20 chars
-        }));
-        return true;
-    }, [setUserProfile]);
-
-    // Update avatar (path or base64 data URL)
-    const updateAvatar = useCallback((avatar) => {
-        setUserProfile(prev => ({
-            ...prev,
-            avatar
-        }));
-    }, [setUserProfile]);
-
-    // Update signature/status
-    const updateSignature = useCallback((signature) => {
-        setUserProfile(prev => ({
-            ...prev,
-            signature: signature.slice(0, 100) // Max 100 chars
-        }));
-    }, [setUserProfile]);
-
-    // Reset profile to defaults
-    const resetProfile = useCallback(() => {
-        setUserProfile({
-            ...DEFAULT_PROFILE,
-            createdAt: new Date().toISOString()
-        });
-    }, [setUserProfile]);
-
-    // Get display name (nickname or default)
-    const getDisplayName = useCallback((language = 'en') => {
-        if (userProfile.nickname) return userProfile.nickname;
-        return language === 'zh' ? '你' : 'You';
-    }, [userProfile.nickname]);
+        return (await saveProfilePatch(current, changes)).ok;
+    }, []);
+    const updateNickname = useCallback(nickname => typeof nickname === 'string' && nickname.trim()
+        ? updateFields({ nickname: nickname.trim().slice(0, 20) }) : Promise.resolve(false), [updateFields]);
+    const updateAvatar = useCallback(avatar => updateFields({ avatar }), [updateFields]);
+    const updateSignature = useCallback(signature => typeof signature === 'string'
+        ? updateFields({ signature: signature.slice(0, 100) }) : Promise.resolve(false), [updateFields]);
+    const resetProfile = useCallback(() => resetSavedProfile(), []);
+    const getDisplayName = useCallback((language = 'en') => userProfile.nickname || (language === 'zh' ? '你' : 'You'), [userProfile.nickname]);
 
     const value = useMemo(() => ({
-        userProfile,
-        profileReadFailed,
-        retryProfileRead,
-        updateProfileDetails,
-        updateNickname,
-        updateAvatar,
-        updateSignature,
-        resetProfile,
-        getDisplayName
-    }), [userProfile, profileReadFailed, retryProfileRead, updateProfileDetails, updateNickname, updateAvatar, updateSignature, resetProfile, getDisplayName]);
-
-    return (
-        <UserContext.Provider value={value}>
-            {children}
-        </UserContext.Provider>
-    );
+        userProfile, profileSnapshot: snapshot, profileReadFailed, retryProfileRead, saveProfile,
+        updateProfileDetails, updateNickname, updateAvatar, updateSignature, resetProfile, getDisplayName,
+    }), [userProfile, snapshot, profileReadFailed, retryProfileRead, saveProfile, updateProfileDetails, updateNickname, updateAvatar, updateSignature, resetProfile, getDisplayName]);
+    return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
 };

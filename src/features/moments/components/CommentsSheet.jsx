@@ -3,6 +3,7 @@ import { Reply, Send, Trash2, X, Sparkles, Bot } from 'lucide-react';
 import { useMoments } from '../context/MomentsContext';
 import { useFriend } from '../../../context/FriendContext';
 import { useUser } from '../../../context/UserContext';
+import ProfileAvatar from '../../../components/ProfileAvatar';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
@@ -41,6 +42,7 @@ export default function CommentsSheet({ post, onClose }) {
     const { getDisplayName } = useFriend();
     const { userProfile, getDisplayName: getUserDisplayName } = useUser();
     const { t, language } = useLanguage();
+    const ownName = cloudMode ? t('you') : getUserDisplayName(language);
 
     const [commentText, setCommentText] = useState('');
     const [replyTo, setReplyTo] = useState(null);
@@ -218,9 +220,9 @@ export default function CommentsSheet({ post, onClose }) {
                                 const commenter = getAuthor(comment.authorId);
                                 const isOwn = comment.authorId === 'user-me';
                                 const commenterName = isOwn
-                                    ? getUserDisplayName(language)
+                                    ? ownName
                                     : getDisplayName(commenter, language);
-                                const avatar = sanitizeImageURL(isOwn ? userProfile?.avatar : commenter?.avatar);
+                                const avatar = sanitizeImageURL(isOwn ? (cloudMode ? null : userProfile?.avatar) : commenter?.avatar);
                                 const isAI = !isOwn && comment.authorId?.startsWith('ai-');
 
                                 return (
@@ -231,13 +233,11 @@ export default function CommentsSheet({ post, onClose }) {
                                             isAI ? 'ring-2 ring-[var(--color-primary)]/30' : '',
                                             'bg-[var(--color-primary)]'
                                         )}>
-                                            {avatar ? (
-                                                <img src={avatar} alt={commenterName} className="h-full w-full object-cover" />
-                                            ) : (
+                                            <ProfileAvatar src={avatar} alt={commenterName} fallback={
                                                 <div className="flex h-full w-full items-center justify-center text-[12px] font-bold text-white">
                                                     {commenterName.charAt(0).toUpperCase()}
                                                 </div>
-                                            )}
+                                            } />
                                         </div>
 
                                         <div className="flex-1 min-w-0">
@@ -327,13 +327,11 @@ export default function CommentsSheet({ post, onClose }) {
                 {/* 输入框 */}
                 <form onSubmit={handleSubmit} className="flex items-center gap-2 border-t border-[var(--color-border)] px-4 py-3">
                     <div className="h-8 w-8 flex-shrink-0 overflow-hidden rounded-full bg-[var(--color-primary)]">
-                        {userProfile?.avatar ? (
-                            <img src={userProfile.avatar} alt="me" className="h-full w-full object-cover" />
-                        ) : (
+                        <ProfileAvatar src={cloudMode ? null : userProfile?.avatar} alt={ownName} fallback={
                             <div className="flex h-full w-full items-center justify-center text-[12px] font-bold text-white">
-                                {getUserDisplayName(language).charAt(0).toUpperCase()}
+                                {ownName.charAt(0).toUpperCase()}
                             </div>
-                        )}
+                        } />
                     </div>
                     <input
                         ref={inputRef}

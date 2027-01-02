@@ -900,3 +900,12 @@ existing onboarding write invariants remain unchanged.
 `src/services/speechPlayback.js` owns one active media lease across the visible controls and older hook. Exact effective requests are bounded by the existing UI excerpt limit and cached as Blobs (at most 50 entries / 32 MiB); media URLs are per playback and revoked. Account replacement, local data restore/clear, source change, unmount and cancellation invalidate the corresponding owner. Never advertise a provider cancellation/refund merely because the browser aborted its request.
 
 `e2e/speech-playback.spec.js` uses real Chromium media decoding of synthetic silent WAV bytes and intercepts only the speech capability response; no provider key or billable request is needed. The local voice-marker case runs in the default build; the cloud cases also require the disposable PostgreSQL/server acceptance fixture.
+
+
+### Local profile and avatar workflow
+
+`src/services/storage/profileStore.js` owns the existing localStorage record. A browser-local editor records its original source, stages all three editable fields, and commits the actual patched current record under the shared backup-maintenance permit and a profile-specific Web Lock. Disjoint field edits can merge; conflicting/deleted/replaced records and unavailable storage remain explicit failures with the draft intact. Cancel aborts a queued native lock; without Web Locks the same-tab queue remains, not cross-tab atomicity. Profile changes refresh views using same-tab receipts, native storage events, identifier-free BroadcastChannel notices and focus refresh. Restore/clear invalidates open editors; clear does not recreate default profile storage. Cross-tab replacement notices are asynchronous, so retained-record/field checks also run at commit.
+
+Both avatar pickers share the abortable FileReader/Image pipeline; crop serializes only after synchronously drawing the actual decoded image, with centered bounds matching the visible zoom. Encoded budgets remain 2 MiB (quick) and 5 MiB (advanced); decoded raster pixel count is bounded. Presets/close/reselection cancel old decodes; errors are visible and retry is explicit. No microphone, camera, external upload or provider request is added.
+
+`e2e/local-profile.spec.js` uses disposable browser profile data, native canvas-generated color bands and actual Web Locks; its hosted Moments self-projection case uses the disposable PostgreSQL/server fixture.

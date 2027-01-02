@@ -3,6 +3,7 @@ import { MapPin, Heart, MessageCircle, MoreHorizontal, Trash2, Forward, SmilePlu
 import { useMoments } from '../context/MomentsContext';
 import { useFriend } from '../../../context/FriendContext';
 import { useUser } from '../../../context/UserContext';
+import ProfileAvatar from '../../../components/ProfileAvatar';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 import RepostSheet from './RepostSheet';
@@ -28,14 +29,12 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
     const reactionCount = post.cloud ? post.reactionCount : likeCount;
     const cloudLocked = post.cloud && (!cloudReady || cloudNeedsRefresh || post.pending || Boolean(post.pendingAction));
     const reactions = post.reactions || {};
+    const ownName = post.cloud ? t('you') : getUserDisplayName(language);
     const avatar = sanitizeImageURL(isOwn ? (post.cloud ? null : userProfile.avatar) : author.avatar);
 
     // Get display name
     const getAuthorName = () => {
-        if (isOwn && post.cloud) return language === 'zh' ? '我' : 'You';
-        if (isOwn) {
-            return getUserDisplayName(language);
-        }
+        if (isOwn) return ownName;
         return getDisplayName(author, language);
     };
 
@@ -59,7 +58,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
     const getLikerNames = () => {
         if (likeCount === 0) return null;
         const names = post.likes.slice(0, 5).map(id => {
-            if (id === 'user-me') return getUserDisplayName(language);
+            if (id === 'user-me') return ownName;
             const liker = getAuthor(id);
             return getDisplayName(liker, language);
         });
@@ -101,7 +100,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
     const formatComment = (comment) => {
         const commenter = getAuthor(comment.authorId);
         const commenterName = comment.authorId === 'user-me'
-            ? getUserDisplayName(language)
+            ? ownName
             : getDisplayName(commenter, language);
 
         if (comment.replyTo) {
@@ -130,13 +129,11 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
             <div className="flex items-start gap-3">
                 {/* Avatar */}
                 <div className="w-10 h-10 rounded-[4px] overflow-hidden flex-shrink-0 bg-[var(--color-primary)]">
-                    {avatar ? (
-                        <img src={avatar} alt={getAuthorName()} className="w-full h-full object-cover" />
-                    ) : (
+                    <ProfileAvatar src={avatar} alt={getAuthorName()} fallback={
                         <div className="w-full h-full flex items-center justify-center text-white font-bold">
                             {getAuthorName().charAt(0).toUpperCase()}
                         </div>
-                    )}
+                    } />
                 </div>
 
                 {/* Content */}

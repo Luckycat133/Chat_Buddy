@@ -1,9 +1,12 @@
 import React, { useState, useRef } from 'react';
-import { X, Camera, Upload, Check } from 'lucide-react';
+import { X, Upload, Check } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { cn } from '../utils/cn';
 import AvatarUploadModal from './AvatarUploadModal';
-import { sanitizeImageURL } from '../utils/sanitizeUtils';
+import ProfileAvatar from './ProfileAvatar';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useAvatarDecode } from '../hooks/useAvatarDecode';
+import { AVATAR_ACCEPT, QUICK_AVATAR_LIMIT, resizeAvatar } from '../utils/avatarImage';
 
 // Preset avatars from public/avatars
 // Default user avatars first, then character avatars
@@ -43,108 +46,44 @@ const CHARACTER_AVATARS = [
 
 const PRESET_AVATARS = [...DEFAULT_USER_AVATARS, ...CHARACTER_AVATARS];
 
-export default function AvatarSelector({ isOpen, onClose, currentAvatar, onSelect }) {
+export default function AvatarSelector(props) {
+    return props.isOpen ? <AvatarSelectorSession {...props} /> : null;
+}
+
+function AvatarSelectorSession({ onClose, currentAvatar, onSelect }) {
     const { t } = useLanguage();
-    const [selectedAvatar, setSelectedAvatar] = useState(currentAvatar);
-    const [isUploading, setIsUploading] = useState(false);
+    const [selectedAvatar, setSelectedAvatar] = useState(currentAvatar ?? null);
     const [showAdvancedUploader, setShowAdvancedUploader] = useState(false);
     const fileInputRef = useRef(null);
+    const { busy: isUploading, error, select, cancel } = useAvatarDecode(QUICK_AVATAR_LIMIT);
+    const handleCancel = () => { cancel(); onClose(); };
+    const dialogRef = useFocusTrap(!showAdvancedUploader, handleCancel);
 
-    // No effect needed: when !isOpen the component returns null (unmounts),
-    // so when isOpen becomes true it remounts with fresh useState(currentAvatar).
-
-    if (!isOpen) return null;
-
-    const safeSelectedAvatar = sanitizeImageURL(selectedAvatar);
-
-    const handlePresetSelect = (avatarPath) => {
-        setSelectedAvatar(avatarPath);
-    };
-
-    const handleFileUpload = async (e) => {
+    const handlePresetSelect = (avatarPath) => { cancel(); setSelectedAvatar(avatarPath); };
+    const handleFileUpload = e => {
         const file = e.target.files?.[0];
-        if (!file) return;
-
-        // Validate file type
-        if (!file.type.startsWith('image/')) {
-            alert(t('unsupported_file_type') || 'Unsupported file type');
-            return;
-        }
-
-        // Validate file size (max 2MB)
-        if (file.size > 2 * 1024 * 1024) {
-            alert(t('file_too_large') || 'File too large (max 2MB)');
-            return;
-        }
-
-        setIsUploading(true);
-
-        try {
-            // Read and resize image
-            const reader = new FileReader();
-            reader.onload = async (event) => {
-                const img = new Image();
-                img.onload = () => {
-                    // Create canvas for resizing
-                    const canvas = document.createElement('canvas');
-                    const MAX_SIZE = 200;
-                    let width = img.width;
-                    let height = img.height;
-
-                    // Calculate new dimensions
-                    if (width > height) {
-                        if (width > MAX_SIZE) {
-                            height = (height * MAX_SIZE) / width;
-                            width = MAX_SIZE;
-                        }
-                    } else {
-                        if (height > MAX_SIZE) {
-                            width = (width * MAX_SIZE) / height;
-                            height = MAX_SIZE;
-                        }
-                    }
-
-                    canvas.width = width;
-                    canvas.height = height;
-
-                    // Draw resized image
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, width, height);
-
-                    // Convert to base64
-                    const base64 = canvas.toDataURL('image/jpeg', 0.85);
-                    setSelectedAvatar(base64);
-                    setIsUploading(false);
-                };
-                img.src = event.target.result;
-            };
-            reader.readAsDataURL(file);
-        } catch (error) {
-            console.error('Error uploading avatar:', error);
-            setIsUploading(false);
-        }
+        e.target.value = '';
+        if (file) void select(file, decoded => setSelectedAvatar(resizeAvatar(decoded)));
     };
-
     const handleConfirm = () => {
+        if (isUploading || showAdvancedUploader) return;
+        cancel();
         onSelect(selectedAvatar);
-        onClose();
-    };
-
-    const handleCancel = () => {
-        setSelectedAvatar(currentAvatar);
         onClose();
     };
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-            <div className="bg-[var(--color-bg-white)] rounded-xl w-[90%] max-w-md max-h-[80vh] overflow-hidden animate-scale-in">
+            <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={t('select_avatar')} inert={showAdvancedUploader || undefined} className="bg-[var(--color-bg-white)] rounded-xl w-[90%] max-w-md max-h-[80vh] overflow-hidden animate-scale-in">
                 {/* Header */}
                 <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)]">
-                    <button onClick={handleCancel} className="text-[var(--color-text-muted)]">
+                    <button type="button" aria-label={t('cancel')} onClick={handleCancel} className="text-[var(--color-text-muted)]">
                         <X size={24} />
                     </button>
                     <h3 className="font-medium text-[17px]">{t('select_avatar') || 'Select Avatar'}</h3>
                     <button
+                        type="button"
+                        disabled={isUploading || showAdvancedUploader}
                         onClick={handleConfirm}
                         className="text-[var(--color-primary)] font-medium"
                     >
@@ -156,17 +95,9 @@ export default function AvatarSelector({ isOpen, onClose, currentAvatar, onSelec
                 <div className="flex justify-center py-6 bg-[var(--color-bg-app)]">
                     <div className="relative">
                         <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-white shadow-lg">
-                            {safeSelectedAvatar ? (
-                                <img
-                                    src={safeSelectedAvatar}
-                                    alt="Avatar preview"
-                                    className="w-full h-full object-cover"
-                                />
-                            ) : (
-                                <div className="w-full h-full bg-[var(--color-primary)] flex items-center justify-center text-[var(--color-on-primary)] text-3xl font-bold">
-                                    ?
-                                </div>
-                            )}
+                            <ProfileAvatar src={selectedAvatar} alt={t('avatar_preview_alt')} fallback={
+                                <div className="w-full h-full bg-[var(--color-primary)] flex items-center justify-center text-[var(--color-on-primary)] text-3xl font-bold">?</div>
+                            } />
                         </div>
                     </div>
                 </div>
@@ -176,7 +107,7 @@ export default function AvatarSelector({ isOpen, onClose, currentAvatar, onSelec
                     <input
                         ref={fileInputRef}
                         type="file"
-                        accept="image/*"
+                        accept={AVATAR_ACCEPT}
                         onChange={handleFileUpload}
                         className="hidden"
                     />
@@ -194,12 +125,16 @@ export default function AvatarSelector({ isOpen, onClose, currentAvatar, onSelec
                         {isUploading ? (t('uploading') || 'Uploading...') : (t('upload_avatar') || 'Upload Photo')}
                     </button>
                     <button
-                        onClick={() => setShowAdvancedUploader(true)}
+                        type="button"
+                        onClick={() => { cancel(); setShowAdvancedUploader(true); }}
                         className="w-full mt-2 py-2 rounded-lg border border-[var(--color-border)] text-[var(--color-text-main)] text-sm hover:bg-[var(--color-bg-hover)] transition-colors"
                     >
                         {t('crop_avatar') || 'Crop Avatar'}
                     </button>
+                    <p className="mt-2 text-xs text-[var(--color-text-muted)]">{t('avatar_quick_hint')}</p>
                 </div>
+
+                {error && <p role="alert" className="px-4 py-2 text-sm text-[var(--color-danger)]">{t(error)}</p>}
 
                 {/* Preset Avatars */}
                 <div className="p-4 overflow-y-auto max-h-[300px]">
@@ -210,6 +145,9 @@ export default function AvatarSelector({ isOpen, onClose, currentAvatar, onSelec
                         {PRESET_AVATARS.map((avatar) => (
                             <button
                                 key={avatar.id}
+                                type="button"
+                                aria-label={avatar.name}
+                                aria-pressed={selectedAvatar === avatar.path}
                                 onClick={() => handlePresetSelect(avatar.path)}
                                 className={cn(
                                     "relative aspect-square rounded-lg overflow-hidden border-2 transition-all",

@@ -1,79 +1,78 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, Camera, User, Edit2 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useUser } from '../context/UserContext';
 import AvatarSelector from '../components/AvatarSelector';
+import ProfileAvatar from '../components/ProfileAvatar';
 import { cn } from '../utils/cn';
 
 export default function ProfileEditor() {
-    const { profileReadFailed, retryProfileRead } = useUser();
-    const { t, language } = useLanguage();
-    const navigate = useNavigate();
-
-    if (!profileReadFailed) return <ProfileForm />;
-    return (
-        <div className="flex-1 p-4 bg-[var(--color-bg-app)]">
-            <p role="alert" className="mb-4 text-[var(--color-text-main)]">
-                {language === 'zh'
-                    ? '暂时无法读取个人资料。为免覆盖已有内容，请先重新读取。'
-                    : 'Could not load your profile. Read it again before editing to avoid overwriting existing details.'}
-            </p>
-            <button type="button" onClick={retryProfileRead} className="py-2 mr-6 text-[var(--color-primary)]">
-                {language === 'zh' ? '重新读取' : 'Read again'}
-            </button>
-            <button type="button" onClick={() => navigate(-1)} className="py-2 text-[var(--color-text-muted)]">
-                {t('cancel')}
-            </button>
-        </div>
-    );
-}
-
-function ProfileForm() {
     const navigate = useNavigate();
     const { t, language } = useLanguage();
-    const { userProfile, updateProfileDetails, updateAvatar, getDisplayName } = useUser();
-
-    // Initialize directly from userProfile (available on mount)
-    const [nickname, setNickname] = useState(userProfile.nickname || '');
-    const [signature, setSignature] = useState(userProfile.signature || '');
-    const [opened] = useState(() => ({ nickname, signature }));
+    const { profileSnapshot, retryProfileRead, saveProfile } = useUser();
+    const [opened, setOpened] = useState(profileSnapshot);
+    const [nickname, setNickname] = useState(profileSnapshot?.view.nickname || '');
+    const [signature, setSignature] = useState(profileSnapshot?.view.signature || '');
+    const [avatar, setAvatar] = useState(profileSnapshot?.view.avatar ?? null);
     const [showAvatarSelector, setShowAvatarSelector] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
-    const [saveFailed, setSaveFailed] = useState(false);
+    const [saveError, setSaveError] = useState(null);
     const [nicknameError, setNicknameError] = useState('');
-    const returnTimer = useRef(null);
-    useEffect(() => () => clearTimeout(returnTimer.current), []);
+    const active = useRef(false);
+    const saving = useRef(false);
+    const saveController = useRef(null);
+    useLayoutEffect(() => {
+        active.current = true;
+        return () => { active.current = false; saveController.current?.abort(); };
+    }, []);
+    const leave = () => { active.current = false; saveController.current?.abort(); navigate('/profile', { replace: true }); };
+    const reload = () => {
+        const latest = retryProfileRead();
+        if (!latest) { setSaveError('profile_read_failed'); return; }
+        setOpened(latest);
+        setNickname(latest.view.nickname);
+        setSignature(latest.view.signature);
+        setAvatar(latest.view.avatar);
+        setNicknameError('');
+        setSaveError(null);
+    };
 
-    const handleSave = () => {
-        const normalizedNickname = nickname.trim();
-        if (!normalizedNickname) {
-            setNicknameError(t('nickname_required') || (language === 'zh' ? '昵称不能为空' : 'Nickname is required'));
-            return;
-        }
+    if (!opened) return (
+        <div className="flex-1 p-4 bg-[var(--color-bg-app)]">
+            <p role="alert" className="mb-4 text-[var(--color-text-main)]">{t('profile_read_failed')}</p>
+            <button type="button" onClick={reload} className="py-2 mr-6 text-[var(--color-primary)]">{t('profile_read_again')}</button>
+            <button type="button" onClick={leave} className="py-2 text-[var(--color-text-muted)]">{t('cancel')}</button>
+        </div>
+    );
 
-        if (!updateProfileDetails(nickname, signature, opened)) {
-            setSaveFailed(true);
-            return;
-        }
-        setSaveFailed(false);
+    const handleSave = async () => {
+        if (saving.current) return;
+        const normalizedNickname = nickname.trim().slice(0, 20);
+        if (!normalizedNickname) { setNicknameError(t('nickname_required')); return; }
+        const changes = {};
+        if (nickname !== opened.view.nickname && normalizedNickname !== opened.view.nickname) changes.nickname = normalizedNickname;
+        if (signature !== opened.view.signature) changes.signature = signature.slice(0, 100);
+        if (avatar !== opened.view.avatar) changes.avatar = avatar;
+        saving.current = true;
         setIsSaving(true);
-
-        returnTimer.current = setTimeout(() => {
-            setIsSaving(false);
-            navigate(-1);
-        }, 300);
+        setSaveError(null);
+        const controller = new AbortController();
+        saveController.current = controller;
+        const receipt = await saveProfile(opened, changes, () => active.current, controller.signal);
+        if (saveController.current === controller) saveController.current = null;
+        if (!active.current) return;
+        saving.current = false;
+        setIsSaving(false);
+        if (!receipt.ok) { setSaveError(receipt.error); return; }
+        leave();
     };
-
-    const handleAvatarSelect = (avatar) => {
-        updateAvatar(avatar);
-    };
-
+    const displayName = nickname.trim() || (language === 'zh' ? '你' : 'You');
     return (
         <div className="flex-1 h-full bg-[var(--color-bg-app)] overflow-y-auto">
             {/* Header */}
             <div className="bg-[var(--color-bg-white)] sticky top-0 z-10 flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)]">
-                <button onClick={() => navigate(-1)} className="flex items-center text-[var(--color-primary)]">
+                <button onClick={leave} className="flex items-center text-[var(--color-primary)]">
                     <ChevronLeft size={24} />
                     <span>{t('cancel') || 'Cancel'}</span>
                 </button>
@@ -90,40 +89,42 @@ function ProfileForm() {
                 </button>
             </div>
 
-            {saveFailed && (
+            {saveError && (
                 <p role="alert" className="px-4 py-2 text-sm text-red-500">
-                    {language === 'zh'
-                        ? '昵称和签名未保存，输入已保留。请检查浏览器存储后重试。'
-                        : 'Nickname and signature were not saved. Your edits are still here. Check browser storage and try again.'}
+                    {t(saveError)}
                 </p>
             )}
+            {(saveError === 'profile_conflict' || saveError === 'profile_read_failed') && (
+                <button type="button" disabled={isSaving} onClick={reload} className="px-4 py-2 text-[var(--color-primary)]">
+                    {t('profile_reload_discard')}
+                </button>
+            )}
+
+            <p className="px-4 pt-3 text-xs text-[var(--color-text-muted)]">{t('local_profile_scope')}</p>
 
             {/* Avatar Section */}
             <div className="bg-[var(--color-bg-white)] mt-2 py-6">
                 <div className="flex flex-col items-center">
                     <button
+                        type="button"
+                        disabled={isSaving}
+                        aria-label={t('avatar')}
                         onClick={() => setShowAvatarSelector(true)}
                         className="relative group"
                     >
                         <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-white shadow-lg">
-                            {userProfile.avatar ? (
-                                <img
-                                    src={userProfile.avatar}
-                                    alt="Avatar"
-                                    className="w-full h-full object-cover"
-                                />
-                            ) : (
+                            <ProfileAvatar src={avatar} alt={t('avatar')} fallback={
                                 <div className="w-full h-full bg-[var(--color-primary)] flex items-center justify-center text-[var(--color-on-primary)] text-3xl font-bold">
-                                    {getDisplayName(language).charAt(0).toUpperCase()}
+                                    {displayName.charAt(0).toUpperCase()}
                                 </div>
-                            )}
+                            } />
                         </div>
                         <div className="absolute inset-0 rounded-full bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                             <Camera size={28} className="text-white" />
                         </div>
                     </button>
                     <span className="mt-2 text-[var(--color-text-muted)] text-sm">
-                        {t('avatar') || 'Avatar'}
+                        {t('avatar') || 'Avatar'} · {t('profile_avatar_draft')}
                     </span>
                 </div>
             </div>
@@ -131,20 +132,20 @@ function ProfileForm() {
             {/* Nickname Section */}
             <div className="bg-[var(--color-bg-white)] mt-2">
                 <div className="px-4 py-3 border-b border-[var(--color-border-light)]">
-                    <label className="block text-[var(--color-text-muted)] text-sm mb-2">
+                    <label htmlFor="local-profile-nickname" className="block text-[var(--color-text-muted)] text-sm mb-2">
                         {t('nickname') || 'Nickname'}
                     </label>
                     <div className="flex items-center gap-3">
                         <User size={20} className="text-[var(--color-text-muted)]" />
                         <input
+                            id="local-profile-nickname"
                             type="text"
                             value={nickname}
+                            disabled={isSaving}
                             onChange={(e) => {
                                 setNickname(e.target.value);
                                 if (e.target.value.trim()) setNicknameError('');
                             }}
-                            onBlur={(e) => setNickname(e.target.value)}
-                            onInput={(e) => setNickname(e.target.value)}
                             placeholder={t('nickname_placeholder') || 'Enter your nickname'}
                             maxLength={20}
                             className="flex-1 py-2 text-[16px] bg-transparent outline-none placeholder:text-[var(--color-text-light)]"
@@ -162,14 +163,16 @@ function ProfileForm() {
             {/* Signature Section */}
             <div className="bg-[var(--color-bg-white)] mt-2">
                 <div className="px-4 py-3">
-                    <label className="block text-[var(--color-text-muted)] text-sm mb-2">
+                    <label htmlFor="local-profile-signature" className="block text-[var(--color-text-muted)] text-sm mb-2">
                         {t('signature') || 'Signature / Status'}
                     </label>
                     <div className="flex items-start gap-3">
                         <Edit2 size={20} className="text-[var(--color-text-muted)] mt-2" />
                         <div className="flex-1">
                             <textarea
+                                id="local-profile-signature"
                                 value={signature}
+                                disabled={isSaving}
                                 onChange={(e) => setSignature(e.target.value)}
                                 placeholder={t('signature_placeholder') || 'Say something about yourself...'}
                                 maxLength={100}
@@ -188,7 +191,7 @@ function ProfileForm() {
             <div className="bg-[var(--color-bg-white)] mt-2">
                 <div className="px-4 py-3 flex items-center justify-between">
                     <span className="text-[var(--color-text-muted)]">{t('user_id') || 'User ID'}</span>
-                    <span className="text-[var(--color-text-main)]">{userProfile.id}</span>
+                    <span className="text-[var(--color-text-main)]">{opened.view.id}</span>
                 </div>
             </div>
 
@@ -197,8 +200,8 @@ function ProfileForm() {
                 <AvatarSelector
                     isOpen={showAvatarSelector}
                     onClose={() => setShowAvatarSelector(false)}
-                    currentAvatar={userProfile.avatar}
-                    onSelect={handleAvatarSelect}
+                    currentAvatar={avatar}
+                    onSelect={setAvatar}
                 />
             )}
         </div>

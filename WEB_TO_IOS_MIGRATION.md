@@ -429,3 +429,8 @@ No DB migration or public API schema change is required in this round.
 ### Legacy voice markers and transient speech
 
 The original local Web `[VOICE:Ns]` records contain a duration string, not microphone audio. Preserve the exact legacy record in Web v2 and the existing migration projection; iOS must not infer a recoverable audio attachment from the marker. Existing portable attachment bytes and contracts are unchanged. Read Aloud is a separate, explicit speech-provider request; synthesized Blob caches, playback state, and object URLs are ephemeral and are not added to archives. The Web read-only restored cloud page does not offer a new synthesis request.
+
+
+### Local profile and avatar receipts
+
+The existing `chat-buddy-user-profile` key retains the original record and unknown historical fields in the Web v1/v2 archive; no additional profile key or archive version is introduced. The local editor stages nickname, signature and avatar and patches only explicitly edited fields on confirmed storage success. Preset avatar paths and persisted inline image URLs remain readable; new uploads use bounded, decoded raster images and the existing JPEG outputs (quick resize up to 200 px, centered crop 256×256). Failed historical images use a display fallback without rewriting their raw record. A new chat bubble uses only a local or inline avatar; older remote references keep their original profile-display and archive compatibility without new chat-bubble fetches. The local sender identity remains `user-me`; local profile values are not the hosted actor/account profile.

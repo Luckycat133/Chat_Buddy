@@ -1,5 +1,6 @@
 import React, { memo, useRef, useEffect, useCallback, useState, lazy, Suspense, useMemo } from 'react';
 import { cn } from '../../../../utils/cn';
+import ProfileAvatar from '../../../../components/ProfileAvatar';
 import MessageTimeSeparator from '../MessageTimeSeparator';
 import { shouldShowTimeSeparator } from '../../../../utils/formatTime';
 import { downloadFile } from '../../../../utils/fileUtils';
@@ -293,7 +294,13 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
                 >
                     {/* Avatar */}
                     <div className="w-9 h-9 rounded-xl overflow-hidden flex-shrink-0 shadow-sm opacity-90 hover:opacity-100 transition-opacity duration-200">
-                        {sender?.avatar ? (
+                        {isMe ? (
+                            <ProfileAvatar src={currentUser?.avatar} alt="" fallback={
+                                <div className="w-full h-full bg-gradient-to-br from-[var(--color-primary)] to-[var(--color-primary-active)] flex items-center justify-center text-white text-xs font-bold">
+                                    {currentUser?.name?.charAt(0) || senderName?.charAt(0)}
+                                </div>
+                            } />
+                        ) : sender?.avatar ? (
                             <img src={sender.avatar} className="w-full h-full object-cover" alt="" />
                         ) : (
                             <div className="w-full h-full bg-gradient-to-br from-[var(--color-primary)] to-[var(--color-primary-active)] flex items-center justify-center text-white text-xs font-bold">
