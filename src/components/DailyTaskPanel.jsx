@@ -11,8 +11,8 @@ export default function DailyTaskPanel({ onClose }) {
     const trapRef = useFocusTrap(true, onClose);
 
     const tasks = getDailyTasks();
-    const { completed, total, totalPoints } = getDailyTaskProgress();
-    const allDone = completed === total;
+    const { completed, total, totalPoints, unavailable } = getDailyTaskProgress();
+    const allDone = !unavailable && completed === total;
 
     return (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-sm"
@@ -41,23 +41,23 @@ export default function DailyTaskPanel({ onClose }) {
                     <div className="bg-white/20 rounded-full h-2 mt-2">
                         <div
                             className="bg-white rounded-full h-2 transition-all duration-500"
-                            style={{ width: `${(completed / total) * 100}%` }}
+                            style={{ width: `${unavailable?0:(completed / total) * 100}%` }}
                         />
                     </div>
                     <div className="flex justify-between items-center mt-1">
                         <span className="text-xs text-white/80">
-                            {t('daily_tasks_progress', { done: completed, total })}
+                            {t('daily_tasks_progress', { done: completed??'—', total })}
                         </span>
                         <span className="text-xs text-white font-bold flex items-center gap-1">
                             <Star size={12} fill="white" />
-                            {points} pts total
+                            {points??'—'} pts total
                         </span>
                     </div>
                 </div>
 
                 {/* Task list */}
                 <div className="px-4 py-4 space-y-2 max-h-[60vh] overflow-y-auto custom-scrollbar">
-                    {tasks.map(task => (
+                    {unavailable?<p role="alert" className="text-sm text-[var(--color-text-muted)]">{t('social_storage_unavailable')}</p>:tasks.map(task => (
                         <TaskRow key={task.id} task={task} t={t} />
                     ))}
                 </div>
@@ -71,7 +71,7 @@ export default function DailyTaskPanel({ onClose }) {
                         </div>
                     </div>
                 )}
-                {totalPoints > 0 && !allDone && (
+                {!unavailable && totalPoints > 0 && !allDone && (
                     <div className="px-4 pb-4 text-center text-xs text-[var(--color-text-muted)]">
                         {totalPoints} pts earned today
                     </div>

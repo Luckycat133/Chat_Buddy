@@ -165,7 +165,7 @@ export default function LeaderboardPage() {
                     {activeTab === 'points' && (
                         <div className="glass-crystal rounded-[var(--radius-xl)] p-8 text-center">
                             <Trophy size={48} className="mx-auto text-amber-400 mb-3" />
-                            <p className="text-2xl font-display font-bold text-[var(--color-text-main)]">{points}</p>
+                            <p className="text-2xl font-display font-bold text-[var(--color-text-main)]">{points??'—'}</p>
                             <p className="text-sm text-[var(--color-text-muted)] mt-1">{t('total_points_earned')}</p>
                         </div>
                     )}
@@ -173,7 +173,7 @@ export default function LeaderboardPage() {
                     {activeTab === 'streak' && (
                         <div className="glass-crystal rounded-[var(--radius-xl)] p-8 text-center">
                             <div className="text-5xl mb-3">🔥</div>
-                            <p className="text-2xl font-display font-bold text-[var(--color-text-main)]">{streakDays}</p>
+                            <p className="text-2xl font-display font-bold text-[var(--color-text-main)]">{streakDays??'—'}</p>
                             <p className="text-sm text-[var(--color-text-muted)] mt-1">{t('streak_days')}</p>
                         </div>
                     )}

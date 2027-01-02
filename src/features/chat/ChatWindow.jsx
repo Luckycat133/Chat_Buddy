@@ -4,6 +4,7 @@ import { useChat } from './context/ChatContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useDocuments } from '../../context/DocumentContext';
 import { useSocial } from '../../context/SocialContext';
+import { deliverGiftNotice } from '../../services/storage/socialAuthority.js';
 import { formatFileSize } from '../../utils/fileUtils';
 import useBookmarkCollection from './hooks/useBookmarkCollection';
 import { resolveHistoryMessage } from '../../core/chat/MessageHistory';
@@ -60,6 +61,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
     // Feature modals state
     const [showForwardModal, setShowForwardModal] = useState(false);
     const [showGiftPanel, setShowGiftPanel] = useState(false);
+    const giftFormSequence=useRef(0),giftNotices=useRef(new Set()),giftTarget=useRef(null);
     const [showRedPacketPanel, setShowRedPacketPanel] = useState(false);
     const [showGameSelector, setShowGameSelector] = useState(false);
     const [activeGame, setActiveGame] = useState(null); // 'rps' | 'number_guess'
@@ -86,10 +88,16 @@ function ChatWindowSession({ id, assistantUnavailable }) {
     const fileSessionActive = useRef(false);
     useLayoutEffect(() => {
         fileSessionActive.current = true;
-        return () => { fileSessionActive.current = false; };
+        const notices=giftNotices.current;
+        return () => {
+            fileSessionActive.current=false;
+            for(const entry of notices){entry.controller.abort();clearTimeout(entry.timer);}
+            notices.clear();
+        };
     }, []);
 
     const chat = useMemo(() => chats.find(c => c.id === id), [chats, id]);
+    useLayoutEffect(()=>{giftTarget.current=chat?{id:chat.id,recipient:chat.participants.find(p=>p!=='user-me')}:null;},[chat]);
     const isSearchRoute = location.pathname === `/chat/${id}/search`;
     const showSearchPanel = isSearchRoute;
 
@@ -150,18 +158,32 @@ function ChatWindowSession({ id, assistantUnavailable }) {
         return { documentId: saved.id, marker };
     }, [fileChatId, queueLocalMessage, showToast, t, addDocument, confirmDocument]);
 
-    const handleGiftSent = useCallback((gift) => {
-        let notice = 'gift_notice_unknown';
-        try {
-            const result = chat?.id && sendMessage(chat.id, `[GIFT:${gift.emoji}:${gift.name}:${gift.name_en}]`);
-            if (result?.success === true) notice = 'gift_sent';
-            else if (result?.success === false && result.error === 'ai_busy') notice = 'gift_notice_busy';
-        } catch {
-            // The gift is already charged. A callback can throw even after the chat save was queued.
-        }
-        setShowGiftPanel(false);
-        showToast(t(notice), 4500);
-    }, [chat, sendMessage, showToast, t]);
+    // Once a gift is recorded, its optional notice belongs to this chat
+    // session, not to the currently visible (possibly reopened) modal. The
+    // existing 800ms delay is retained; never replay after a session/restore.
+    const scheduleGiftNotice=useCallback((accepted,form,chatId)=>{
+        if(!fileSessionActive.current||!accepted.receipt)return;
+        const entry={controller:new AbortController(),timer:null};giftNotices.current.add(entry);
+        const {gift,receipt}=accepted;
+        const sameTarget=()=>fileSessionActive.current&&!entry.controller.signal.aborted&&giftTarget.current?.id===chatId&&giftTarget.current?.recipient===receipt.row.recipientId;
+        const closeOwnForm=()=>setShowGiftPanel(current=>current===form?false:current);
+        entry.timer=setTimeout(async()=>{
+            if(!sameTarget()){giftNotices.current.delete(entry);return;}
+            let attempted=false;
+            const delivered=await deliverGiftNotice(receipt,()=>{
+                if(!sameTarget())return;
+                attempted=true;let notice='gift_notice_unknown';
+                try{
+                    const result=sendMessage(chatId,`[GIFT:${gift.emoji}:${gift.name}:${gift.name_en}]`);
+                    if(result?.success===true)notice='gift_sent';
+                    else if(result?.success===false&&result.error==='ai_busy')notice='gift_notice_busy';
+                }catch{/* The gift was already charged; never blindly retry. */}
+                closeOwnForm();showToast(t(notice),4500);
+            },entry.controller.signal);
+            if((!delivered||!attempted)&&sameTarget()){closeOwnForm();showToast(t('gift_notice_retired'),4500);}
+            giftNotices.current.delete(entry);
+        },800);
+    },[sendMessage,showToast,t]);
 
     const handleRedPacketSent = useCallback(({ amount, message }) => {
         if (!chat?.id) return;
@@ -170,7 +192,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
         showToast(t('red_packet_sent'));
     }, [chat, sendMessage, showToast, t]);
 
-    const handleGameResult = useCallback(({ result, score, attempts, rounds }) => {
+    const handleGameResult = useCallback(({ result, score, attempts, rounds, rewardSaved }) => {
         if (!chat?.id) return;
         if (activeGame === 'rps') {
             const resultText = result === 'win' ? 'Win' : result === 'lose' ? 'Lose' : 'Draw';
@@ -183,7 +205,8 @@ function ChatWindowSession({ id, assistantUnavailable }) {
             sendMessage(chat.id, `[GAME:IDIOM:${result}:${completedRounds}]`);
         }
         setActiveGame(null);
-    }, [activeGame, chat, sendMessage]);
+        if(rewardSaved===false) showToast(t('social_reward_failed'),4500);
+    }, [activeGame, chat, sendMessage,showToast,t]);
 
     const handleCreatePoll = useCallback((poll) => {
         if (!chat?.id) return;
@@ -351,7 +374,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                 }}
                 onCancelQuote={() => setQuotedMessage(null)}
                 // Menu Actions
-                onOpenGift={() => setShowGiftPanel(true)}
+                onOpenGift={() => setShowGiftPanel(++giftFormSequence.current)}
                 onOpenRedPacket={() => setShowRedPacketPanel(true)}
                 onOpenGame={() => setShowGameSelector(true)}
                 onOpenPoll={() => setShowPoll(true)}
@@ -395,11 +418,11 @@ function ChatWindowSession({ id, assistantUnavailable }) {
 
             {showGiftPanel && (
                 <Suspense fallback={<ModalLoadingFallback />}>
-                    <GiftPanel
+                    <GiftPanel key={showGiftPanel}
                         recipientId={chat.participants.find(p => p !== 'user-me')}
                         recipientName={chat.name}
-                        onClose={() => setShowGiftPanel(false)}
-                        onGiftSent={handleGiftSent}
+                        onClose={() => setShowGiftPanel(current=>current===showGiftPanel?false:current)}
+                        onGiftCommitted={accepted=>scheduleGiftNotice(accepted,showGiftPanel,chat.id)}
                     />
                 </Suspense>
             )}

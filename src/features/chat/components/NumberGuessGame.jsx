@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X } from 'lucide-react';
-import { useSocial } from '../../../context/SocialContext';
+import { useLocalGameReward } from '../../../hooks/useLocalGameReward';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
@@ -12,7 +12,7 @@ const WIN_POINTS = 30;
 export default function NumberGuessGame({ aiName, onClose, onResult }) {
     const { t } = useLanguage();
     const trapRef = useFocusTrap(true, onClose);
-    const { addPoints, updateTaskProgress } = useSocial();
+    const reward=useLocalGameReward(),terminal=useRef(false),usedAttempt=useRef(-1);
 
     // Lazy state initializer — runs once at mount, not on re-renders
     const [secret, setSecret] = useState(() => secureRandomInt(100) + 1);
@@ -27,10 +27,12 @@ export default function NumberGuessGame({ aiName, onClose, onResult }) {
         inputRef.current?.focus();
     }, []);
 
-    const handleGuess = () => {
+    const handleGuess = async () => {
+        if(terminal.current||usedAttempt.current===attempts)return;
         const n = parseInt(guess, 10);
         if (isNaN(n) || n < 1 || n > 100) return;
 
+        usedAttempt.current=attempts;
         const next = attempts + 1;
         setAttempts(next);
         setGuess('');
@@ -42,17 +44,18 @@ export default function NumberGuessGame({ aiName, onClose, onResult }) {
             });
             setWon(true);
             setGameOver(true);
-            addPoints(WIN_POINTS);
-            updateTaskProgress('task_game', 1);
-            onResult?.({ result: 'win', points: WIN_POINTS, attempts: next });
+            terminal.current=true;
+            const receipt=await reward.claim(WIN_POINTS,true);
+            if(receipt.current)onResult?.({result:'win',points:receipt.ok?WIN_POINTS:0,attempts:next,rewardSaved:receipt.ok});
         } else if (next >= MAX_ATTEMPTS) {
             setFeedback({
                 type: 'fail',
                 msg: t('number_guess_fail', { number: secret })
             });
             setGameOver(true);
-            updateTaskProgress('task_game', 1);
-            onResult?.({ result: 'lose', points: 0, attempts: next });
+            terminal.current=true;
+            const receipt=await reward.claim(0,true);
+            if(receipt.current)onResult?.({result:'lose',points:0,attempts:next,rewardSaved:receipt.ok});
         } else if (n > secret) {
             setFeedback({ type: 'high', msg: t('number_guess_too_high') });
         } else {
@@ -61,6 +64,7 @@ export default function NumberGuessGame({ aiName, onClose, onResult }) {
     };
 
     const handlePlayAgain = () => {
+        if(reward.pending)return;terminal.current=false;usedAttempt.current=-1;reward.reset();
         setSecret(secureRandomInt(100) + 1);
         setGuess('');
         setAttempts(0);
@@ -124,9 +128,9 @@ export default function NumberGuessGame({ aiName, onClose, onResult }) {
                                         'bg-sky-100 dark:bg-sky-900/20 text-sky-700 dark:text-sky-400'
                         )}>
                             {feedback.msg}
-                            {won && (
+                            {won && reward.credited>0 && (
                                 <div className="mt-1 font-bold text-green-600">
-                                    {t('number_guess_win_pts', { pts: WIN_POINTS })}
+                                    {t('number_guess_win_pts', { pts: reward.credited })}
                                 </div>
                             )}
                         </div>
@@ -162,10 +166,12 @@ export default function NumberGuessGame({ aiName, onClose, onResult }) {
                         </form>
                     )}
 
+                    {reward.pending>0&&<p role="status">{t('loading')}</p>}
+                    {reward.failed&&<p role="alert">{t('social_reward_failed')}</p>}
                     {/* Game over actions */}
                     {gameOver && (
                         <div className="flex gap-2 mt-2">
-                            <button onClick={handlePlayAgain} className="btn btn-secondary flex-1">
+                            <button onClick={handlePlayAgain} disabled={!!reward.pending} className="btn btn-secondary flex-1">
                                 {t('number_guess_play_again')}
                             </button>
                             <button onClick={onClose} className="btn btn-ghost flex-1">

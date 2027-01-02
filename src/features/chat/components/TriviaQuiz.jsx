@@ -3,11 +3,11 @@
  * Questions come from a reviewed local bank, so opening a game costs no tokens.
  * Multiple choice, score tracking, points reward.
  */
-import React, { useState, useCallback } from 'react';
+import React, { useState, useRef } from 'react';
 import { X, Brain, Trophy, RefreshCw, CheckCircle, XCircle } from 'lucide-react';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
-import { useSocial } from '../../../context/SocialContext';
+import { useLocalGameReward } from '../../../hooks/useLocalGameReward';
 import { getLocalQuizQuestions } from '../../../data/localGameContent';
 import { cn } from '../../../utils/cn';
 
@@ -20,7 +20,7 @@ const CATEGORIES_ZH = ['常识', '科学', '历史', '流行文化', '科技', '
 export default function TriviaQuiz({ aiName: _aiName, onClose }) {
     const { t, language } = useLanguage();
     const trapRef = useFocusTrap(true, onClose);
-    const { addPoints, updateTaskProgress } = useSocial();
+    const reward=useLocalGameReward(),answered=useRef(false),finished=useRef(false);
     const [phase, setPhase] = useState('select'); // 'select' | 'playing' | 'result'
     const [category, setCategory] = useState('');
     const [questions, setQuestions] = useState([]);
@@ -31,7 +31,8 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
 
     const categories = language === 'zh' ? CATEGORIES_ZH : CATEGORIES_EN;
 
-    const startQuiz = useCallback((cat) => {
+    const startQuiz = cat => {
+        if(reward.pending)return;answered.current=false;finished.current=false;reward.reset();
         setCategory(cat);
         setPhase('playing');
         setCurrentQ(0);
@@ -39,10 +40,10 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
         setSelected(null);
         setShowExplain(false);
         setQuestions(getLocalQuizQuestions(cat, language, QUIZ_LENGTH));
-    }, [language]);
+    };
 
     const handleAnswer = (optIdx) => {
-        if (selected !== null) return;
+        if(answered.current||selected!==null)return;answered.current=true;
         setSelected(optIdx);
         setShowExplain(true);
         const q = questions[currentQ];
@@ -51,12 +52,13 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
     };
 
     const handleNext = () => {
+        if(finished.current||!answered.current)return;answered.current=false;
         if (currentQ + 1 >= questions.length) {
             // Calculate final score
             const correctCount = answers.filter(a => a.isCorrect).length;
             const pts = correctCount * POINTS_PER_CORRECT;
-            addPoints(pts);
-            updateTaskProgress?.('task_game', 1);
+            finished.current=true;
+            void reward.claim(pts,true);
             setPhase('result');
         } else {
             setCurrentQ(q => q + 1);
@@ -117,10 +119,12 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
                         <div className="mt-4 py-4 px-6 rounded-[var(--radius-xl)] bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-900/20 dark:to-purple-900/20">
                             <p className="text-3xl font-display font-bold text-indigo-600 dark:text-indigo-400">{finalScore}/{total}</p>
                             <p className="text-sm text-[var(--color-text-muted)] mt-1">{pct}% {t('trivia_correct')}</p>
-                            <p className="text-xs text-indigo-500 mt-2">+{finalScore * POINTS_PER_CORRECT} {t('points')}</p>
+                            <p className="text-xs text-indigo-500 mt-2">+{reward.credited} {t('points')}</p>
                         </div>
+                        {reward.pending>0&&<p role="status">{t('loading')}</p>}
+                        {reward.failed&&<p role="alert">{t('social_reward_failed')}</p>}
                         <div className="flex gap-2 mt-4">
-                            <button onClick={() => startQuiz(category)} className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-[var(--radius-xl)] bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-semibold text-sm">
+                            <button onClick={() => startQuiz(category)} disabled={!!reward.pending} className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-[var(--radius-xl)] bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-semibold text-sm">
                                 <RefreshCw size={14} /> {t('play_again')}
                             </button>
                             <button onClick={onClose} className="px-4 py-2.5 rounded-[var(--radius-xl)] text-sm text-[var(--color-text-muted)] hover:bg-[var(--color-bg-hover)]">{t('close')}</button>

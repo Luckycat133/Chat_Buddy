@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Dashboard from './Dashboard';
@@ -89,7 +89,7 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         ['existing streak starts pending', false, false, 7, 204, 24, [weeklyAward], '9%'],
         ['same-day completed status remains viewable', true, false, 7, 204, 24, [weeklyAward], '9%'],
         ['new account uses the normal first-day award', false, true, 1, 12, 12, [], '0%'],
-    ])('%s', (_, done, fresh, next, points, award, achievements, percent) => {
+    ])('%s', async (_, done, fresh, next, points, award, achievements, percent) => {
         const existing = fresh ? null : saved(done);
         const { card, t, rendered, store, socialWrites } = open(lang, existing);
         expect(card).toHaveTextContent(done ? t.already_checked_in : t.tap_to_checkin);
@@ -105,7 +105,7 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         if (!done) {
             const submit = within(panel).getByRole('button', { name: t.check_in_now });
             submit.focus();
-            fireEvent.click(submit);
+            await act(async()=>fireEvent.click(submit));
             expect(within(panel).getByRole('button', { name: 'Close' })).toHaveFocus();
         }
         const complete = within(panel).getByRole('button', { name: t.already_checked_in });
@@ -152,7 +152,7 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         ['future check-in history', { ...saved(true), checkIns: [{ date: '2026-09-23', points: 24 }] }],
         ['duplicated history day', { ...saved(false), checkIns: [prior, prior] }],
         ['future task date', { ...saved(false), dailyTasks: { date: '2026-09-23', completed: [], progress: {} } }],
-    ])('leaves %s unchanged instead of attempting a write', (_, data) => {
+    ])('leaves %s unchanged instead of attempting a write', async (_, data) => {
         const { card, socialWrites, t, store, openExistingPanel } = open(lang, data);
         expect(card).toBeDisabled();
         expect(card).toHaveTextContent(t.checkin_unavailable);
@@ -161,7 +161,7 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         openExistingPanel();
         const submit = within(dialog(t)).getByRole('button', { name: t.checkin_unavailable });
         expect(submit).toBeDisabled();
-        fireEvent.click(submit);
+        await act(async()=>fireEvent.click(submit));
         expect(socialWrites()).toHaveLength(0);
         expect(store.get(key)).toBe(JSON.stringify(data));
         expect(store.get('fixture-control')).toBe('intact');
@@ -171,7 +171,7 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         ['truncated persisted bytes', { raw: '{"points":630,"checkIns":[' }],
         ['empty persisted bytes', { raw: '' }],
         ['storage read failure', { readFails: true }],
-    ])('does not treat %s as an empty account', (_, options) => {
+    ])('does not treat %s as an empty account', async (_, options) => {
         const error = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
             const { card, t, socialWrites, store, openExistingPanel } = open(lang, null, options);
@@ -183,7 +183,7 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
             openExistingPanel();
             const submit = within(dialog(t)).getByRole('button', { name: t.checkin_unavailable });
             expect(submit).toBeDisabled();
-            fireEvent.click(submit);
+            await act(async()=>fireEvent.click(submit));
             expect(socialWrites()).toHaveLength(0);
             expect(store.get(key)).toBe(before);
         } finally {
@@ -195,12 +195,12 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         ['another tab wrote data', JSON.stringify(saved(true))],
         ['another tab removed the key', null],
         ['another tab left incomplete bytes', '{"points":630,"checkIns":['],
-    ])('rechecks before submitting when %s', (_, raw) => {
+    ])('rechecks before submitting when %s', async (_, raw) => {
         const { card, t, socialWrites, store } = open(lang, saved(false));
         fireEvent.click(card);
         const submit = within(dialog(t)).getByRole('button', { name: t.check_in_now });
         store.set(key, raw);
-        fireEvent.click(submit);
+        await act(async()=>fireEvent.click(submit));
         expect(within(dialog(t)).getByRole('button', { name: t.checkin_unavailable })).toBeDisabled();
         expect(socialWrites()).toHaveLength(0);
         expect(store.get(key)).toBe(raw);
@@ -209,7 +209,7 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         expect(card).toHaveTextContent(t.checkin_unavailable);
     });
 
-    it('does not require a same-day task receipt to view an already recorded check-in', () => {
+    it('does not require a same-day task receipt to view an already recorded check-in', async () => {
         const data = { ...saved(true), dailyTasks: undefined };
         const { card, t, socialWrites, store } = open(lang, data);
         expect(card).toHaveTextContent(t.already_checked_in);
@@ -219,12 +219,12 @@ describe.each(['zh', 'en'])('dashboard check-in entry (%s)', lang => {
         expect(socialWrites()).toHaveLength(0);
     });
 
-    it('still accepts yesterday with a stale task record and preserves earlier history', () => {
+    it('still accepts yesterday with a stale task record and preserves earlier history', async () => {
         const oldTask = { date: '2026-09-19', completed: ['task_checkin'], progress: { task_checkin: 1 } };
         const { card, t, store } = open(lang, { ...saved(false), dailyTasks: oldTask });
         expect(card).toHaveTextContent(t.tap_to_checkin);
         fireEvent.click(card);
-        fireEvent.click(within(dialog(t)).getByRole('button', { name: t.check_in_now }));
+        await act(async()=>fireEvent.click(within(dialog(t)).getByRole('button', { name: t.check_in_now })));
         expect(JSON.parse(store.get(key))).toMatchObject({
             streakDays: 7, points: 204, checkIns: [prior, { date: today, points: 24 }],
             dailyTasks: { date: today, completed: ['task_checkin'] },

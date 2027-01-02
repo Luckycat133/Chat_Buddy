@@ -335,3 +335,5 @@ MIT License - see [LICENSE](LICENSE) for details.
 0.5.11: ws 8.23.1 / cross-spawn 7.1.2 security maintenance.
 
 Browser modal keyboard behavior uses a single topmost focus/scroll owner; global app shortcuts do not navigate through a modal or IME composition. Escape restores a still-connected opener and preserves the existing dialog actions.
+
+Browser-local social rewards use committed ledger receipts and share the backup maintenance permit; check-in day keys remain UTC, and incompatible retained records are not silently overwritten.

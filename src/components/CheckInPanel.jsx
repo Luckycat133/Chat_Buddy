@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useLayoutEffect } from 'react';
 import { X, Gift, Calendar, Flame, Trophy } from 'lucide-react';
 import { useSocial } from '../context/SocialContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -6,67 +6,60 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { cn } from '../utils/cn';
 
 export default function CheckInPanel({ onClose }) {
-    const { checkIn, getCheckInStatus, streakDays, points, getAchievements } = useSocial();
+    const { checkIn, getCheckInStatus, streakDays, points, getAchievements, socialData, socialSnapshot, today, retrySocialDataRead } = useSocial();
     const { t, language } = useLanguage();
-    const [checkInResult, setCheckInResult] = useState(null);
+    const [checkInReceipt, setCheckInReceipt] = useState(null);
+    const [pending,setPending] = useState(false);
+    const currentReceipt=checkInReceipt?.epoch===socialSnapshot.epoch&&checkInReceipt?.day===today?checkInReceipt.result:null;
+    const checkInResult=currentReceipt;
     const [showAnimation, setShowAnimation] = useState(false);
 
     const closeButton = useRef(null);
-    const trapRef = useFocusTrap(true, onClose);
+    const owner=useRef(null),animationTimer=useRef(null),active=useRef(false);
+    useLayoutEffect(()=>{active.current=true;return()=>{active.current=false;owner.current?.abort();clearTimeout(animationTimer.current);};},[]);
+    const close=()=>{owner.current?.abort();onClose();};
+    const trapRef = useFocusTrap(true, close);
     const status = getCheckInStatus();
     const hasChecked = status === 'complete';
-    const canCheckIn = status === 'pending';
+    const canCheckIn = status === 'pending' && !pending;
     const unavailable = status === 'unavailable';
 
     // Compute recently unlocked achievements directly (avoids setState in useEffect)
     const recentAchievements = useMemo(() => {
         if (unavailable) return [];
         const achievements = getAchievements().filter(a => a.unlocked);
-        const today = new Date().toISOString().split('T')[0];
         return achievements.filter(a =>
-            a.unlockedAt && a.unlockedAt.startsWith(today)
+            a.unlockedAt && Number.isFinite(Date.parse(a.unlockedAt)) && a.unlockedAt.startsWith(today)
         );
-    }, [getAchievements, unavailable]);
+    }, [getAchievements, unavailable, today]);
 
-    const handleCheckIn = () => {
-        const result = checkIn();
-        setCheckInResult(result);
-        if (result.success) {
-            // The submit button becomes disabled; keep keyboard focus in the dialog.
-            closeButton.current?.focus({ preventScroll: true });
-            setShowAnimation(true);
-            setTimeout(() => setShowAnimation(false), 2000);
+    const handleCheckIn = async () => {
+        if(owner.current || !canCheckIn)return;
+        const controller=new AbortController();owner.current=controller;setPending(true);
+        const result=await checkIn({signal:controller.signal,opened:socialSnapshot});
+        if(!active.current||owner.current!==controller||controller.signal.aborted)return;
+        owner.current=null;setPending(false);setCheckInReceipt({result,epoch:socialSnapshot.epoch,day:today});
+        if(result.success){
+            // A completed submit becomes disabled; restore the focus inside.
+            closeButton.current?.focus({preventScroll:true});setShowAnimation(true);
+            clearTimeout(animationTimer.current);animationTimer.current=setTimeout(()=>setShowAnimation(false),2000);
         }
     };
-
-    // Generate calendar for current week
-    const getWeekDays = () => {
-        const days = [];
-        const today = new Date();
-        const dayOfWeek = today.getDay();
-
-        for (let i = 0; i < 7; i++) {
-            const date = new Date(today);
-            date.setDate(today.getDate() - dayOfWeek + i);
-            const isToday = i === dayOfWeek;
-            const isPast = i < dayOfWeek;
-
-            days.push({
-                day: ['日', '一', '二', '三', '四', '五', '六'][i],
-                day_en: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][i],
-                date: date.getDate(),
-                isToday,
-                isPast,
-                checked: isPast || (isToday && hasChecked)
-            });
-        }
-        return days;
+    // The persisted day key is UTC, not the device's weekday. Show only
+    // days present in the retained check-in history, not every past date.
+    const getWeekDays=()=>{
+        const current=new Date(today+'T00:00:00.000Z');const weekday=current.getUTCDay();
+        const confirmed=new Set(Array.isArray(socialData.checkIns)?socialData.checkIns.map(row=>row?.date):[]);
+        return Array.from({length:7},(_,i)=>{
+            const day=new Date(current);day.setUTCDate(current.getUTCDate()-weekday+i);const key=day.toISOString().slice(0,10);
+            return {key,day:['日','一','二','三','四','五','六'][i],day_en:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][i],date:day.getUTCDate(),isToday:key===today,isPast:key<today,checked:confirmed.has(key)};
+        });
     };
 
     const weekDays = unavailable ? [] : getWeekDays();
 
     return (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="presentation" onClick={onClose}>
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="presentation" onClick={close}>
             <div
                 ref={trapRef}
                 role="dialog"
@@ -78,7 +71,7 @@ export default function CheckInPanel({ onClose }) {
                 {/* Header */}
                 <div className="relative overflow-hidden">
                     <div className="absolute inset-0 bg-gradient-to-r from-[var(--color-primary)] to-orange-400" />
-                    {showAnimation && (
+                    {showAnimation && checkInResult?.success && (
                         <div className="absolute inset-0 flex items-center justify-center">
                             <div className="text-6xl animate-bounce">🎉</div>
                         </div>
@@ -88,7 +81,7 @@ export default function CheckInPanel({ onClose }) {
                             <h3 id="checkin-panel-title" className="font-bold text-lg">
                                 {t('daily_checkin')}
                             </h3>
-                            <button ref={closeButton} onClick={onClose} className="text-white/80 hover:text-white" aria-label="Close">
+                            <button ref={closeButton} onClick={close} className="text-white/80 hover:text-white" aria-label="Close">
                                 <X size={24} />
                             </button>
                         </div>
@@ -112,8 +105,8 @@ export default function CheckInPanel({ onClose }) {
                 {/* Week Calendar */}
                 <div className="p-4 bg-[var(--color-bg-app)]">
                     <div className="grid grid-cols-7 gap-2">
-                        {weekDays.map((day, index) => (
-                            <div key={index} className="text-center">
+                        {weekDays.map((day) => (
+                            <div key={day.key} data-checkin-day={day.key} className="text-center">
                                 <p className="text-xs text-[var(--color-text-muted)] mb-1">
                                     {language === 'zh' ? day.day : day.day_en}
                                 </p>
@@ -150,9 +143,9 @@ export default function CheckInPanel({ onClose }) {
                     </div>
                 )}
 
-                {checkInResult?.reason === 'checkin_save_failed' && (
+                {checkInResult?.success===false && checkInResult.reason!=='already_checked_in' && (
                     <p role="alert" className="px-4 py-3 text-sm text-[var(--color-text-main)]">
-                        {t('checkin_save_failed')}
+                        {t(checkInResult.reason)}
                     </p>
                 )}
 
@@ -170,6 +163,8 @@ export default function CheckInPanel({ onClose }) {
                     </div>
                 )}
 
+                {unavailable&&<button type="button" onClick={retrySocialDataRead} className="btn btn-ghost text-sm mx-4">{t('social_retry')}</button>}
+                <p className="text-xs text-center text-[var(--color-text-muted)] px-4">{t('checkin_utc_reset')}</p>
                 {/* Check In Button */}
                 <div className="p-4">
                     <button
@@ -183,7 +178,7 @@ export default function CheckInPanel({ onClose }) {
                         )}
                     >
                         <Calendar size={20} />
-                        {t(unavailable ? 'checkin_unavailable' : hasChecked ? 'already_checked_in' : 'check_in_now')}
+                        {t(pending?'loading':unavailable?'checkin_unavailable':hasChecked?'already_checked_in':'check_in_now')}
                     </button>
                 </div>
             </div>

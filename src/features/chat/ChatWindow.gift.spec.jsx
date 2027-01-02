@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LanguageProvider } from '../../context/LanguageContext';
 import { SocialProvider, useSocial } from '../../context/SocialContext';
+import { notifySocialChanged } from '../../services/storage/socialAuthority.js';
 import { LOCALES } from '../../data/locales';
 import ChatWindow from './ChatWindow';
 
@@ -77,6 +78,8 @@ async function selectFlower(lang) {
     return dialog.getByRole('button', { name: t.send_gift_cost.replace('{emoji}', '🌹').replace('{cost}', '10') });
 }
 
+async function clickGift(button){const node=await button;await act(async()=>fireEvent.click(node));}
+
 beforeEach(async () => {
     await import('./components/GiftPanel');
     vi.useFakeTimers();
@@ -108,8 +111,8 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
         });
 
         const refused = render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
-        fireEvent.click(await selectFlower(lang));
-        act(() => vi.advanceTimersByTime(800));
+        await clickGift(selectFlower(lang));
+        await act(async () => vi.advanceTimersByTimeAsync(800));
         expect(screen.getByRole('alert')).toHaveTextContent(LOCALES[lang].gift_save_failed);
         expect(screen.queryByText(LOCALES[lang].gift_sent_success, { exact: false })).not.toBeInTheDocument();
         expect(fixture.sendMessage).not.toHaveBeenCalled();
@@ -120,7 +123,7 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
         render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
         const retry = await selectFlower(lang);
         const retriedAt = new Date().toISOString();
-        fireEvent.click(retry);
+        await clickGift(retry);
         expect(write).toHaveBeenCalledTimes(2);
         expect(fixture.sendMessage).not.toHaveBeenCalled();
         const saved = storageState();
@@ -133,7 +136,7 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
                 progress: { task_sticker: 1, task_chat3: 2, task_gift: 1 },
             },
         });
-        act(() => vi.advanceTimersByTime(800));
+        await act(async () => vi.advanceTimersByTimeAsync(800));
         expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
         expect(fixture.sendMessage).toHaveBeenCalledWith(fixture.chat.id, '[GIFT:🌹:鲜花:Flower]');
         expect(screen.getByText(LOCALES[lang].gift_sent)).toBeInTheDocument();
@@ -155,7 +158,7 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
         })));
         const write = vi.spyOn(localStorage, 'setItem');
         render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
-        fireEvent.click(await selectFlower(lang));
+        await clickGift(selectFlower(lang));
         const saved = storageState();
         expect(saved.points).toBe(70);
         expect(saved.gifts).toHaveLength(1);
@@ -167,12 +170,12 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
             if (receipt instanceof Error) throw receipt;
             return receipt;
         });
-        act(() => vi.advanceTimersByTime(800));
+        await act(async () => vi.advanceTimersByTimeAsync(800));
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
         const toast = document.querySelector('.toast');
         expect(toast).toHaveTextContent(lang === 'zh' ? '礼物已记账' : 'Gift saved');
         expect(toast).toHaveTextContent(LOCALES[lang][keyName]);
-        act(() => vi.advanceTimersByTime(10000));
+        await act(async () => vi.advanceTimersByTimeAsync(10000));
         expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
         expect(fixture.sendMessage).toHaveBeenCalledWith(fixture.chat.id, '[GIFT:🌹:鲜花:Flower]');
         expect(write).toHaveBeenCalledTimes(1);
@@ -188,8 +191,8 @@ describe.each(['en', 'zh'])('gift receipt through ChatWindow (%s)', lang => {
         const external = JSON.stringify({ ...initial, points: 35, unrelatedNewField: true }, null, 1);
         localStorage.setItem(key, external);
         const write = vi.spyOn(localStorage, 'setItem');
-        fireEvent.click(submit);
-        act(() => vi.advanceTimersByTime(800));
+        await clickGift(submit);
+        await act(async () => vi.advanceTimersByTimeAsync(800));
         expect(screen.getByRole('alert')).toHaveTextContent(LOCALES[lang].gift_storage_unavailable);
         expect(fixture.sendMessage).not.toHaveBeenCalled();
         expect(localStorage.getItem(key)).toBe(external);
@@ -209,8 +212,8 @@ describe('one gift confirmation per mounted form', () => {
         return dialog.getByRole('button', { name: 'Send 🎂 (20 pts)' });
     }
 
-    function clickTwice(submit) {
-        act(() => {
+    async function clickTwice(submit) {
+        await act(async () => {
             submit.click();
             submit.click();
         });
@@ -223,11 +226,11 @@ describe('one gift confirmation per mounted form', () => {
         render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
         const submit = await openCake();
         if (kind === 'same React batch') {
-            clickTwice(submit);
+            await clickTwice(submit);
         } else {
             const reenter = vi.fn(() => submit.click());
             submit.addEventListener('click', reenter, { once: true });
-            fireEvent.click(submit);
+            await clickGift(submit);
             expect(reenter).toHaveBeenCalledTimes(1);
         }
         const accepted = storageState();
@@ -239,9 +242,9 @@ describe('one gift confirmation per mounted form', () => {
         expect(fixture.sendMessage).not.toHaveBeenCalled();
 
         fixture.sendMessage.mockReturnValueOnce({ success: false, error: 'ai_busy' });
-        act(() => vi.advanceTimersByTime(800));
+        await act(async () => vi.advanceTimersByTimeAsync(800));
         expect(screen.getByText(LOCALES.en.gift_notice_busy)).toBeInTheDocument();
-        act(() => vi.advanceTimersByTime(60000));
+        await act(async () => vi.advanceTimersByTimeAsync(60000));
         expect(writes).toHaveBeenCalledTimes(1);
         expect(fixture.sendMessage).toHaveBeenCalledExactlyOnceWith(fixture.chat.id, '[GIFT:🎂:蛋糕:Cake]');
         expect(storageState()).toEqual(accepted);
@@ -256,26 +259,26 @@ describe('one gift confirmation per mounted form', () => {
         });
         render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
         const submit = await openCake();
-        clickTwice(submit);
+        await clickTwice(submit);
         expect(localStorage.getItem(key)).toBe(raw);
         expect(writes).toHaveBeenCalledTimes(1);
         expect(submit).toBeDisabled();
-        act(() => vi.advanceTimersByTime(799));
+        await act(async () => vi.advanceTimersByTimeAsync(799));
         expect(submit).toBeDisabled();
         expect(fixture.sendMessage).not.toHaveBeenCalled();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-        act(() => vi.advanceTimersByTime(1));
+        await act(async () => vi.advanceTimersByTimeAsync(1));
         expect(screen.getByRole('alert')).toHaveTextContent(LOCALES.en.gift_save_failed);
         expect(submit).toBeEnabled();
 
-        clickTwice(submit);
+        await clickTwice(submit);
         expect(writes).toHaveBeenCalledTimes(2);
         const saved = storageState();
         expect(saved.points).toBe(60);
         expect(saved.intimacy.person).toBe(27);
         expect(saved.gifts).toHaveLength(1);
         expect(saved.dailyTasks).toEqual(paidToday().dailyTasks);
-        act(() => vi.advanceTimersByTime(60000));
+        await act(async () => vi.advanceTimersByTimeAsync(60000));
         expect(fixture.sendMessage).toHaveBeenCalledExactlyOnceWith(fixture.chat.id, '[GIFT:🎂:蛋糕:Cake]');
         expect(writes).toHaveBeenCalledTimes(2);
         expect(storageState()).toEqual(saved);
@@ -286,15 +289,15 @@ describe('one gift confirmation per mounted form', () => {
         localStorage.setItem(key, JSON.stringify(paidToday()));
         const writes = vi.spyOn(localStorage, 'setItem');
         render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
-        fireEvent.click(await openCake());
+        await clickGift(openCake());
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-        fireEvent.click(await openCake());
+        await clickGift(openCake());
 
         expect(storageState().points).toBe(40);
         expect(storageState().gifts).toHaveLength(2);
         expect(writes).toHaveBeenCalledTimes(2);
-        act(() => vi.advanceTimersByTime(800));
+        await act(async () => vi.advanceTimersByTimeAsync(800));
         expect(fixture.sendMessage).toHaveBeenCalledTimes(2);
         expect(writes).toHaveBeenCalledTimes(2);
     });
@@ -307,13 +310,13 @@ it('the delayed ChatWindow notification crossing UTC midnight does not mark tomo
     localStorage.setItem(key, JSON.stringify(seed()));
     const writes = vi.spyOn(localStorage, 'setItem');
     render(<ChatWindow chatId={fixture.chat.id} />, { wrapper: Wrapper });
-    fireEvent.click(await selectFlower('en'));
+    await clickGift(selectFlower('en'));
     const clicked = storageState();
     expect(clicked.gifts[0].sentAt).toBe(start.toISOString());
     expect(clicked.dailyTasks.date).toBe(today);
     expect(clicked.dailyTasks.completed).toContain('task_gift');
     expect(clicked.points).toBe(80);
-    act(() => vi.advanceTimersByTime(800));
+    await act(async () => vi.advanceTimersByTimeAsync(800));
     expect(new Date().toISOString()).toBe('2026-12-17T00:00:00.400Z');
     expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
     expect(fixture.sendMessage).toHaveBeenCalledWith(fixture.chat.id, '[GIFT:🌹:鲜花:Flower]');
@@ -321,7 +324,7 @@ it('the delayed ChatWindow notification crossing UTC midnight does not mark tomo
     expect(storageState()).toEqual(clicked);
 });
 
-it('checks current balance before charging, including a later callback from the same render', () => {
+it('checks current balance before charging, including a later callback from the same render', async () => {
     const initial = seed({
         points: 10,
         dailyTasks: { date: today, completed: ['task_gift'], progress: { task_gift: 1 } },
@@ -331,9 +334,9 @@ it('checks current balance before charging, including a later callback from the 
     const rendered = mountStore();
     const before = rendered.result.current;
     let first, second;
-    act(() => {
-        first = before.sendGift('person', 'flower');
-        second = before.sendGift('person', 'flower');
+    await act(async () => {
+        first = await before.sendGift('person', 'flower');
+        second = await before.sendGift('person', 'flower');
     });
     expect(first).toMatchObject({ success: true, gift: { id: 'flower' }, newIntimacy: 22 });
     expect(second).toEqual({ success: false, reason: 'insufficient_points' });
@@ -342,29 +345,29 @@ it('checks current balance before charging, including a later callback from the 
     expect(writes).toHaveBeenCalledTimes(1);
 });
 
-it('does not use the unearned gift task reward to pay for a gift', () => {
+it('does not use the unearned gift task reward to pay for a gift', async () => {
     const raw = JSON.stringify(seed({ points: 9 }));
     localStorage.setItem(key, raw);
     const writes = vi.spyOn(localStorage, 'setItem');
     const rendered = mountStore();
     let refused;
-    act(() => { refused = rendered.result.current.sendGift('person', 'flower'); });
+    await act(async () => { refused = await rendered.result.current.sendGift('person', 'flower'); });
     expect(refused).toEqual({ success: false, reason: 'insufficient_points' });
     expect(localStorage.getItem(key)).toBe(raw);
     expect(writes).not.toHaveBeenCalled();
 });
 
-it('caps intimacy and credits the tenth-gift badge and task once using the existing rewards', () => {
+it('caps intimacy and credits the tenth-gift badge and task once using the existing rewards', async () => {
     const gifts = Array.from({ length: 9 }, (_, i) => ({ id: 'flower', recipientId: 'prior' + i, sentAt: '2026-12-12T04:30:00.000Z' }));
     const initial = seed({ gifts, intimacy: { person: 97 } });
     localStorage.setItem(key, JSON.stringify(initial));
     const writes = vi.spyOn(localStorage, 'setItem');
     const rendered = mountStore();
     let first, second;
-    act(() => {
+    await act(async () => {
         const sendGift = rendered.result.current.sendGift;
-        first = sendGift('person', 'flower');
-        second = sendGift('person', 'flower');
+        first = await sendGift('person', 'flower');
+        second = await sendGift('person', 'flower');
     });
     expect(first).toMatchObject({ success: true, newIntimacy: 100 });
     expect(second).toMatchObject({ success: true, newIntimacy: 100 });
@@ -378,32 +381,32 @@ it('caps intimacy and credits the tenth-gift badge and task once using the exist
     expect(final.unknown).toEqual(initial.unknown);
 });
 
-it('does not consume intimacy cooldown or acknowledge a badge until its write succeeded', () => {
+it('does not consume intimacy cooldown or acknowledge a badge until its write succeeded', async () => {
     localStorage.setItem(key, JSON.stringify(seed()));
     const writes = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => {
         throw new DOMException('Synthetic quota rejection', 'QuotaExceededError');
     });
     const mounted = mountStore();
-    act(() => {
+    await act(async () => {
         const social = mounted.result.current;
-        social.addChatIntimacy('person');
+        await social.addChatIntimacy('person');
         expect(storageState().intimacy.person).toBe(17);
-        social.addChatIntimacy('person');
-        social.addChatIntimacy('person');
+        await social.addChatIntimacy('person');
+        await social.addChatIntimacy('person');
         expect(storageState().intimacy.person).toBe(18);
 
         writes.mockImplementationOnce(() => { throw new DOMException('Synthetic quota rejection', 'QuotaExceededError'); });
-        expect(social.unlockAchievement('first_chat')).toBe(false);
+        expect(await social.unlockAchievement('first_chat')).toBe(false);
         expect(storageState().achievements).toEqual([]);
-        expect(social.unlockAchievement('first_chat')).toMatchObject({ id: 'first_chat', points: 10 });
-        expect(social.unlockAchievement('first_chat')).toBe(false);
+        expect(await social.unlockAchievement('first_chat')).toMatchObject({ id: 'first_chat', points: 10 });
+        expect(await social.unlockAchievement('first_chat')).toBe(false);
     });
     expect(writes).toHaveBeenCalledTimes(4);
     expect(storageState().points).toBe(90);
     expect(storageState().achievements).toHaveLength(1);
 });
 
-it('uses the newly earned tenth gift award as current balance without granting it twice', () => {
+it('uses the newly earned tenth gift award as current balance without granting it twice', async () => {
     const initial = seed({
         points: 10,
         gifts: Array.from({ length: 9 }, () => ({ id: 'flower', recipientId: 'person', sentAt: '2026-12-12T04:30:00.000Z' })),
@@ -413,11 +416,38 @@ it('uses the newly earned tenth gift award as current balance without granting i
     const writes = vi.spyOn(localStorage, 'setItem');
     const mounted = mountStore();
     const { sendGift } = mounted.result.current;
-    act(() => {
-        expect(sendGift('person', 'flower').success).toBe(true);
-        expect(sendGift('person', 'flower').success).toBe(true);
+    await act(async () => {
+        expect((await sendGift('person', 'flower')).success).toBe(true);
+        expect((await sendGift('person', 'flower')).success).toBe(true);
     });
     expect(writes.mock.calls.map(([, raw]) => JSON.parse(raw).points)).toEqual([50, 40]);
     expect(storageState().achievements).toHaveLength(1);
     expect(storageState().gifts).toHaveLength(11);
+});
+
+
+it('an already recorded gift may notify the same chat but must not close a reopened unconfirmed form',async()=>{
+    localStorage.setItem(localeKey,JSON.stringify('en'));localStorage.setItem(key,JSON.stringify(seed()));
+    render(<ChatWindow chatId={fixture.chat.id}/>,{wrapper:Wrapper});
+    await clickGift(selectFlower('en'));fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Close'}));
+    const next=await selectFlower('en');await act(async()=>vi.advanceTimersByTimeAsync(800));
+    expect(fixture.sendMessage).toHaveBeenCalledTimes(1);expect(next).toBeInTheDocument();expect(next).toBeEnabled();
+    expect(storageState().gifts).toHaveLength(1);
+});
+
+it('retirement of the conversation session cancels its saved gift notice without recharging',async()=>{
+    localStorage.setItem(localeKey,JSON.stringify('en'));localStorage.setItem(key,JSON.stringify(seed()));
+    const view=render(<ChatWindow chatId={fixture.chat.id}/>,{wrapper:Wrapper});
+    await clickGift(selectFlower('en'));const saved=storageState();view.unmount();
+    await act(async()=>vi.advanceTimersByTimeAsync(800));
+    expect(fixture.sendMessage).not.toHaveBeenCalled();expect(storageState()).toEqual(saved);
+});
+
+it('a full restore invalidation fences an old delayed notice even when the recorded gift bytes are identical',async()=>{
+    localStorage.setItem(localeKey,JSON.stringify('en'));localStorage.setItem(key,JSON.stringify(seed()));
+    render(<ChatWindow chatId={fixture.chat.id}/>,{wrapper:Wrapper});
+    await clickGift(selectFlower('en'));const saved=storageState();
+    await act(async()=>notifySocialChanged(true));await act(async()=>vi.advanceTimersByTimeAsync(800));
+    expect(fixture.sendMessage).not.toHaveBeenCalled();expect(storageState()).toEqual(saved);
+    expect(screen.getByText(LOCALES.en.gift_notice_retired)).toBeInTheDocument();
 });

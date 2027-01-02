@@ -224,7 +224,7 @@ export default function Settings() {
                                             <div className="stat-card-label">{t('streak_stat')}</div>
                                             <div className="stat-card-value stat-value-streak">
                                                 <Calendar size={14} />
-                                                {streakDays}
+                                                {streakDays??'—'}
                                             </div>
                                         </button>
                                         <button
@@ -235,7 +235,7 @@ export default function Settings() {
                                             <div className="stat-card-label">{t('total_points')}</div>
                                             <div className="stat-card-value stat-value-points">
                                                 <Trophy size={14} />
-                                                {points}
+                                                {points??'—'}
                                             </div>
                                         </button>
                                         <button
@@ -246,7 +246,7 @@ export default function Settings() {
                                             <div className="stat-card-label">{t('daily_tasks')}</div>
                                             <div className="stat-card-value stat-value-streak">
                                                 <ClipboardList size={14} />
-                                                {taskProgress.completed}/{taskProgress.total}
+                                                {taskProgress.completed??'—'}/{taskProgress.total}
                                             </div>
                                         </button>
                                     </div>

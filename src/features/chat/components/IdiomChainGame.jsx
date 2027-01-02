@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, Trophy, RefreshCw } from 'lucide-react';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
-import { useSocial } from '../../../context/SocialContext';
+import { useLocalGameReward } from '../../../hooks/useLocalGameReward';
 import { findNextIdiom, getIdiomMeaning, isKnownIdiom } from '../../../data/localGameContent';
 
 const POINTS_PER_ROUND = 5;
@@ -10,13 +10,13 @@ const POINTS_PER_ROUND = 5;
 export default function IdiomChainGame({ aiName, onClose, onResult }) {
     const { t, language } = useLanguage();
     const trapRef = useFocusTrap(true, onClose);
-    const { addPoints, updateTaskProgress } = useSocial();
+    const reward=useLocalGameReward(),submitting=useRef(false),terminal=useRef(false);
 
     const [input, setInput] = useState('');
     const [rounds, setRounds] = useState(0);
     const [history, setHistory] = useState([]); // [{type:'user'|'ai', idiom, meaning?, valid}]
     const [gameOver, setGameOver] = useState(false);
-    const [totalPts, setTotalPts] = useState(0);
+    const totalPts=reward.credited;
     const [requiredChar, setRequiredChar] = useState('');
     const inputRef = useRef(null);
     const historyRef = useRef(null);
@@ -32,10 +32,10 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
         }
     }, [history]);
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
         const userIdiom = input.trim();
-        if (!userIdiom || gameOver) return;
+        if(!userIdiom||gameOver||terminal.current||submitting.current)return;
 
         // Basic validation: must be 4 Chinese characters
         if (!/^[\u4e00-\u9fa5]{4}$/.test(userIdiom)) {
@@ -62,14 +62,11 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
             return;
         }
 
-        setInput('');
+        submitting.current=true;setInput('');
         const used = history.map(item => item.idiom).filter(Boolean);
         const aiIdiom = findNextIdiom(userIdiom, [...used, userIdiom]);
         const newRounds = rounds + 1;
-        const newPts = totalPts + POINTS_PER_ROUND;
-        addPoints(POINTS_PER_ROUND);
         setRounds(newRounds);
-        setTotalPts(newPts);
 
         if (!aiIdiom) {
             setHistory(h => [
@@ -77,9 +74,9 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
                 { type: 'user', idiom: userIdiom },
                 { type: 'win', msg: language === 'zh' ? '本地词库接不上了，你赢了！' : 'The local bank has no reply—you win!' },
             ]);
-            setGameOver(true);
-            updateTaskProgress('task_game', 1);
-            onResult?.({ result: 'win', rounds: newRounds, points: newPts });
+            setGameOver(true);terminal.current=true;
+            const receipt=await reward.claim(POINTS_PER_ROUND,true);submitting.current=false;
+            if(receipt.current)onResult?.({result:'win',rounds:newRounds,points:totalPts+(receipt.ok?POINTS_PER_ROUND:0),rewardSaved:receipt.ok&&!reward.failed});
             return;
         }
 
@@ -94,23 +91,28 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
             },
         ]);
         setRequiredChar(aiIdiom.slice(-1));
-        setTimeout(() => inputRef.current?.focus(), 100);
+        const receipt=await reward.claim(POINTS_PER_ROUND,false);submitting.current=false;
+        if(receipt.current)inputRef.current?.focus();
     };
 
     const handleReset = () => {
+        if(reward.pending||submitting.current)return;terminal.current=false;reward.reset();
         setInput('');
         setRounds(0);
         setHistory([]);
         setGameOver(false);
-        setTotalPts(0);
         setRequiredChar('');
         setTimeout(() => inputRef.current?.focus(), 100);
     };
 
-    const handleFinish = () => {
-        if (rounds > 0) {
-            updateTaskProgress('task_game', 1);
-            onResult?.({ result: 'win', rounds, points: totalPts });
+    const handleFinish = async () => {
+        if(submitting.current||reward.pending)return;
+        if(terminal.current){if(gameOver)onClose();return;}
+        terminal.current=true;
+        if(rounds>0){
+            const receipt=await reward.claim(0,true);
+            if(receipt.current)onResult?.({result:'win',rounds,points:totalPts,rewardSaved:receipt.ok&&!reward.failed});
+            if(!receipt.current)return;
         }
         onClose();
     };
@@ -125,6 +127,8 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
             onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
             <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('game_idiom_chain')} className="w-full max-w-sm mx-4 bg-[var(--color-bg-white)] rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-scale-spring flex flex-col max-h-[90vh]">
+                {reward.pending>0&&<p role="status">{t('loading')}</p>}
+                {reward.failed&&<p role="alert">{t('social_reward_failed')}</p>}
                 {/* Header */}
                 <div
                     className="relative px-5 pt-5 pb-4 flex-shrink-0"
@@ -238,7 +242,7 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
                                 />
                                 <button
                                     type="submit"
-                                    disabled={!input.trim()}
+                                    disabled={!input.trim()||!!reward.pending}
                                     className="btn btn-primary px-4"
                                 >
                                     {t('idiom_submit')}
@@ -254,11 +258,11 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
                                 </div>
                             )}
                             <div className="flex gap-2">
-                                <button onClick={handleReset} className="btn btn-secondary flex-1 flex items-center justify-center gap-2">
+                                <button onClick={handleReset} disabled={!!reward.pending} className="btn btn-secondary flex-1 flex items-center justify-center gap-2">
                                     <RefreshCw size={16} />
                                     {t('idiom_play_again')}
                                 </button>
-                                <button onClick={handleFinish} className="btn btn-ghost flex-1">
+                                <button onClick={handleFinish} disabled={!!reward.pending} className="btn btn-ghost flex-1">
                                     {t('finish')}
                                 </button>
                             </div>

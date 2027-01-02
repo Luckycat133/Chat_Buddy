@@ -89,7 +89,7 @@ export default function RedPacketPanel({ recipientName, onClose, onSend }) {
                         </div>
 
                         <p className="text-center text-yellow-200/60 text-xs mt-3">
-                            {t('current_points')}: {points}
+                            {t('current_points')}: {points??'—'}
                         </p>
                     </div>
 

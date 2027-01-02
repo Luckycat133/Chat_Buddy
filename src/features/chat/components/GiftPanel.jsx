@@ -1,43 +1,42 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useRef, useLayoutEffect } from 'react';
 import { X, Gift, Heart, Star, Diamond, Crown, Flower2 } from 'lucide-react';
 import { useSocial } from '../../../context/SocialContext';
 import { useLanguage } from '../../../context/LanguageContext';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { cn } from '../../../utils/cn';
 
-export default function GiftPanel({ recipientId, recipientName, onClose, onGiftSent }) {
-    const { gifts, sendGift, points, getIntimacy, getIntimacyLevel } = useSocial();
+export default function GiftPanel({ recipientId, recipientName, onClose, onGiftCommitted }) {
+    const { gifts, sendGift, points, getIntimacy, getIntimacyLevel, canGift, socialSnapshot, retrySocialDataRead } = useSocial();
     const { t, language } = useLanguage();
-    const trapRef = useFocusTrap(true, onClose);
-    const submissionLocked = useRef(false);
-    const [selectedGift, setSelectedGift] = useState(null);
-    const [sending, setSending] = useState(false);
-    const [result, setResult] = useState(null);
-
-    const intimacy = getIntimacy(recipientId);
-    const intimacyLevel = getIntimacyLevel(recipientId);
-    const canSubmit = Boolean(selectedGift && !sending && !result?.success);
-
-    const handleSend = useCallback(async () => {
-        if (!selectedGift || submissionLocked.current) return;
-        // Close the same-render double-click window before writing the gift.
-        submissionLocked.current = true;
-        setSending(true);
-
-        const sendResult = sendGift(recipientId, selectedGift.id);
-
-        setTimeout(() => {
-            setSending(false);
-            setResult(sendResult);
-
-            if (sendResult.success === false) {
-                // A confirmed save failure permits a new attempt after showing the result.
-                submissionLocked.current = false;
-            } else if (sendResult.success === true) {
-                onGiftSent?.(selectedGift, sendResult.newIntimacy);
-            }
-        }, 800);
-    }, [selectedGift, recipientId, sendGift, onGiftSent]);
+    const submissionLocked=useRef(false),owner=useRef(null),timer=useRef(null),active=useRef(false);
+    const [selectedGift,setSelectedGift]=useState(null);
+    const [selectedSnapshot,setSelectedSnapshot]=useState(null);
+    const [sending,setSending]=useState(false);
+    const [result,setResult]=useState(null);
+    useLayoutEffect(()=>{active.current=true;return()=>{active.current=false;owner.current?.abort();clearTimeout(timer.current);};},[]);
+    const close=()=>{
+        owner.current?.abort();clearTimeout(timer.current);
+        onClose();
+    };
+    const trapRef=useFocusTrap(true,close);
+    const intimacy=getIntimacy(recipientId),intimacyLevel=getIntimacyLevel(recipientId);
+    const available=canGift(recipientId);
+    const expired=!!selectedSnapshot&&(selectedSnapshot.raw!==socialSnapshot.raw||selectedSnapshot.epoch!==socialSnapshot.epoch);
+    const canSubmit=Boolean(available&&selectedGift&&!sending&&!result?.success&&!expired);
+    const handleSend=async()=>{
+        if(!canSubmit||submissionLocked.current)return;
+        submissionLocked.current=true;setSending(true);
+        const controller=new AbortController();owner.current=controller;
+        const gift=selectedGift;
+        const sendResult=await sendGift(recipientId,gift.id,{signal:controller.signal,opened:selectedSnapshot});
+        if(!active.current||owner.current!==controller||controller.signal.aborted)return;
+        if(sendResult.success)onGiftCommitted?.(sendResult);
+        timer.current=setTimeout(()=>{
+            if(!active.current||controller.signal.aborted)return;
+            setSending(false);setResult(sendResult);owner.current=null;
+            if(!sendResult.success)submissionLocked.current=false;
+        },800);
+    };
 
     const getGiftIcon = (giftId) => {
         const icons = {
@@ -52,7 +51,7 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
     };
 
     return (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end justify-center" role="presentation" onClick={onClose}>
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end justify-center" role="presentation" onClick={close}>
             <div
                 ref={trapRef}
                 role="dialog"
@@ -68,10 +67,10 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
                             {t('send_gift_to', { name: recipientName })}
                         </h3>
                         <p className="text-sm text-[var(--color-text-muted)]">
-                            {t('points')}: {points}
+                            {t('points')}: {points??'—'}
                         </p>
                     </div>
-                    <button onClick={onClose} className="text-[var(--color-text-muted)]" aria-label="Close">
+                    <button onClick={close} className="text-[var(--color-text-muted)]" aria-label="Close">
                         <X size={24} />
                     </button>
                 </div>
@@ -101,13 +100,13 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
                 <div className="p-4 grid grid-cols-3 gap-3">
                     {gifts.map(gift => {
                         const Icon = getGiftIcon(gift.id);
-                        const canAfford = points >= gift.cost;
+                        const canAfford = available && points >= gift.cost && !sending && !result?.success;
                         const isSelected = selectedGift?.id === gift.id;
 
                         return (
                             <button
                                 key={gift.id}
-                                onClick={() => canAfford && setSelectedGift(gift)}
+                                onClick={() => { if(canAfford){setSelectedSnapshot(socialSnapshot);setSelectedGift(gift);setResult(null);} }}
                                 disabled={!canAfford}
                                 className={cn(
                                     "p-4 rounded-xl border-2 transition-all",
@@ -136,13 +135,11 @@ export default function GiftPanel({ recipientId, recipientName, onClose, onGiftS
                         "px-4 py-2 text-center text-sm font-medium",
                         result.success ? "text-green-600 bg-green-50" : "text-red-600 bg-red-50"
                     )}>
-                        {result.success ? `🎉 ${t('gift_sent_success')}` : t(
-                            result.reason === 'gift_save_failed' || result.reason === 'gift_storage_unavailable'
-                                ? result.reason : 'insufficient_points'
-                        )}
+                        {result.success ? `🎉 ${t('gift_sent_success')}` : t(result.reason==='invalid_gift'?'gift_storage_unavailable':result.reason)}
                     </div>
                 )}
 
+                {!sending&&!result?.success&&(!available||expired)&&<p role="status" className="px-4 text-sm text-[var(--color-text-muted)]">{t('gift_storage_unavailable')} <button type="button" onClick={()=>{retrySocialDataRead();setSelectedSnapshot(null);setSelectedGift(null);setResult(null);}}>{t('social_retry')}</button></p>}
                 {/* Send Button */}
                 <div className="p-4 border-t border-[var(--color-border)]">
                     <button

@@ -77,7 +77,7 @@ export default function AchievementsPage() {
                                     />
                                 ))}
                             </div>
-                            <span className="text-xs opacity-80">{taskProgress.completed}/{taskProgress.total}</span>
+                            <span className="text-xs opacity-80">{taskProgress.completed??'—'}/{taskProgress.total}</span>
                         </div>
                     </button>
 
@@ -85,17 +85,17 @@ export default function AchievementsPage() {
                     <div className="grid grid-cols-3 gap-4 text-center text-white">
                         <div className="bg-white/20 rounded-xl p-3">
                             <Trophy className="mx-auto mb-1" size={24} />
-                            <p className="text-2xl font-bold">{unlockedCount}/{achievements.length}</p>
+                            <p className="text-2xl font-bold">{achievements.length?`${unlockedCount}/${achievements.length}`:'—'}</p>
                             <p className="text-xs opacity-80">{t('unlocked')}</p>
                         </div>
                         <div className="bg-white/20 rounded-xl p-3">
                             <Star className="mx-auto mb-1" size={24} />
-                            <p className="text-2xl font-bold">{points}</p>
+                            <p className="text-2xl font-bold">{points??'—'}</p>
                             <p className="text-xs opacity-80">{t('total_points')}</p>
                         </div>
                         <div className="bg-white/20 rounded-xl p-3">
                             <Flame className="mx-auto mb-1" size={24} />
-                            <p className="text-2xl font-bold">{streakDays}</p>
+                            <p className="text-2xl font-bold">{streakDays??'—'}</p>
                             <p className="text-xs opacity-80">{t('streak_days')}</p>
                         </div>
                     </div>
