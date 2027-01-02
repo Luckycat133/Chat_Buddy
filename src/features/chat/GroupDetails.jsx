@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect,useRef,useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, Megaphone, BarChart3, Download, X, Check, Search } from 'lucide-react';
 import { useChat } from './context/ChatContext';
@@ -7,52 +7,79 @@ import { useLanguage } from '../../context/LanguageContext';
 import { cn } from '../../utils/cn';
 import GroupAnnouncement from './components/GroupAnnouncement';
 import GroupPoll from './components/GroupPoll';
+import {canManageLocalGroup,localFieldValue,projectLocalPermissions} from '../../core/chat/LocalGroupCommands';
+import {localGroupError} from './services/localGroupErrors';
 
-export default function GroupDetails() {
-    const { id } = useParams();
-    const navigate = useNavigate();
-    const { chats, personas, deleteChat, updateChat, sendMessage, clearChatMessages } = useChat();
-    const { t, language } = useLanguage();
-
-    const chat = chats.find(c => c.id === id);
-    const [name, setName] = useState(chat?.name || '');
-    const [permissions, setPermissions] = useState(chat?.permissions || { allowReactions: true, allowImages: false });
-
-    // Feature modals
-    const [showAnnouncement, setShowAnnouncement] = useState(false);
-    const [showPoll, setShowPoll] = useState(false);
-    const [showAddMember, setShowAddMember] = useState(false);
-
-    if (!chat) return <div className="flex items-center justify-center h-full bg-[var(--color-bg-app)] text-[var(--color-text-muted)]">{t('chat_not_found')}</div>;
-
-    const handleSaveName = () => {
-        if (name.trim()) {
-            updateChat(id, { name });
+export default function GroupDetails(){
+    const {id}=useParams();
+    const {chats,chatsHydrated=true,localChatGeneration=0}=useChat();
+    const {t}=useLanguage();
+    const chat=chats.find(row=>row.id===id);
+    if(!chatsHydrated)return <div className="flex items-center justify-center h-full bg-[var(--color-bg-app)] text-[var(--color-text-muted)]">{t('loading')}</div>;
+    if(!chat)return <div className="flex items-center justify-center h-full bg-[var(--color-bg-app)] text-[var(--color-text-muted)]">{t('chat_not_found')}</div>;
+    return <GroupDetailsSession key={JSON.stringify([id,localChatGeneration])} id={id} chat={chat}/>;
+}
+function GroupDetailsSession({id,chat}){
+    const navigate=useNavigate();
+    const {personas,captureLocalChatReceipt,applyLocalChatCommand,localChatActionsAvailable=true}=useChat();
+    const {t,language}=useLanguage();
+    const [nameDraft,setNameDraft]=useState(null),[error,setError]=useState(null);
+    const [pending,setPending]=useState(false),busyRef=useRef(false),owner=useRef(null);
+    useEffect(()=>{const controller=new AbortController();owner.current=controller;return ()=>controller.abort();},[]);
+    const permissions=projectLocalPermissions(chat),isAdmin=canManageLocalGroup(chat);
+    const [showAnnouncement,setShowAnnouncement]=useState(null);
+    const [showPoll,setShowPoll]=useState(null);
+    const [showAddMember,setShowAddMember]=useState(null);
+    const locked=pending||!localChatActionsAvailable||!applyLocalChatCommand;
+    const receipt=()=>captureLocalChatReceipt?.(id,chat)??null;
+    const run=async(command,opened)=>{
+        if(busyRef.current)return {success:false,error:'local_data_busy'};
+        if(!opened||!applyLocalChatCommand||!localChatActionsAvailable)return {success:false,error:'chat_details_unavailable'};
+        const signal=owner.current?.signal;
+        if(!signal||signal.aborted)return {success:false,error:'chat_details_cancelled'};
+        busyRef.current=true;setPending(true);
+        try{return await applyLocalChatCommand(opened,command,signal);}
+        catch{return {success:false,error:'chat_details_unconfirmed',uncertain:true};}
+        finally{busyRef.current=false;if(!signal.aborted)setPending(false);}
+    };
+    const report=async(command,opened=receipt())=>{
+        setError(null);const result=await run(command,opened);
+        if(!owner.current?.signal.aborted&&!result?.success)setError(localGroupError(result?.error,language));
+        return result;
+    };
+    const openModal=set=>{
+        const opened=receipt();
+        if(!opened){setError(localGroupError('chat_details_unavailable',language));return;}
+        setError(null);set(opened);
+    };
+    const editName=value=>{const opened=receipt();setNameDraft(prev=>prev?{...prev,value}:{value,expected:chat.name,receipt:opened});};
+    const handleSaveName=async()=>{
+        if(!nameDraft||busyRef.current)return;
+        if(nameDraft.value===nameDraft.expected){setNameDraft(null);return;}
+        const result=await report({kind:'rename',value:nameDraft.value,expected:nameDraft.expected},nameDraft.receipt);
+        if(result?.success&&!owner.current?.signal.aborted)setNameDraft(null);
+    };
+    const togglePermission=(key,value)=>report({kind:'permission',key,value,expected:localFieldValue(chat,'permission',key)});
+    const toggleFlag=(key,value)=>report({kind:'flag',key,value,expected:chat[key]});
+    const handleDeleteChat=async()=>{
+        const opened=receipt();
+        if(opened&&window.confirm(t('confirm_delete'))){
+            const result=await report({kind:'delete'},opened);
+            if(result?.success&&!owner.current?.signal.aborted)navigate('/');
         }
     };
-
-    const togglePermission = (key, value) => {
-        const newPerms = { ...permissions, [key]: value };
-        setPermissions(newPerms);
-        updateChat(id, { permissions: newPerms });
-    };
-
-    const handleDeleteChat = () => {
-        if (window.confirm(t('confirm_delete'))) {
-            deleteChat(id);
-            navigate('/');
+    const handleClearChat=async()=>{
+        const opened=receipt();
+        if(opened&&window.confirm(t('confirm_clear_history'))){
+            const result=await report({kind:'clear'},opened);
+            if(result?.success&&!owner.current?.signal.aborted){
+                setNameDraft(null);setShowAnnouncement(null);setShowPoll(null);setShowAddMember(null);
+                alert(t('chat_history_cleared'));
+            }
         }
     };
-
-    const handleSaveAnnouncement = (announcementData) => {
-        updateChat(id, { announcement: announcementData });
-        // Optionally send a system message
-        sendMessage(id, `${t('announcement_prefix')} ${announcementData.content}`);
-    };
-
-    const handleDeleteAnnouncement = () => {
-        updateChat(id, { announcement: null });
-    };
+    const handleSaveAnnouncement=(announcement,expected)=>run({kind:'announcement',content:announcement.content,expected,prefix:t('announcement_prefix')},showAnnouncement);
+    const handleDeleteAnnouncement=expected=>run({kind:'announcement',content:null,expected},showAnnouncement);
 
     const handleExportChat = () => {
         if (!chat.messages.length) {
@@ -79,22 +106,14 @@ export default function GroupDetails() {
         URL.revokeObjectURL(url);
     };
 
-    const handleCreatePoll = (poll) => {
-        const currentPolls = chat.polls || [];
-        updateChat(id, { polls: [poll, ...currentPolls] });
-        sendMessage(id, `[POLL:${poll.id}]`);
-    };
-
-    const handleAddMembers = (newParticipantIds) => {
-        const currentParticipants = chat.participants || [];
-        const updatedParticipants = [...new Set([...currentParticipants, ...newParticipantIds])];
-        updateChat(id, { participants: updatedParticipants });
-        // Send system message about new members
-        const newPersonas = newParticipantIds.map(pid => personas.find(p => p.id === pid)).filter(Boolean);
-        const names = newPersonas.map(p => language === 'zh' ? (p.name_zh || p.name) : p.name).join(', ');
-        if (names) {
-            sendMessage(id, `[System] ${names} joined the group`);
-        }
+    const handleCreatePoll=poll=>run({kind:'poll',poll},showPoll);
+    const handleAddMembers=ids=>run({kind:'members',ids,language},showAddMember);
+    const handleNickname=async(pid,pName)=>{
+        const opened=receipt();
+        if(!opened){setError(localGroupError('chat_details_unavailable',language));return;}
+        const expected=localFieldValue(chat,'nickname',pid);
+        const name=window.prompt(t('set_group_nickname'),typeof expected==='string'&&expected?expected:pName);
+        if(name!==null)await report({kind:'nickname',personaId:pid,value:name,expected},opened);
     };
 
     const isDirectChat = chat.participants.length === 2;
@@ -110,6 +129,10 @@ export default function GroupDetails() {
                 <h1 className="text-[17px] font-medium text-[var(--color-text-main)]">{t('chat_info_title')}</h1>
             </div>
 
+            {(!localChatActionsAvailable||error)&&<p role="alert" className="px-4 py-3 text-sm text-red-500">
+                {error||localGroupError('chat_details_unavailable',language)}
+                {!localChatActionsAvailable&&<button type="button" onClick={()=>window.location.reload()} className="ml-2 underline">{language==='zh'?'刷新页面':'Reload this page'}</button>}
+            </p>}
             {/* Members Grid */}
             <div className="bg-[var(--color-bg-white)] p-4 mb-2">
                 <div className="flex flex-wrap gap-4">
@@ -118,28 +141,22 @@ export default function GroupDetails() {
                         if (!persona) return null;
                         const pName = language === 'zh' ? (persona.name_zh || persona.name) : persona.name;
                         return (
-                            <div key={pid} className="flex flex-col items-center w-14 cursor-pointer" onClick={() => {
-                                const currentNickname = chat.nicknames?.[pid] || pName;
-                                const newNickname = window.prompt(t('set_group_nickname'), currentNickname);
-                                if (newNickname !== null) {
-                                    const currentNicknames = chat.nicknames || {};
-                                    updateChat(id, { nicknames: { ...currentNicknames, [pid]: newNickname } });
-                                }
-                            }}>
+                            <button key={pid} type="button" disabled={locked} className="flex flex-col items-center w-14 cursor-pointer" onClick={()=>void handleNickname(pid,pName)}>
                                 <div className="w-12 h-12 rounded-[4px] overflow-hidden bg-[#E0E0E0] mb-1 relative">
                                     <img src={persona.avatar} alt={pName} className="w-full h-full object-cover" />
                                 </div>
                                 <span className="text-[12px] text-[var(--color-text-main)] text-center truncate w-full">
-                                    {chat.nicknames?.[pid] || pName}
+                                    {typeof chat.nicknames?.[pid]==='string'&&chat.nicknames[pid]?chat.nicknames[pid]:pName}
                                 </span>
-                            </div>
+                            </button>
                         );
                     })}
-                    {!isDirectChat && (
+                    {!isDirectChat&&isAdmin && (
                         <div className="flex flex-col items-center w-14">
                             <button type="button" aria-label={t('add_member_title')}
                                 className="w-12 h-12 rounded-[4px] border-2 border-dashed border-[#C7C7CC] flex items-center justify-center mb-1 cursor-pointer hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] transition-colors"
-                                onClick={() => setShowAddMember(true)}
+                                disabled={locked}
+                                onClick={()=>openModal(setShowAddMember)}
                             >
                                 <span aria-hidden="true" className="text-[24px] text-[#C7C7CC]">+</span>
                             </button>
@@ -158,13 +175,19 @@ export default function GroupDetails() {
                     </span>
                     <input
                         type="text"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        onBlur={handleSaveName}
+                        aria-label={isDirectChat?t('chat_name_label'):t('group_name_label')}
+                        disabled={locked}
+                        value={nameDraft?.value??chat.name}
+                        onChange={e=>editName(e.target.value)}
+                        onBlur={event=>{if(!event.relatedTarget?.closest('[data-name-command]'))void handleSaveName();}}
                         className="flex-1 text-right text-[16px] text-[var(--color-text-muted)] focus:outline-none"
                     />
                     <ChevronRight size={20} className="text-[#C7C7CC] ml-1" />
                 </div>
+                {nameDraft&&<div className="flex justify-end gap-3 px-4 pb-2">
+                    <button data-name-command type="button" disabled={locked} onClick={()=>void handleSaveName()} className="min-h-11 text-sm text-[var(--color-primary)]">{t('save')}</button>
+                    <button data-name-command type="button" disabled={pending} onClick={()=>{setNameDraft(null);setError(null);}} className="min-h-11 text-sm">{t('cancel')}</button>
+                </div>}
             </div>
 
             {/* Group Features */}
@@ -172,7 +195,8 @@ export default function GroupDetails() {
                 <div className="bg-[var(--color-bg-white)] mb-2">
                     <button type="button"
                         className="w-full text-left flex items-center px-4 py-3 border-b border-[var(--color-border-light)] cursor-pointer active:bg-[var(--color-bg-hover)]"
-                        onClick={() => setShowAnnouncement(true)}
+                        disabled={locked}
+                        onClick={()=>openModal(setShowAnnouncement)}
                     >
                         <Megaphone size={20} className="text-[var(--color-primary)] mr-3" />
                         <span className="flex-1 text-[16px] text-[var(--color-text-main)]">
@@ -180,14 +204,15 @@ export default function GroupDetails() {
                         </span>
                         {chat.announcement && (
                             <span className="text-xs text-[var(--color-text-muted)] mr-2 truncate max-w-[100px]">
-                                {chat.announcement.content}
+                                {typeof chat.announcement.content==='string'?chat.announcement.content:''}
                             </span>
                         )}
                         <ChevronRight size={20} className="text-[#C7C7CC]" />
                     </button>
                     <button type="button"
                         className="w-full text-left flex items-center px-4 py-3 border-b border-[var(--color-border-light)] cursor-pointer active:bg-[var(--color-bg-hover)]"
-                        onClick={() => setShowPoll(true)}
+                        disabled={locked}
+                        onClick={()=>openModal(setShowPoll)}
                     >
                         <BarChart3 size={20} className="text-[var(--color-primary)] mr-3" />
                         <span className="flex-1 text-[16px] text-[var(--color-text-main)]">
@@ -217,12 +242,14 @@ export default function GroupDetails() {
                 <ToggleItem
                     label={t('allow_reactions')}
                     checked={permissions.allowReactions}
-                    onChange={(v) => togglePermission('allowReactions', v)}
+                    disabled={locked}
+                    onChange={v=>togglePermission('allowReactions',v)}
                 />
                 <ToggleItem
                     label={t('allow_images')}
                     checked={permissions.allowImages}
-                    onChange={(v) => togglePermission('allowImages', v)}
+                    disabled={locked}
+                    onChange={v=>togglePermission('allowImages',v)}
                 />
             </div>
 
@@ -230,14 +257,16 @@ export default function GroupDetails() {
             <div className="bg-[var(--color-bg-white)] mb-2">
                 <ToggleItem
                     label={t('mute_notifications')}
-                    checked={chat.isMuted || false}
-                    onChange={(v) => updateChat(id, { isMuted: v })}
+                    checked={chat.isMuted===true}
+                    disabled={locked}
+                    onChange={v=>toggleFlag('isMuted',v)}
                 />
                 {!isDirectChat && (
                     <ToggleItem
                         label={t('admin_only_chat')}
-                        checked={chat.adminOnly || false}
-                        onChange={(v) => updateChat(id, { adminOnly: v })}
+                        checked={chat.adminOnly===true}
+                        disabled={locked||!isAdmin}
+                        onChange={v=>toggleFlag('adminOnly',v)}
                     />
                 )}
             </div>
@@ -245,18 +274,14 @@ export default function GroupDetails() {
             {/* Danger Zone */}
             <div className="bg-[var(--color-bg-white)] mb-6">
                 <button
-                    onClick={() => {
-                        if (window.confirm(t('confirm_clear_history'))) {
-                            clearChatMessages(id);
-                            alert(t('chat_history_cleared'));
-                        }
-                    }}
+                    disabled={locked} onClick={()=>void handleClearChat()}
                     className="w-full px-4 py-3 text-center text-[var(--color-text-main)] text-[16px] border-b border-[var(--color-border-light)]"
                 >
                     {t('clear_chat_history')}
                 </button>
                 <button
-                    onClick={handleDeleteChat}
+                    disabled={locked}
+                    onClick={()=>void handleDeleteChat()}
                     className="w-full px-4 py-3 text-center text-[#FA5151] text-[16px]"
                 >
                     {t('delete_chat')}
@@ -268,8 +293,8 @@ export default function GroupDetails() {
                 !isDirectChat && showAnnouncement && (
                     <GroupAnnouncement
                         announcement={chat.announcement}
-                        isAdmin={true} // Assuming current user is admin for now
-                        onClose={() => setShowAnnouncement(false)}
+                        isAdmin={isAdmin}
+                        onClose={() => setShowAnnouncement(null)}
                         onSave={handleSaveAnnouncement}
                         onDelete={handleDeleteAnnouncement}
                     />
@@ -280,7 +305,7 @@ export default function GroupDetails() {
                 !isDirectChat && showPoll && (
                     <GroupPoll
                         chatId={id}
-                        onClose={() => setShowPoll(false)}
+                        onClose={() => setShowPoll(null)}
                         onCreatePoll={handleCreatePoll}
                     />
                 )
@@ -291,7 +316,7 @@ export default function GroupDetails() {
                 <AddMemberModal
                     currentParticipants={chat.participants || []}
                     allPersonas={personas}
-                    onClose={() => setShowAddMember(false)}
+                    onClose={() => setShowAddMember(null)}
                     onAddMembers={handleAddMembers}
                 />
             )}
@@ -302,7 +327,11 @@ export default function GroupDetails() {
 // AddMemberModal Component
 function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMembers }) {
     const { t, language } = useLanguage();
-    const trapRef = useFocusTrap(true, onClose);
+    const active=useRef(false),busy=useRef(false);
+    const [pending,setPending]=useState(false),[error,setError]=useState(null),[unconfirmed,setUnconfirmed]=useState(false);
+    useEffect(()=>{active.current=true;return ()=>{active.current=false;};},[]);
+    const close=()=>{if(!busy.current)onClose();};
+    const trapRef=useFocusTrap(true,close);
     const [selectedIds, setSelectedIds] = useState([]);
     const [searchTerm, setSearchTerm] = useState('');
 
@@ -324,14 +353,20 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
         );
     };
 
-    const handleAdd = () => {
-        if (selectedIds.length === 0) return;
-        onAddMembers(selectedIds);
-        onClose();
+    const handleAdd=async()=>{
+        if(!selectedIds.length||busy.current||unconfirmed)return;
+        busy.current=true;setPending(true);setError(null);
+        try{
+            const result=await onAddMembers(selectedIds);
+            if(!active.current)return;
+            if(result?.success)onClose();
+            else{setUnconfirmed(Boolean(result?.uncertain));setError(localGroupError(result?.error,language));}
+        }catch{if(active.current){setUnconfirmed(true);setError(localGroupError('chat_details_unconfirmed',language));}}
+        finally{busy.current=false;if(active.current)setPending(false);}
     };
 
     return (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={close}>
             <div
                 ref={trapRef} role="dialog" aria-modal="true" aria-label={t('add_member_title')}
                 className="bg-[var(--color-bg-white)] rounded-xl w-full max-w-md max-h-[80vh] flex flex-col overflow-hidden animate-scale-in"
@@ -339,13 +374,13 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
             >
                 {/* Header */}
                 <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)]">
-                    <button type="button" aria-label={t('close')} onClick={onClose} className="text-[var(--color-text-muted)]">
+                    <button type="button" aria-label={t('close')} onClick={close} className="text-[var(--color-text-muted)]">
                         <X size={24} />
                     </button>
                     <h3 className="font-medium text-[17px]">{t('add_member_title')}</h3>
                     <button
                         onClick={handleAdd}
-                        disabled={selectedIds.length === 0}
+                        disabled={selectedIds.length===0||pending||unconfirmed}
                         className={cn(
                             "px-4 py-1.5 rounded-full text-sm font-medium transition-all",
                             selectedIds.length > 0
@@ -357,6 +392,7 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
                     </button>
                 </div>
 
+                {error&&<p role="alert" className="px-4 py-2 text-sm text-red-500">{error}</p>}
                 {/* Search */}
                 <div className="p-3 bg-[var(--color-bg-app)]">
                     <div className="relative">
@@ -364,7 +400,8 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
                         <input
                             type="text"
                             placeholder={t('search')}
-                            value={searchTerm}
+                            disabled={pending}
+                        value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
                             className="w-full bg-[var(--color-bg-white)] border-none rounded-lg py-2 pl-10 pr-3 text-sm placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/30"
                         />
@@ -383,10 +420,10 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
                             const pName = language === 'zh' ? (persona.name_zh || persona.name) : persona.name;
 
                             return (
-                                <div
-                                    key={persona.id}
-                                    onClick={() => toggleSelection(persona.id)}
-                                    className="flex items-center px-4 py-3 border-b border-[var(--color-border-light)] active:bg-[var(--color-bg-hover)] cursor-pointer"
+                                <button
+                                    key={persona.id} type="button" disabled={pending} aria-pressed={isSelected}
+                                    onClick={()=>{if(!busy.current)toggleSelection(persona.id);}}
+                                    className="w-full text-left flex items-center px-4 py-3 border-b border-[var(--color-border-light)] active:bg-[var(--color-bg-hover)] cursor-pointer"
                                 >
                                     {/* Checkbox */}
                                     <div className={cn(
@@ -410,7 +447,7 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
                                             {persona.personality}
                                         </span>
                                     </div>
-                                </div>
+                                </button>
                             );
                         })
                     )}
@@ -420,11 +457,12 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
     );
 }
 
-function ToggleItem({ label, checked, onChange }) {
+function ToggleItem({ label, checked, onChange,disabled=false }) {
     return (
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border-light)]">
             <span className="text-[16px] text-[var(--color-text-main)]">{label}</span>
             <button
+                type="button" role="switch" aria-label={label} aria-checked={Boolean(checked)} disabled={disabled}
                 onClick={() => onChange(!checked)}
                 className={cn(
                     "w-12 h-7 rounded-full transition-colors relative",

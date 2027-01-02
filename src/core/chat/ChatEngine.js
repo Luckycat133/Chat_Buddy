@@ -2,7 +2,9 @@ import { sameAgentRecord } from '../agents/agentRecords';
 import { storage } from '../../services/storage/StorageService';
 import { AIPipeline } from './AIPipeline';
 import { dedupeDirectSocialChats } from './ChatDeduplicator';
-import { votePoll, POLL_NOT_FOUND } from './ChatPollManager';
+import { votePoll } from './ChatPollManager';
+import {localGroupFailure,prepareLocalGroupCommand} from './LocalGroupCommands';
+import {localChatArchiveEpoch} from './localChatArchiveAuthority';
 import chatStorage from '../../services/storage/ChatStorageService';
 import { cleanMessageContent } from '../../features/chat/services/chatService';
 import { extractGroupMemoriesAsync } from '../memory/ContextCompressor';
@@ -104,6 +106,10 @@ export class ChatEngine {
         this._saveTimer = null;
         this._mutationRevision = 0;
         this._hydrationGeneration = 0;
+        this._localChatGeneration=0;
+        this._localChatReady=false;
+        this._localArchiveEpoch=localChatArchiveEpoch();
+        this._chatReceiptTokens=new WeakMap();
 
         this._onUserMessageCallbacks = [];
         this._contextProvider = null;
@@ -125,6 +131,8 @@ export class ChatEngine {
     init(personas) {
         this.destroy();
         const hydrationGeneration = ++this._hydrationGeneration;
+        this._localChatReady=true;this._localArchiveEpoch=localChatArchiveEpoch();
+        this._retireAllLocalChatReceipts();
         this._mutationRevision = 0;
         this._replyTriggers.clear();
         this.personas = [...personas];
@@ -166,6 +174,7 @@ export class ChatEngine {
             currentUserId: this.currentUserId,
         });
         if (result.status === 'replaced' && result.chats) {
+            this._retireAllLocalChatReceipts();
             this.chats = result.chats;
             this._notify();
         }
@@ -257,6 +266,8 @@ export class ChatEngine {
         return {
             chats: this.chats,
             personas: this.personas,
+            localChatGeneration:this._localChatGeneration,
+            localChatActionsAvailable:this._localChatReady&&this._localArchiveEpoch===localChatArchiveEpoch(),
             typingIndicators: { ...this.typingIndicators },
             editingIndicators: { ...this.editingIndicators },
             presenceMap: { ...this.presenceMap },
@@ -272,7 +283,34 @@ export class ChatEngine {
         }
     }
 
+    _retireAllLocalChatReceipts(){
+        this._localChatGeneration++;this._chatReceiptTokens=new WeakMap();
+    }
+
+    refreshLocalChatAuthority(){this._notify();}
+
+    captureLocalChatReceipt(chatId,openedChat){
+        if(!this._localChatReady||this._destroying||this._localArchiveEpoch!==localChatArchiveEpoch())return null;
+        const rows=this.chats.filter(row=>row.id===chatId);
+        if(rows.length!==1||openedChat&&rows[0]!==openedChat||!rows[0].participants.includes(this.currentUserId))return null;
+        const chat=rows[0];
+        let token=this._chatReceiptTokens.get(chat);
+        if(!token){token={};this._chatReceiptTokens.set(chat,token);}
+        return {chatId,generation:this._localChatGeneration,archiveEpoch:this._localArchiveEpoch,token};
+    }
+
+    _resolveLocalChatReceipt(receipt){
+        if(!receipt||!this._localChatReady||this._destroying||receipt.generation!==this._localChatGeneration||
+            receipt.archiveEpoch!==this._localArchiveEpoch||this._localArchiveEpoch!==localChatArchiveEpoch())return -1;
+        const matches=this.chats.map((chat,index)=>({chat,index})).filter(row=>row.chat.id===receipt.chatId);
+        if(matches.length!==1)return -1;
+        const {chat,index}=matches[0];
+        return this._chatReceiptTokens.get(chat)===receipt.token&&chat.participants.includes(this.currentUserId)?index:-1;
+    }
+
     _replaceChatAt(index, chat) {
+        const old=this.chats[index],token=this._chatReceiptTokens.get(old);
+        if(token&&old.id===chat.id&&old.createdAt===chat.createdAt)this._chatReceiptTokens.set(chat,token);
         const nextChats = [...this.chats];
         nextChats[index] = chat;
         this.chats = nextChats;
@@ -338,13 +376,19 @@ export class ChatEngine {
         if (prepared.status === 'empty') return;
         if (prepared.status === 'busy') return prepared.response;
 
+        return this._commitPreparedMessage(chatIndex,prepared,senderId,onQueued);
+    }
+
+    _commitPreparedMessage(chatIndex,prepared,senderId,onQueued,beforeSave){
         const { updatedChat, newMessage } = prepared;
+        const chatId=updatedChat.id;
         const ordinary = senderId === this.currentUserId;
         const dispatchGeneration = this._hydrationGeneration;
         const reserveDirect = ordinary && updatedChat.participants.length === 2;
         if (reserveDirect) this._dispatchingReplies.add(chatId);
         try {
             this._replaceChatAt(chatIndex, updatedChat);
+            beforeSave?.();
             this.save();
             onQueued?.();
 
@@ -371,6 +415,61 @@ export class ChatEngine {
             if (reserveDirect) this._dispatchingReplies.delete(chatId);
         }
         return { success: true, messageId: newMessage.id };
+    }
+
+    /**
+     * One local detail command owns its original incarnation and current
+     * field. A marker-producing command publishes metadata plus exactly one
+     * ordinary message in the same save queue snapshot; refusal changes
+     * neither. This is a local queue receipt, not durable/server delivery.
+     */
+    applyLocalChatCommand(receipt,command){
+        const index=this._resolveLocalChatReceipt(receipt);
+        if(index===-1)return localGroupFailure('chat_details_unavailable');
+        if(!command||typeof command.kind!=='string')return localGroupFailure('chat_details_invalid');
+        const current=this.chats[index],chatId=current.id;
+        if(command.kind==='delete'||command.kind==='clear'){
+            try{
+                if(command.kind==='delete')this.deleteChat(chatId);
+                else this.clearChatMessages(chatId);
+                return {success:true,queued:true};
+            }catch{return {...localGroupFailure('chat_details_unconfirmed'),uncertain:true};}
+        }
+        if(command.kind==='vote'){
+            // The mounted card owns one actual retained transcript marker.
+            // An old form cannot vote a hidden/orphaned poll after its source
+            // message was deleted, recalled or replaced.
+            const markers=current.messages.filter(message=>message.id===command.sourceMessageId);
+            const source=markers.length===1?markers[0]:null;
+            const id=source&&typeof source.content==='string'?/^\[POLL:([^\]]+)\]/.exec(source.content)?.[1]:null;
+            if(!source||source.recalled||['ai_stream','ai_error','tool_event'].includes(source.type)||id!==command.pollId||typeof command.definition!=='string'||!command.definition)return localGroupFailure('Poll unavailable');
+            try{return this.votePoll(chatId,command.pollId,command.optionId,command.action,command.definition,receipt);}
+            catch{return {...localGroupFailure('chat_details_unconfirmed'),uncertain:true};}
+        }
+        let change;
+        try{change=prepareLocalGroupCommand(current,command,{personas:this.personas,userId:this.currentUserId});}
+        catch{return localGroupFailure('chat_details_invalid');}
+        if(!change.result.success)return change.result;
+        if(change.chat===current)return {...change.result,queued:false,unchanged:true};
+        if(!change.marker){
+            try{this._replaceChatAt(index,change.chat);this.save();return {...change.result,queued:true};}
+            catch{return {...localGroupFailure('chat_details_unconfirmed'),uncertain:true};}
+        }
+        const busy=Boolean(this._dispatchingReplies.has(chatId)||this._turnRegistry.hasChatTurns(chatId)||this.typingIndicators[chatId]?.length||this.editingIndicators[chatId]?.length);
+        let prepared;
+        try{prepared=prepareAppendedMessageChatUpdate({chat:change.chat,content:change.marker,senderId:this.currentUserId,personas:this.personas,
+            cleanMessageContent,cleanPersonaMessageContent,isAIResponding:busy});}
+        catch{return localGroupFailure('chat_details_invalid');}
+        if(prepared.status==='busy')return prepared.response;
+        if(prepared.status!=='appended')return localGroupFailure('chat_details_invalid');
+        let queued=false;
+        try{
+            this._commitPreparedMessage(index,prepared,this.currentUserId,()=>{queued=true;},change.audienceChanged?()=>this._cancelReplyContext(chatId):undefined);
+        }catch{
+            if(!queued)return {...localGroupFailure('chat_details_unconfirmed'),uncertain:true};
+            console.warn('[Chat] Local details follow-up failed after queue acceptance');
+        }
+        return {...change.result,queued:true,messageId:prepared.newMessage.id};
     }
 
     _captureGroupTurn(chat) {
@@ -465,6 +564,7 @@ export class ChatEngine {
         const chatIndex = this.chats.findIndex((c) => c.id === chatId);
         if (chatIndex === -1) return;
 
+        this._chatReceiptTokens.delete(this.chats[chatIndex]);
         this._replaceChatAt(chatIndex, {
             ...this.chats[chatIndex],
             messages: [],
@@ -490,18 +590,15 @@ export class ChatEngine {
         this.save();
     }
 
-    votePoll(chatId, pollId, optionId, action = 'switch') {
-        const chatIndex = this.chats.findIndex((c) => c.id === chatId);
-        if (chatIndex === -1) return;
-        const result = votePoll(this.chats[chatIndex], pollId, optionId, action);
-        if (!result.success) {
-            if (result.error === POLL_NOT_FOUND) return;
-            return { success: false, error: result.error };
-        }
-
-        this._replaceChatAt(chatIndex, result.chat);
-        this.save();
-        return { success: true };
+    votePoll(chatId,pollId,optionId,action='switch',definition,receipt){
+        const chatIndex=receipt?this._resolveLocalChatReceipt(receipt):this.chats.findIndex(c=>c.id===chatId);
+        if(chatIndex===-1||this.chats[chatIndex].id!==chatId)return localGroupFailure('chat_details_unavailable');
+        const current=this.chats[chatIndex];
+        const result=votePoll(current,pollId,optionId,action,this.currentUserId,definition);
+        if(!result.success)return {success:false,error:result.error};
+        if(result.chat===current)return {success:true,queued:false,unchanged:true};
+        this._replaceChatAt(chatIndex,result.chat);this.save();
+        return {success:true,queued:true};
     }
 
     bookmarkMessage(chatId, messageId) {
@@ -588,6 +685,7 @@ export class ChatEngine {
     }
 
     _destroyRuntime() {
+        this._localChatReady=false;this._retireAllLocalChatReceipts();
         this._hydrationGeneration += 1;
         this._turnRegistry.abortAllTurns();
         this._dispatchingReplies.clear();

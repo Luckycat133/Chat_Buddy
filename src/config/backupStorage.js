@@ -16,6 +16,7 @@ import { FRIEND_DATA_KEY, notifyFriendDataChanged } from '../services/storage/fr
 import { STICKER_KEY, notifyStickerChanged } from '../services/storage/stickerAuthority.js';
 import { PREFERENCE_KEYS, notifyPreferencesChanged } from './preferenceAuthority.js';
 import { SOCIAL_KEY, notifySocialChanged } from '../services/storage/socialAuthority.js';
+import {CHAT_ARCHIVE_KEYS,notifyLocalChatArchiveChanged} from '../core/chat/localChatArchiveAuthority.js';
 import {MOMENTS_KEY,notifyMomentsChanged,withoutLegacyMomentCredential} from '../features/moments/services/localMomentsStore.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
@@ -284,7 +285,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); notifyFriendDataChanged(true); notifyStickerChanged(true); notifyPreferencesChanged(true); notifySocialChanged(true); notifyMomentsChanged(true); } });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); notifyFriendDataChanged(true); notifyStickerChanged(true); notifyPreferencesChanged(true); notifySocialChanged(true); notifyMomentsChanged(true); notifyLocalChatArchiveChanged(); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -439,11 +440,12 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false, touchesFriendData = false, touchesStickers = false, touchesPreferences = false, touchesSocial = false, touchesMoments = false;
+    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false, touchesFriendData = false, touchesStickers = false, touchesPreferences = false, touchesSocial = false, touchesMoments = false, touchesChats = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') { touchesPreferences = true; return importPortablePreferences(data); }
         const { localStorageData, indexedDBData } = validateBackupPayload(data);
+        touchesChats=CHAT_ARCHIVE_KEYS.some(key=>Object.hasOwn(localStorageData,key))||Array.isArray(indexedDBData?.[mainStoreSchema.dbName]?.[mainStoreSchema.storeName]);
         touchesDocuments = Array.isArray(indexedDBData?.[mainStoreSchema.dbName]?.[mainStoreSchema.storeName]) ||
             Object.hasOwn(localStorageData, DOCUMENTS_KEY) || Object.hasOwn(localStorageData, DOCUMENT_INDEX_KEY);
         touchesBackgrounds = Array.isArray(indexedDBData?.[imageStoreSchema.dbName]?.[imageStoreSchema.storeName]) ||
@@ -462,5 +464,5 @@ export function importData(file, onImportSessionReset) {
         touchesSocial = true; touchesMoments = true;
         invalidateLocalSpeech();
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); if (touchesFriendData) notifyFriendDataChanged(true); if (touchesStickers) notifyStickerChanged(true); if (touchesPreferences) notifyPreferencesChanged(true); if (touchesSocial) notifySocialChanged(true); if(touchesMoments)notifyMomentsChanged(true); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); if (touchesFriendData) notifyFriendDataChanged(true); if (touchesStickers) notifyStickerChanged(true); if (touchesPreferences) notifyPreferencesChanged(true); if (touchesSocial) notifySocialChanged(true); if(touchesMoments)notifyMomentsChanged(true); if(touchesChats)notifyLocalChatArchiveChanged(); });
 }

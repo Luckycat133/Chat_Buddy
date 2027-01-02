@@ -339,3 +339,5 @@ Browser modal keyboard behavior uses a single topmost focus/scroll owner; global
 Browser-local social rewards use committed ledger receipts and share the backup maintenance permit; check-in day keys remain UTC, and incompatible retained records are not silently overwritten.
 
 Browser-local Moments now use committed draft, publication and interaction receipts, coordinate with backup maintenance, and do not replay restored history as new simulated engagement.
+
+Local group details and poll creation now use one guarded local save-queue receipt, including the ordinary activity marker; unavailable older ballots remain retained without writable controls.

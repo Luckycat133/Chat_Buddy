@@ -482,7 +482,7 @@ describe('MessageTimeline', () => {
     fireEvent.click(screen.getByTestId('poll-message'));
 
     // Then
-    expect(onVotePoll).toHaveBeenCalledWith('poll-1', 'a', 'switch');
+    expect(onVotePoll).toHaveBeenCalledWith('poll-1','a','switch',expect.any(String),'m1');
   });
 
   it('test_when_poll_state_changes_should_rerender_memoized_message', () => {

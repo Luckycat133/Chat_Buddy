@@ -53,7 +53,7 @@ export default function ChatWindow({ chatId: propChatId, assistantUnavailable = 
 function ChatWindowSession({ id, assistantUnavailable }) {
     const location = useLocation();
     const navigate = useNavigate();
-    const { chats, personas, currentUser, sendMessage, queueLocalMessage, retryAIResponse, updateChat, typingIndicators, editingIndicators, deleteMessage, pinMessage, votePoll, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
+    const { chats, personas, currentUser, sendMessage, queueLocalMessage, retryAIResponse, captureLocalChatReceipt,applyLocalChatCommand,localChatActionsAvailable=true,typingIndicators, editingIndicators, deleteMessage, pinMessage, presenceMap, triggerGreeting, bookmarkMessage, unbookmarkMessage, markMessagesAsRead, chatsHydrated = true } = useChat();
     const { t, language } = useLanguage();
     const { addDocument, confirmDocument } = useDocuments();
     const { updateTaskProgress } = useSocial();
@@ -65,7 +65,9 @@ function ChatWindowSession({ id, assistantUnavailable }) {
     const [showRedPacketPanel, setShowRedPacketPanel] = useState(false);
     const [showGameSelector, setShowGameSelector] = useState(false);
     const [activeGame, setActiveGame] = useState(null); // 'rps' | 'number_guess'
-    const [showPoll, setShowPoll] = useState(false);
+    const [showPoll,setShowPoll]=useState(null);
+    const pollOwner=useRef(null);
+    useLayoutEffect(()=>{const controller=new AbortController();pollOwner.current=controller;return ()=>controller.abort();},[id]);
     const [messageToForward, setMessageToForward] = useState(null);
     const [showBackgroundSettings, setShowBackgroundSettings] = useState(false);
 
@@ -122,9 +124,11 @@ function ChatWindowSession({ id, assistantUnavailable }) {
         setCanRecallMessage(elapsed < 2 * 60 * 1000);
     }, []);
 
-    const handleVotePoll = useCallback((pollId, optionId, action) => {
-        votePoll(id, pollId, optionId, action);
-    }, [id, votePoll]);
+    const handleVotePoll=useCallback((pollId,optionId,action,definition,sourceMessageId)=>{
+        const receipt=chat&&captureLocalChatReceipt?.(id,chat);
+        if(!receipt||!applyLocalChatCommand||!chatsHydrated||!localChatActionsAvailable)return {success:false,error:'chat_details_unavailable'};
+        return applyLocalChatCommand(receipt,{kind:'vote',pollId,optionId,action,definition,sourceMessageId},pollOwner.current?.signal);
+    },[id,chat,captureLocalChatReceipt,applyLocalChatCommand,chatsHydrated,localChatActionsAvailable]);
 
     const fileChatId = chat?.id;
     const handleFileSelect = useCallback(async (fileData, options = {}) => {
@@ -208,13 +212,15 @@ function ChatWindowSession({ id, assistantUnavailable }) {
         if(rewardSaved===false) showToast(t('social_reward_failed'),4500);
     }, [activeGame, chat, sendMessage,showToast,t]);
 
-    const handleCreatePoll = useCallback((poll) => {
-        if (!chat?.id) return;
-        const currentPolls = chat.polls || [];
-        updateChat(chat.id, { polls: [poll, ...currentPolls] });
-        sendMessage(chat.id, `[POLL:${poll.id}]`);
-        setShowPoll(false);
-    }, [chat, updateChat, sendMessage]);
+    const handleCreatePoll=useCallback(poll=>{
+        if(!showPoll||!applyLocalChatCommand)return {success:false,error:'chat_details_unavailable'};
+        return applyLocalChatCommand(showPoll,{kind:'poll',poll},pollOwner.current?.signal);
+    },[showPoll,applyLocalChatCommand]);
+    const openPoll=()=>{
+        const receipt=chat&&captureLocalChatReceipt?.(id,chat);
+        if(!receipt||!chatsHydrated||!localChatActionsAvailable){showToast(language==='zh'?'会话已变化，请重新打开。':'Conversation changed. Reopen or reload it.');return;}
+        setShowPoll(receipt);
+    };
 
     const handleBookmark = useCallback(async (messageId, shouldBookmark) => {
         if (!chat?.id || !chatsHydrated) { showToast(t('history_unavailable')); return; }
@@ -377,7 +383,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                 onOpenGift={() => setShowGiftPanel(++giftFormSequence.current)}
                 onOpenRedPacket={() => setShowRedPacketPanel(true)}
                 onOpenGame={() => setShowGameSelector(true)}
-                onOpenPoll={() => setShowPoll(true)}
+                onOpenPoll={openPoll}
                 onSendFile={handleFileSelect}
                 onError={showToast}
             />}
@@ -495,7 +501,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
                     <div className="bg-[var(--color-bg-white)] border border-[var(--color-border)] rounded-lg w-full max-w-md mx-4 overflow-hidden shadow-2xl animate-scale-in">
                         <Suspense fallback={<ModalLoadingFallback />}>
-                            <GroupPoll onClose={() => setShowPoll(false)} onCreatePoll={handleCreatePoll} />
+                            <GroupPoll chatId={id} onClose={()=>setShowPoll(null)} onCreatePoll={handleCreatePoll}/>
                         </Suspense>
                     </div>
                 </div>

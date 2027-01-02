@@ -8,6 +8,7 @@ import { Paperclip, MoreHorizontal, Coins, Gamepad2 } from 'lucide-react';
 import { useLanguage } from '../../../../context/LanguageContext';
 import QuotedMessage from '../QuotedMessage';
 import PollMessage from '../PollMessage';
+import {pollDefinition,resolveLocalPoll} from '../../../../core/chat/ChatPollManager';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeKatex from 'rehype-katex';
@@ -211,7 +212,7 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
             const match = content.match(/\[POLL:(.+?)\]/);
             if (match) {
                 const pollId = match[1];
-                const poll = chat.polls?.find(p => p.id === pollId);
+                const poll=resolveLocalPoll(chat.polls,pollId,chat.id);
                 if (poll) {
                     meta = { poll };
                 } else {
@@ -243,7 +244,7 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
         }
 
         return { content, reaction, type, meta };
-    }, [msg.content, chat.polls, language]);
+    }, [msg.content, chat.polls, language, chat.id]);
 
     const { content, reaction, type, meta } = parsedMessage;
 
@@ -371,7 +372,7 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
                                 <div className="bg-[var(--color-bg-white)] rounded-2xl overflow-hidden shadow-sm border border-[var(--color-border-light)] p-1">
                                     <PollMessage
                                         poll={meta.poll}
-                                        onVote={onVotePoll}
+                                        onVote={onVotePoll?(pollId,optionId,action,definition)=>onVotePoll(pollId,optionId,action,definition??pollDefinition(meta.poll),msg.id):undefined}
                                     />
                                 </div>
                             ) : type === 'image' && meta?.url ? (

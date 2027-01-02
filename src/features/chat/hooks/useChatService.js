@@ -4,6 +4,8 @@ import { getAllPersonas } from '../../../data/personas';
 import { memoryStore } from '../../../core/memory/MemoryStore';
 import { agentStore } from '../../../core/agents/AgentStore';
 import { withBookmarkMutation } from '../services/bookmarkAuthority';
+import {withLocalDataMutation} from '../../../config/localBackupStore';
+import {CHAT_ARCHIVE_EVENT,CHAT_ARCHIVE_CHANNEL,receiveLocalChatArchiveChange,receiveLocalChatArchiveStorage} from '../../../core/chat/localChatArchiveAuthority';
 import { projectAgentCatalog } from '../../../core/agents/agentRecords';
 import { AGENT_CHANGE_EVENT, AGENT_CHANGE_CHANNEL, AGENT_CHANGE_SOURCE, LOCAL_CUSTOM_PERSONAS_KEY } from '../../../core/agents/agentAuthority';
 
@@ -19,6 +21,7 @@ function getSnapshot() {
     if (!_prev ||
         _prev.chats !== next.chats ||
         _prev.personas !== next.personas ||
+        _prev.localChatGeneration!==next.localChatGeneration||_prev.localChatActionsAvailable!==next.localChatActionsAvailable||
         JSON.stringify(_prev.typingIndicators) !== JSON.stringify(next.typingIndicators) ||
         JSON.stringify(_prev.editingIndicators) !== JSON.stringify(next.editingIndicators) ||
         JSON.stringify(_prev.presenceMap) !== JSON.stringify(next.presenceMap) ||
@@ -39,6 +42,7 @@ function getServerSnapshot() {
     return {
         chats: [],
         personas: [],
+        localChatGeneration:0,localChatActionsAvailable:false,
         typingIndicators: {},
         editingIndicators: {},
         presenceMap: {},
@@ -169,6 +173,33 @@ export function useChatService() {
         }
     }, [refreshCustomAgents]);
 
+    // Local group edits stop on an observed archive replacement or another
+    // document's chat snapshot. The old chat store has no cross-tab merge
+    // protocol; do not rebase an opened group form onto an unseen archive.
+    useEffect(()=>{
+        const rerender=()=>chatEngine.refreshLocalChatAuthority();
+        const storage=e=>{if(receiveLocalChatArchiveStorage(e))rerender();};
+        globalThis.addEventListener(CHAT_ARCHIVE_EVENT,rerender);
+        globalThis.addEventListener('storage',storage);
+        let channel;
+        try{if(typeof BroadcastChannel==='function'){
+            channel=new BroadcastChannel(CHAT_ARCHIVE_CHANNEL);channel.onmessage=e=>{if(receiveLocalChatArchiveChange(e.data))rerender();};
+        }}catch{/* native storage is still observable */}
+        return ()=>{globalThis.removeEventListener(CHAT_ARCHIVE_EVENT,rerender);globalThis.removeEventListener('storage',storage);channel?.close();};
+    },[]);
+    const captureLocalChatReceipt=useCallback((chatId,openedChat)=>chatEngine.captureLocalChatReceipt(chatId,openedChat),[]);
+    const applyLocalChatCommand=useCallback(async(receipt,command,signal)=>{
+        try{
+            return await withLocalDataMutation(()=>{
+                if(signal?.aborted)return {success:false,error:'chat_details_cancelled'};
+                return chatEngine.applyLocalChatCommand(receipt,command);
+            });
+        }catch(error){
+            if(error?.message==='local_data_busy')return {success:false,error:'local_data_busy'};
+            return {success:false,error:'chat_details_unconfirmed',uncertain:true};
+        }
+    },[]);
+
     const sendMessage = useCallback((chatId, content, quotedId) => chatEngine.sendMessage(chatId, content, 'user-me', quotedId), []);
     const forwardMessage = useCallback((chatId, content) => chatEngine.forwardMessage(chatId, content), []);
     const queueLocalMessage = useCallback((chatId, content) => chatEngine.queueLocalMessage(chatId, content), []);
@@ -198,7 +229,8 @@ export function useChatService() {
 
     return {
         chats: state.chats,
-        chatsHydrated,
+        chatsHydrated,localChatGeneration:state.localChatGeneration,localChatActionsAvailable:state.localChatActionsAvailable,
+        captureLocalChatReceipt,applyLocalChatCommand,
         typingIndicators: state.typingIndicators,
         editingIndicators: state.editingIndicators || {},
         presenceMap: state.presenceMap || {},

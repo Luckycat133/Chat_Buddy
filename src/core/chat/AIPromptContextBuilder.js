@@ -1,3 +1,4 @@
+import {projectPollPrompt} from './ChatPollManager';
 import { buildMemoryBlock, buildGroupContextBlock } from '../memory/MemoryInjector';
 import { extractMemoriesAsync } from '../memory/ContextCompressor';
 import { captureMemoryScope } from '../memory/memoryAuthority';
@@ -114,7 +115,7 @@ export function prepareConversationHistory(
     summary,
     polls,
     includeSpeakerNames = false,
-    { maxHistoryMessages = 48, maxHistoryChars = 100000 } = {}
+    { maxHistoryMessages = 48, maxHistoryChars = 100000, chatId } = {}
 ) {
     const personaNameMap = new Map((personas || []).map((p) => [p.id, p.name]));
     const selectedMessages = [];
@@ -144,10 +145,7 @@ export function prepareConversationHistory(
         if (content.startsWith('[POLL:') && polls) {
             const pollMatch = content.match(/\[POLL:(.+?)\]/);
             if (pollMatch) {
-                const poll = polls.find((p) => p.id === pollMatch[1]);
-                if (poll) {
-                    content = `[System: Poll created: "${poll.question}". Options: ${poll.options.map((o, i) => `${i + 1}. ${o.text}`).join(', ')}. Please vote.]`;
-                }
+                content=projectPollPrompt(polls,pollMatch[1],chatId)??content;
             }
         }
 

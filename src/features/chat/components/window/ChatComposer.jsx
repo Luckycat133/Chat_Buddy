@@ -50,6 +50,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
     const [showFileUploader, setShowFileUploader] = useState(false);
     const [showPlusMenu, setShowPlusMenu] = useState(false);
     const inputRef = useRef(null);
+    const moreButtonRef = useRef(null);
 
     // Mention state
     const [showMentionDropdown, setShowMentionDropdown] = useState(false);
@@ -216,7 +217,13 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
     const handleOpenGift = () => onOpenGift?.();
     const handleOpenRedPacket = () => onOpenRedPacket?.();
     const handleOpenGame = () => onOpenGame?.();
-    const handleOpenPoll = () => onOpenPoll?.();
+    const handleOpenPoll = () => {
+        // The plus overlay sits above the message timeline. It must retire
+        // when the ballot editor opens, and leave a persistent focus opener.
+        moreButtonRef.current?.focus();
+        closeAll();
+        onOpenPoll?.();
+    };
 
     return (
         <div className="composer-wrap">
@@ -332,6 +339,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
                                 style={showPlusMenu ? { background: 'var(--character-gradient, var(--gradient-aurora))' } : {}}
                                 onClick={() => { closeAll(); setShowPlusMenu(!showPlusMenu); }}
                                 aria-label={t('more') || 'More'}
+                                ref={moreButtonRef}
                                 disabled={isWaitingForReply}
                             >
                                 <Plus size={24} />

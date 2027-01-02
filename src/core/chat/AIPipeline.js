@@ -178,7 +178,7 @@ export class AIPipeline {
                 compressed,
                 summary,
                 chat.polls,
-                Boolean(context?.isGroupChat)
+                Boolean(context?.isGroupChat),chat.id
             );
             const latestUserLanguage = this._detectLatestUserLanguage(visibleMessages);
             const latestUserMessage = [...visibleMessages].reverse().find(
@@ -423,7 +423,7 @@ export class AIPipeline {
         return compactHistoryContent(content);
     }
 
-    _prepareHistory(messages, personas, compressed, summary, polls, includeSpeakerNames = false) {
+    _prepareHistory(messages, personas, compressed, summary, polls, includeSpeakerNames = false,chatId) {
         return prepareConversationHistory(
             messages,
             personas,
@@ -431,7 +431,7 @@ export class AIPipeline {
             summary,
             polls,
             includeSpeakerNames,
-            { maxHistoryMessages: MAX_HISTORY_MESSAGES, maxHistoryChars: MAX_HISTORY_CHARS }
+            { maxHistoryMessages: MAX_HISTORY_MESSAGES, maxHistoryChars: MAX_HISTORY_CHARS,chatId }
         );
     }
 

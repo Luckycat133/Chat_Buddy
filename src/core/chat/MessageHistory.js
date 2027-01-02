@@ -1,3 +1,4 @@
+import {findUniquePoll} from './ChatPollManager';
 /** A local conversation transcript is not the internal runtime journal.
  * The full Web backup deliberately keeps its original records. These read
  * projections must not mutate the source or change any archive schema. */
@@ -117,7 +118,8 @@ export function describeHistoryMessage(message, language = 'en', chat) {
     } else if (raw.startsWith('[POLL:')) {
         kind = 'poll';
         const id = /^\[POLL:([^\]]+)\]/.exec(raw)?.[1];
-        const poll = Array.isArray(chat?.polls) ? chat.polls.find(record => record?.id === id) : null;
+        const candidate=findUniquePoll(chat?.polls,id);
+        const poll=candidate&&(candidate.chatId==null||candidate.chatId===chat?.id)?candidate:null;
         text = typeof poll?.question === 'string' && poll.question ? `${l.poll}: ${poll.question}` : l.poll;
     }
     const fileNames = (Array.isArray(message?.generatedFiles) ? message.generatedFiles : [])

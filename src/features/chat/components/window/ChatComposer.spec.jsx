@@ -125,3 +125,14 @@ it('a voice control truthfully reports missing recording support, retaining the 
   expect(screen.getByRole('textbox')).toHaveValue('Keep my actual draft');
   expect(onSendMessage).not.toHaveBeenCalled();
 });
+
+it('the poll menu transfers focus to its persistent opener and cannot cover the new ballot',()=>{
+  localStorage.clear();
+  const onOpenPoll=vi.fn();
+  render(<ChatComposer chat={chat} onOpenPoll={onOpenPoll}/>);
+  const more=screen.getByRole('button',{name:'更多'});more.focus();fireEvent.click(more);
+  const poll=screen.getByRole('button',{name:'poll'});poll.focus();fireEvent.click(poll);
+  expect(onOpenPoll).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button',{name:'poll'})).not.toBeInTheDocument();
+  expect(more).toHaveFocus();
+});
