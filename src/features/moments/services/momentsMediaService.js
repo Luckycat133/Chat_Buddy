@@ -1,3 +1,5 @@
+import {decodeAvatarFile} from '../../../utils/avatarImage';
+
 export function isRenderableMomentImage(src = '') {
     if (typeof src !== 'string') return false;
     const normalized = src.trim();
@@ -40,4 +42,19 @@ export function buildMomentImageFallback(post, language = 'zh') {
         title: previewText || 'Image unavailable',
         description: 'The image could not be displayed, but the post and all interactions still work.',
     };
+}
+
+// Reuse the bounded, abortable local raster decoder; retain the historical
+// 800px JPEG output (no external image request or temporary persisted URL).
+export async function decodeMomentPhoto(file,signal){
+    const decoded=await decodeAvatarFile(file,20*1024*1024,signal);
+    if(signal?.aborted)throw new DOMException('Photo selection cancelled','AbortError');
+    const scale=Math.min(1,800/Math.max(decoded.width,decoded.height));
+    const width=Math.max(1,Math.round(decoded.width*scale)),height=Math.max(1,Math.round(decoded.height*scale));
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext('2d');if(!ctx)throw new Error('moment_photo_render_failed');
+    ctx.drawImage(decoded.image,0,0,width,height);
+    const url=canvas.toDataURL('image/jpeg',0.8);
+    if(typeof url!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(url))throw new Error('moment_photo_render_failed');
+    return url;
 }

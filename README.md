@@ -337,3 +337,5 @@ MIT License - see [LICENSE](LICENSE) for details.
 Browser modal keyboard behavior uses a single topmost focus/scroll owner; global app shortcuts do not navigate through a modal or IME composition. Escape restores a still-connected opener and preserves the existing dialog actions.
 
 Browser-local social rewards use committed ledger receipts and share the backup maintenance permit; check-in day keys remain UTC, and incompatible retained records are not silently overwritten.
+
+Browser-local Moments now use committed draft, publication and interaction receipts, coordinate with backup maintenance, and do not replay restored history as new simulated engagement.

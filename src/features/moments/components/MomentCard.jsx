@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MapPin, Heart, MessageCircle, MoreHorizontal, Trash2, Forward, SmilePlus } from 'lucide-react';
 import { useMoments } from '../context/MomentsContext';
 import { useFriend } from '../../../context/FriendContext';
@@ -8,11 +8,13 @@ import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 import RepostSheet from './RepostSheet';
 import { sanitizeImageURL } from '../../../utils/sanitizeUtils';
+import {publiclyVisible,targetGuard} from '../services/localMomentsStore';
+import {localMomentsError} from '../services/localMomentsErrors';
 
 const REACTION_EMOJIS = ['😂', '❤️', '👍', '🔥', '😮', '😢'];
 
 export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
-    const { toggleLike, deletePost, getAuthor, addReaction, cloudReady, cloudNeedsRefresh } = useMoments();
+    const { toggleLike, deletePost, getAuthor, addReaction, cloudReady, cloudNeedsRefresh,localSnapshot,localGeneration } = useMoments();
     const { getDisplayName } = useFriend();
     const { userProfile, getDisplayName: getUserDisplayName } = useUser();
     const { t, language } = useLanguage();
@@ -20,6 +22,17 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
     const [showMenu, setShowMenu] = useState(false);
     const [showReactions, setShowReactions] = useState(false);
     const [showRepostSheet, setShowRepostSheet] = useState(false);
+    const [localBusy,setLocalBusy]=useState(false),[localError,setLocalError]=useState(null);
+    const busy=useRef(false),owner=useRef(null);
+    useEffect(()=>{const controller=new AbortController();owner.current=controller;return ()=>controller.abort();},[post.id,localGeneration]);
+    const runLocal=async(action,after)=>{
+        if(busy.current)return;
+        busy.current=true;setLocalBusy(true);setLocalError(null);
+        try{
+            const result=await action(targetGuard(localSnapshot,post.id),owner.current?.signal);
+            if(result?.success)after?.();else setLocalError(localMomentsError(result?.error,language));
+        }finally{busy.current=false;setLocalBusy(false);}
+    };
 
     const author = getAuthor(post.authorId);
     const isOwn = post.authorId === 'user-me';
@@ -27,6 +40,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
     const likeCount = post.likes.length;
     const commentCount = post.cloud ? post.commentCount : post.comments.length;
     const reactionCount = post.cloud ? post.reactionCount : likeCount;
+    const localLocked=!post.cloud&&!targetGuard(localSnapshot,post.id);
     const cloudLocked = post.cloud && (!cloudReady || cloudNeedsRefresh || post.pending || Boolean(post.pendingAction));
     const reactions = post.reactions || {};
     const ownName = post.cloud ? t('you') : getUserDisplayName(language);
@@ -92,8 +106,8 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
     };
 
     const handleReaction = (emoji) => {
-        addReaction(post.id, emoji, 'user-me');
-        setShowReactions(false);
+        if(post.cloud){void addReaction(post.id,emoji,'user-me');setShowReactions(false);}
+        else void runLocal((guard,signal)=>addReaction(post.id,emoji,'user-me',guard,signal),()=>setShowReactions(false));
     };
 
     // Format comment with reply info
@@ -148,7 +162,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                 <button
                                     type="button"
                                     onClick={() => setShowMenu(!showMenu)}
-                                    disabled={cloudLocked}
+                                    disabled={cloudLocked||localLocked||localBusy}
                                     className="min-w-11 min-h-11 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-main)]"
                                     aria-label={t('post_options') || 'Post options'}
                                     aria-expanded={showMenu}
@@ -161,10 +175,10 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                         <div className="absolute right-0 top-6 bg-[var(--color-bg-white)] rounded-lg shadow-lg border border-[var(--color-border)] z-20 overflow-hidden">
                                             <button
                                                 onClick={() => {
-                                                    void deletePost(post.id);
-                                                    setShowMenu(false);
+                                                    if(post.cloud){void deletePost(post.id);setShowMenu(false);}
+                                                    else void runLocal((guard,signal)=>deletePost(post.id,guard,signal),()=>setShowMenu(false));
                                                 }}
-                                                disabled={cloudLocked}
+                                                disabled={cloudLocked||localLocked||localBusy}
                                                 className="flex items-center gap-2 px-4 py-2 text-red-500 hover:bg-red-50 whitespace-nowrap"
                                             >
                                                 <Trash2 size={16} />
@@ -187,6 +201,8 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                             post.visibility === 'familiar' ? (language === 'zh' ? '已接受好友可见' : 'Accepted friends') :
                             (language === 'zh' ? '当前社交图可见' : 'This social graph')}
                     </p>}
+                    {localLocked&&<p className="text-[12px] text-[var(--color-text-muted)]">{language==='zh'?'旧动态保留，互动暂不可用':'Retained moment · interactions unavailable'}</p>}
+                    {!post.cloud&&!publiclyVisible(post)&&<p className="text-[12px] text-[var(--color-text-muted)]">{language==='zh'?'受限本地动态 · 不自动分享或互动':'Restricted local moment · no automatic sharing or interaction'}</p>}
                     {post.cloud && post.mediaUnavailableCount > 0 && <p className="text-[12px] text-[var(--color-text-muted)]">{language === 'zh' ? '附件暂不可查看' : 'Attachments unavailable in this client'} ({post.mediaUnavailableCount})</p>}
                     {post.cloud && !post.pending && <p className="text-[12px] text-[var(--color-text-muted)]">{reactionCount} {language === 'zh' ? '个反应' : 'reactions'} · {commentCount} {language === 'zh' ? '条评论' : 'comments'}</p>}
 
@@ -229,7 +245,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                 <button
                                     type="button"
                                     onClick={() => setShowReactions(!showReactions)}
-                                    disabled={cloudLocked}
+                                    disabled={cloudLocked||localLocked||localBusy}
                                     className="min-w-11 min-h-11 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors"
                                     aria-label={t('add_reaction') || 'Add reaction'}
                                     aria-expanded={showReactions}
@@ -245,7 +261,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                                     type="button"
                                                     key={emoji}
                                                     onClick={() => handleReaction(emoji)}
-                                                    disabled={cloudLocked || (post.cloud && reactions[emoji]?.includes('user-me'))}
+                                                    disabled={cloudLocked || localLocked || localBusy || (post.cloud && reactions[emoji]?.includes('user-me'))}
                                                     className="w-11 h-11 flex items-center justify-center hover:bg-[var(--color-bg-app)] rounded-full text-[18px] transition-transform hover:scale-110"
                                                     aria-label={`${t('react_with') || 'React with'} ${emoji}`}
                                                 >
@@ -258,8 +274,9 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                             </div>
 
                             {/* Local-only repost/forward has no hosted contract. */}
-                            {!post.cloud && <button
+                            {!post.cloud && publiclyVisible(post) && <button
                                 type="button"
+                                disabled={localLocked||localBusy}
                                 onClick={() => setShowRepostSheet(true)}
                                 className="min-w-11 min-h-11 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors"
                                 title={t('repost') || 'Share to Chat'}
@@ -272,7 +289,7 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                             <button
                                 type="button"
                                 onClick={() => onCommentClick(post)}
-                                disabled={cloudLocked}
+                                disabled={cloudLocked||localLocked||localBusy}
                                 className="min-w-11 min-h-11 flex items-center justify-center gap-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors"
                                 aria-label={t('comment') || 'Comment'}
                             >
@@ -285,8 +302,8 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                                 type="button"
                                 aria-label={hasLiked ? (post.cloud ? (language === 'zh' ? '已点赞' : 'Liked') : (t('unlike') || 'Unlike')) : (t('like') || 'Like')}
                                 title={post.cloud && hasLiked ? (language === 'zh' ? '云端暂不支持取消点赞' : 'Removing a cloud reaction is not supported') : undefined}
-                                disabled={cloudLocked || (post.cloud && hasLiked)}
-                                onClick={() => toggleLike(post.id)}
+                                disabled={cloudLocked || localLocked || localBusy || (post.cloud && hasLiked)}
+                                onClick={() => post.cloud?toggleLike(post.id):runLocal((guard,signal)=>toggleLike(post.id,'user-me',guard,signal))}
                                 className={cn(
                                     "min-w-11 min-h-11 flex items-center justify-center gap-1 transition-colors",
                                     hasLiked ? "text-red-500" : "text-[var(--color-text-muted)] hover:text-red-500"
@@ -348,9 +365,10 @@ export default function MomentCard({ post, onCommentClick, onHashtagClick }) {
                     )}
                 </div>
             </div>
+            {localError&&<p role="alert" className="px-4 pb-2 text-sm text-red-500">{localError}</p>}
             </div>
 
-            {!post.cloud && showRepostSheet && (
+            {!post.cloud && publiclyVisible(post) && showRepostSheet && (
                 <RepostSheet
                     post={post}
                     authorName={getAuthorName()}

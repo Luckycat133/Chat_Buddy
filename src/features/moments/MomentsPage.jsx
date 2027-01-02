@@ -9,6 +9,7 @@ import PostComposer from './components/PostComposer';
 import CommentsSheet from './components/CommentsSheet';
 import { SkeletonList, SkeletonMomentCard } from '../../components/Skeleton';
 import { cn } from '../../utils/cn';
+import {announceFeedOpened} from './services/localMomentsStore';
 
 // 从帖子中提取 trending hashtags
 function extractTopHashtags(posts, limit = 5) {
@@ -32,8 +33,7 @@ function AIActivityBanner({ posts, language }) {
             const recentComment = (p.comments || []).some(
                 c => c.authorId !== 'user-me' && new Date(c.createdAt).getTime() > threshold
             );
-            const recentLike = (p.likes || []).length > 0 && p.authorId === 'user-me';
-            return recentComment || recentLike;
+            return recentComment;
         });
         return active.length;
     }, [posts, tenMinAgo]);
@@ -96,7 +96,7 @@ function MomentsPageSession() {
         cloudFeedLoading,
         cloudFeedError,
         cloudScope, cloudMutating, cloudNeedsRefresh, refreshMoments,
-        loadMoreMoments,
+        loadMoreMoments,localReadFailed,localRetained,refreshLocalMoments,
     } = useMoments();
     const { userProfile, getDisplayName } = useUser();
     const { t, language } = useLanguage();
@@ -113,6 +113,12 @@ function MomentsPageSession() {
     const [activeTab, setActiveTab] = useState('all');
     const [visibleCount, setVisibleCount] = useState(10);
 
+    useEffect(()=>{
+        if(cloudMode)return undefined;
+        let cancelled=false;
+        queueMicrotask(()=>{if(!cancelled)announceFeedOpened();});
+        return ()=>{cancelled=true;};
+    },[cloudMode]);
     // Simulate loading state for smooth entrance animation
     useEffect(() => {
         const timer = setTimeout(() => setEntranceLoading(false), 350);
@@ -138,8 +144,8 @@ function MomentsPageSession() {
     const paginatedPosts = filteredPosts.slice(0, visibleCount);
     const trendingTags = useMemo(() => extractTopHashtags(safePosts), [safePosts]);
     const isLoading = cloudMode ? cloudFeedLoading && safePosts.length === 0 : entranceLoading;
-    const activeSelection = cloudMode ? safePosts.find(post => post.id === selectedPost?.id) : selectedPost;
-    const composeUnavailable = cloudMode && !cloudScope;
+    const activeSelection=cloudMode?safePosts.find(post=>post.id===selectedPost?.id):selectedPost;
+    const composeUnavailable=cloudMode?!cloudScope:localReadFailed;
 
     const handleLoadMore = () => {
         if (cloudMode) {
@@ -153,7 +159,7 @@ function MomentsPageSession() {
     };
 
     const openComposer = (prompt = '') => {
-        if (cloudMode && !cloudScope) return;
+        if (composeUnavailable) return;
         setComposerPrompt(prompt);
         setShowComposer(true);
     };
@@ -219,6 +225,10 @@ function MomentsPageSession() {
 
                         {/* 主 Feed */}
                         <div className="order-1 space-y-4 lg:order-2">
+                            {!cloudMode&&(localReadFailed||localRetained)&&<div role="alert" className="rounded-2xl border border-[var(--color-border)] p-4 text-sm">
+                                {localReadFailed?(language==='zh'?'本地动态读取失败，原始数据仍保留。':'Local moments could not be read. The original data was retained.'):(language==='zh'?'部分旧动态或草稿不可用，原始记录仍保留。':'Some retained moments or drafts are unavailable. The original records were kept.')}
+                                <button type="button" className="ml-2 text-[var(--color-primary)]" onClick={refreshLocalMoments}>{language==='zh'?'重新读取':'Retry reading'}</button>
+                            </div>}
 
                             <section className="overflow-hidden rounded-[28px] border border-[var(--color-border)] bg-[var(--color-bg-white)] shadow-sm">
                                 <div className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center md:px-6">
@@ -427,6 +437,7 @@ function MomentsPageSession() {
             {/* 评论弹窗 */}
             {activeSelection && (
                 <CommentsSheet
+                    key={activeSelection.id}
                     post={activeSelection}
                     onClose={() => setSelectedPost(null)}
                 />

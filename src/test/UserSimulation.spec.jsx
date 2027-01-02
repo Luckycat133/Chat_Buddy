@@ -1,4 +1,4 @@
-import React from 'react';
+import React,{useState} from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { MomentsProvider, useMoments } from '../features/moments/context/MomentsContext';
@@ -36,12 +36,16 @@ const MomentsFeed = () => {
     );
 };
 
+function SimulationPage(){
+    const [open,setOpen]=useState(true);
+    return <><MomentsFeed/><PostComposer isOpen={open} onClose={()=>setOpen(false)}/></>;
+}
+
 describe('User Simulation: Moments Posting and Liking', () => {
   it('should allow a user to open the composer, type a message, post it, and then like it', async () => {
     render(
       <TestWrapper>
-        <MomentsFeed />
-        <PostComposer isOpen={true} onClose={() => {}} />
+        <SimulationPage />
       </TestWrapper>
     );
 
@@ -68,7 +72,11 @@ describe('User Simulation: Moments Posting and Liking', () => {
 
     // 6. Verify the like state is reflected
     // MomentCard adds 'text-red-500' class when liked
-    expect(likeButton).toHaveClass('text-red-500');
+    await waitFor(()=>expect(likeButton).toHaveClass('text-red-500'));
+    const stored=JSON.parse(localStorage.getItem('chat-buddy-moments'));
+    const saved=stored.posts.find(post=>post.content==='Simulation: Real-user operation test!');
+    expect(saved.likes).toContain('user-me');
+    expect(stored.draft).toBeNull();
 
     console.log('User simulation successful: Post created and liked successfully.');
   });

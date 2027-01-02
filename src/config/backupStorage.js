@@ -16,6 +16,7 @@ import { FRIEND_DATA_KEY, notifyFriendDataChanged } from '../services/storage/fr
 import { STICKER_KEY, notifyStickerChanged } from '../services/storage/stickerAuthority.js';
 import { PREFERENCE_KEYS, notifyPreferencesChanged } from './preferenceAuthority.js';
 import { SOCIAL_KEY, notifySocialChanged } from '../services/storage/socialAuthority.js';
+import {MOMENTS_KEY,notifyMomentsChanged,withoutLegacyMomentCredential} from '../features/moments/services/localMomentsStore.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
 const ENV_OVERRIDE_STORAGE_SLOT = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
@@ -116,6 +117,7 @@ function stripDangerousKeys(value, seen = new WeakSet()) {
 
 function sanitizeBackupValue(key, value) {
     const parsed = stripDangerousKeys(parseBackupValue(value));
+    if(key===MOMENTS_KEY)return withoutLegacyMomentCredential(parsed);
 
     if (key === 'chat-buddy:api-config' || key === 'chat-buddy-api-config') {
         if (!isPlainObject(parsed)) throw new Error('invalid_backup_api_config');
@@ -204,7 +206,7 @@ function getLocalStorageBackupData() {
         const key = localStorage.key(i);
         if (!isAppStorageKey(key) || isMemoryConsentKey(key)) continue;
         const raw = localStorage.getItem(key);
-        if (raw !== null) backup[key] = parseBackupValue(raw);
+        if(raw!==null){const parsed=parseBackupValue(raw);backup[key]=key===MOMENTS_KEY?withoutLegacyMomentCredential(parsed):parsed;}
     }
     // Older builds stored a bookmark shelf outside the normal app prefix.
     // Export that effective fallback under its existing canonical key, but
@@ -240,7 +242,7 @@ export function clearAllAppData(onClearSession) {
         const failedLegacyBackgrounds = new Set();
         try { resetImportSession(onClearSession); } catch { incomplete = true; }
         try { rotateAllMemoryConsents({ disable: true }); } catch { incomplete = true; }
-        const keysToRemove = new Set(['chat-buddy-chats', ...PREFERENCE_KEYS, SOCIAL_KEY, STICKER_KEY, DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, LEGACY_BOOKMARKS_KEY, BOOKMARKS_KEY]);
+        const keysToRemove = new Set(['chat-buddy-chats', ...PREFERENCE_KEYS, SOCIAL_KEY, MOMENTS_KEY, STICKER_KEY, DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, LEGACY_BOOKMARKS_KEY, BOOKMARKS_KEY]);
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const key = localStorage.key(i);
@@ -282,7 +284,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); notifyFriendDataChanged(true); notifyStickerChanged(true); notifyPreferencesChanged(true); notifySocialChanged(true); } });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); notifyFriendDataChanged(true); notifyStickerChanged(true); notifyPreferencesChanged(true); notifySocialChanged(true); notifyMomentsChanged(true); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -437,7 +439,7 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false, touchesFriendData = false, touchesStickers = false, touchesPreferences = false, touchesSocial = false;
+    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false, touchesFriendData = false, touchesStickers = false, touchesPreferences = false, touchesSocial = false, touchesMoments = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') { touchesPreferences = true; return importPortablePreferences(data); }
@@ -457,8 +459,8 @@ export function importData(file, onImportSessionReset) {
         // A full restore may replace a gift notice’s target chat even if the
         // export omitted the social ledger. Invalidate intents, never clear
         // or invent the omitted key.
-        touchesSocial = true;
+        touchesSocial = true; touchesMoments = true;
         invalidateLocalSpeech();
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); if (touchesFriendData) notifyFriendDataChanged(true); if (touchesStickers) notifyStickerChanged(true); if (touchesPreferences) notifyPreferencesChanged(true); if (touchesSocial) notifySocialChanged(true); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); if (touchesFriendData) notifyFriendDataChanged(true); if (touchesStickers) notifyStickerChanged(true); if (touchesPreferences) notifyPreferencesChanged(true); if (touchesSocial) notifySocialChanged(true); if(touchesMoments)notifyMomentsChanged(true); });
 }

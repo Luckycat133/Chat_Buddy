@@ -117,7 +117,7 @@ function Harness() {
     return React.createElement(
         MomentsActionProvider,
         {
-            setMomentsData: state.setMomentsData,
+            localSnapshot: state.localSnapshot,
             setImageApiKey: state.setImageApiKey,
             cloudMode: state.cloudMode,
             cloudSession: state.cloudSession,
@@ -425,15 +425,15 @@ describe('Moments cloud wiring', () => {
         expect(latest.posts[0].comments).toHaveLength(1);
     });
 
-    it('keeps AI persona create, like, and comment paths entirely local when legacy mode is selected', () => {
+    it('keeps AI persona create, like, and comment paths entirely local when legacy mode is selected', async () => {
         mocks.cloudEnabled.mockReturnValue(false);
         setLocalPosts([{ ...localPost(SERVER_POST_ID), authorId: 'user-me' }]);
         renderMoments();
-        act(() => latest.createPost('AI post', [], null, 'ai-1'));
+        await act(async () => expect(await latest.createPost('AI post', [], null, 'ai-1')).toMatchObject({success:true}));
         const aiPost = latest.posts.find(post => post.authorId === 'ai-1');
         expect(aiPost).toBeDefined();
-        act(() => latest.toggleLike(SERVER_POST_ID, 'ai-1'));
-        act(() => latest.addComment(SERVER_POST_ID, 'AI comment', 'ai-1'));
+        await act(async () => expect(await latest.toggleLike(SERVER_POST_ID, 'ai-1')).toMatchObject({success:true}));
+        await act(async () => expect(await latest.addComment(SERVER_POST_ID, 'AI comment', 'ai-1')).toMatchObject({success:true}));
         expect(mocks.createCloudMoment).not.toHaveBeenCalled();
         expect(mocks.createCloudInteraction).not.toHaveBeenCalled();
         const localOwn = latest.posts.find(post => post.id === SERVER_POST_ID);
@@ -603,14 +603,16 @@ describe('Moments cloud wiring', () => {
         expect(localStorage.getItem('chat-buddy-moments')).toBe(before);
     });
 
-    it('uses no cloud calls and preserves synchronous local creation when cloud mode is off', () => {
+    it('uses no cloud calls and confirms persisted local creation when cloud mode is off', async () => {
         mocks.cloudEnabled.mockReturnValue(false);
         setLocalPosts([localPost('existing')]);
         renderMoments();
 
         expect(mocks.fetchCloudActorNames).not.toHaveBeenCalled();
         expect(mocks.fetchCloudMomentFeed).not.toHaveBeenCalled();
-        act(() => latest.createPost('local new post', [], null, 'user-me'));
+        let receipt;await act(async () => {receipt=await latest.createPost('local new post', [], null, 'user-me');});
+        expect(receipt).toMatchObject({success:true,id:expect.any(String)});
+        expect(JSON.parse(localStorage.getItem('chat-buddy-moments')).posts[0].id).toBe(receipt.id);
         expect(latest.posts[0].authorId).toBe('user-me');
         expect(latest.posts[0].content).toBe('local new post');
         expect(latest.cloudFeedLoading).toBe(false);

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Reply, Send, Trash2, X, Sparkles, Bot } from 'lucide-react';
+import { Reply, Send, Trash2, X, Sparkles } from 'lucide-react';
 import { useMoments } from '../context/MomentsContext';
 import { useFriend } from '../../../context/FriendContext';
 import { useUser } from '../../../context/UserContext';
@@ -8,27 +8,8 @@ import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { sanitizeImageURL } from '../../../utils/sanitizeUtils';
-
-// AI 正在思考的动画
-function AITypingIndicator({ language }) {
-    return (
-        <div className="flex items-center gap-2 px-3 py-2">
-            <div className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
-                <Bot size={14} className="text-[var(--color-primary)]" />
-            </div>
-            <div className="flex items-center gap-1 rounded-2xl bg-[var(--color-bg-app)] px-3 py-2">
-                <span className="text-[12px] text-[var(--color-text-muted)]">
-                    {language === 'zh' ? 'AI 正在回复…' : 'AI is replying…'}
-                </span>
-                <div className="ml-1 flex items-center gap-0.5">
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--color-primary)] [animation-delay:0ms]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--color-primary)] [animation-delay:150ms]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--color-primary)] [animation-delay:300ms]" />
-                </div>
-            </div>
-        </div>
-    );
-}
+import {currentTarget,targetGuard} from '../services/localMomentsStore';
+import {localMomentsError} from '../services/localMomentsErrors';
 
 export default function CommentsSheet({ post, onClose }) {
     const {
@@ -36,7 +17,7 @@ export default function CommentsSheet({ post, onClose }) {
         deleteComment,
         getAuthor,
         posts, cloudMode, cloudReady, cloudNeedsRefresh, refreshMoments,
-        generateAIComment,
+        localSnapshot,localGeneration,
         buildCommentSuggestions: getCommentSuggestions,
     } = useMoments();
     const { getDisplayName } = useFriend();
@@ -46,17 +27,19 @@ export default function CommentsSheet({ post, onClose }) {
 
     const [commentText, setCommentText] = useState('');
     const [replyTo, setReplyTo] = useState(null);
-    const [isAIReplying, setIsAIReplying] = useState(false);
     const [sending, setSending] = useState(false);
     const [sendError, setSendError] = useState(null);
-    const sendRef = useRef(false);
+    const sendRef = useRef(false), owner=useRef(null);
+    const [opened]=useState(()=>targetGuard(localSnapshot,post?.id));
     const inputRef = useRef(null);
     const listBottomRef = useRef(null);
     const trapRef = useFocusTrap(true, onClose);
 
     const currentPost = posts.find(item => item.id === post?.id);
-    const activePost = cloudMode ? currentPost : currentPost || post;
-    const suggestions = getCommentSuggestions(activePost, language);
+    const activePost=cloudMode?currentPost:currentTarget(localSnapshot,opened)?currentPost:null;
+    const suggestions = activePost?getCommentSuggestions(activePost, language):[];
+    useEffect(()=>{const controller=new AbortController();owner.current=controller;return ()=>controller.abort();},[post?.id,localGeneration]);
+    useEffect(()=>{if(!activePost)onClose();},[activePost,onClose]);
 
     useEffect(() => {
         inputRef.current?.focus();
@@ -92,43 +75,22 @@ export default function CommentsSheet({ post, onClose }) {
         event?.preventDefault();
         const text = commentText.trim();
         if (!text || sendRef.current || (cloudMode && (!cloudReady || cloudNeedsRefresh || activePost.pendingAction))) return;
-        if (cloudMode) {
-            sendRef.current = true;
-            setSending(true);
-            setSendError(null);
-            try {
-                const result = await addComment(activePost.id, text, 'user-me', replyTo);
-                if (result?.success) { setCommentText(''); setReplyTo(null); }
-                else setSendError(result?.error || 'Comment not confirmed');
-            } catch (error) { setSendError(error?.message || 'Comment not confirmed'); }
-            finally { sendRef.current = false; setSending(false); }
-            return;
-        }
-
-        const authorName = getUserDisplayName(language);
-        const newComment = addComment(activePost.id, text, 'user-me', replyTo);
-        const syntheticReplyTarget = {
-            commentId: newComment.id,
-            authorId: 'user-me',
-            authorName,
-            content: newComment.content,
-        };
-
-        setCommentText('');
-        setReplyTo(null);
-
-        // AI 自动回复（针对非自己的帖子）
-        if (activePost.authorId !== 'user-me') {
-            setIsAIReplying(true);
-            const postsSnapshot = posts.map(item => {
-                if (item.id !== activePost.id) return item;
-                return { ...item, comments: [...(item.comments || []), newComment] };
-            });
-            setTimeout(async () => {
-                await generateAIComment(activePost.id, activePost.authorId, syntheticReplyTarget, postsSnapshot);
-                setIsAIReplying(false);
-            }, 1000 + Math.random() * 1500);
-        }
+        sendRef.current=true;setSending(true);setSendError(null);
+        try{
+            const result=await addComment(activePost.id,text,'user-me',replyTo,opened,owner.current?.signal);
+            if(result?.success){setCommentText('');setReplyTo(null);}
+            else setSendError(cloudMode?(result?.error||'Comment not confirmed'):localMomentsError(result?.error,language));
+        }catch(error){setSendError(cloudMode?(error?.message||'Comment not confirmed'):localMomentsError('local_moments_save_failed',language));}
+        finally{sendRef.current=false;setSending(false);}
+    };
+    const removeComment=async commentId=>{
+        if(sendRef.current)return;
+        sendRef.current=true;setSending(true);setSendError(null);
+        try{
+            const result=await deleteComment(activePost.id,commentId,opened,owner.current?.signal);
+            if(!result.success)setSendError(localMomentsError(result.error,language));
+            else if(replyTo?.commentId===commentId)setReplyTo(null);
+        }finally{sendRef.current=false;setSending(false);}
     };
 
     const handleSuggestionClick = (text) => {
@@ -192,6 +154,7 @@ export default function CommentsSheet({ post, onClose }) {
                                 <button
                                     key={i}
                                     type="button"
+                                    disabled={sending}
                                     onClick={() => handleSuggestionClick(s)}
                                     className="rounded-full border border-[var(--color-border)] bg-[var(--color-bg-app)] px-3 py-1.5 text-[12px] text-[var(--color-text-main)] transition-all hover:border-[var(--color-primary)]/30 hover:bg-[var(--color-primary)]/5"
                                 >
@@ -205,7 +168,7 @@ export default function CommentsSheet({ post, onClose }) {
                 {cloudMode && <p className="px-4 py-2 text-[12px] text-[var(--color-text-muted)]">{language === 'zh' ? '当前只显示你自己的评论，统计包含全部评论。' : 'Only your own comments are available here; the total includes all comments.'}</p>}
                 {/* 评论列表 */}
                 <div className="flex-1 overflow-y-auto p-4">
-                    {(activePost.comments || []).length === 0 && !isAIReplying ? (
+                    {(activePost.comments || []).length === 0 ? (
                         <div className="flex flex-col items-center justify-center py-12 text-center">
                             <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-bg-app)]">
                                 <Sparkles size={22} className="text-[var(--color-text-muted)]" />
@@ -277,6 +240,7 @@ export default function CommentsSheet({ post, onClose }) {
                                             <div className="mt-1.5 flex items-center gap-3">
                                                 {(!cloudMode || Boolean(comment.cloudInteractionId)) && !comment.pending && <button
                                                     type="button"
+                                                    disabled={sending}
                                                     onClick={() => setReplyTo({
                                                         commentId: comment.id,
                                                         authorId: comment.authorId,
@@ -290,7 +254,9 @@ export default function CommentsSheet({ post, onClose }) {
                                                 {isOwn && !cloudMode && (
                                                     <button
                                                         type="button"
-                                                        onClick={() => deleteComment(activePost.id, comment.id)}
+                                                        disabled={sending}
+                                                        onClick={() => removeComment(comment.id)}
+                                                        aria-label={language==='zh'?'删除评论':'Delete comment'}
                                                         className="text-[12px] text-[var(--color-text-muted)] transition-colors hover:text-red-500"
                                                     >
                                                         <Trash2 size={12} />
@@ -302,8 +268,6 @@ export default function CommentsSheet({ post, onClose }) {
                                 );
                             })}
 
-                            {/* AI 打字动效 */}
-                            {isAIReplying && <AITypingIndicator language={language} />}
                             <div ref={listBottomRef} />
                         </div>
                     )}
@@ -316,7 +280,7 @@ export default function CommentsSheet({ post, onClose }) {
                             {t('replying_to') || '回复'}{' '}
                             <span className="font-semibold text-[var(--color-primary)]">{replyTo.authorName}</span>
                         </span>
-                        <button type="button" onClick={() => setReplyTo(null)} className="text-[var(--color-text-muted)] hover:text-[var(--color-text-main)]">
+                        <button type="button" disabled={sending} onClick={() => setReplyTo(null)} className="text-[var(--color-text-muted)] hover:text-[var(--color-text-main)]">
                             <X size={15} />
                         </button>
                     </div>

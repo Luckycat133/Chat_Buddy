@@ -2,7 +2,7 @@ import { detectMomentLanguage, sanitizeMomentText } from './momentsContentServic
 import { isRenderableMomentImage } from './momentsMediaService';
 
 export function createMomentId(prefix) {
-    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    return `${prefix}-${Date.now()}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function resolveLocalizedPersonaName(personas, authorId, targetLanguage = 'zh') {

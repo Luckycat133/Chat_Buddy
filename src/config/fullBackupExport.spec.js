@@ -99,3 +99,13 @@ it('includes a legacy-only bookmark shelf in the canonical Web v2 key without mu
     expect(localStorage.getItem('chat-buddy:message-bookmarks')).toBeNull();
     localStorage.clear();
 });
+
+it('omits only the known legacy Moments session credential from Web v2 copy without changing retained local bytes',async()=>{
+    localStorage.clear();
+    const raw=JSON.stringify({posts:[{id:'legacy',content:'Synthetic retained'}],imageApiKey:'synthetic-old-key',imageApiUrl:'/local-images',unknown:{keep:true}},null,2);
+    localStorage.setItem('chat-buddy-moments',raw);
+    openDatabase.mockImplementation(async schema=>openedStore(schema,[]));
+    const backup=await buildWebV2Backup();
+    expect(backup.localStorage['chat-buddy-moments']).toEqual({posts:[{id:'legacy',content:'Synthetic retained'}],imageApiUrl:'/local-images',unknown:{keep:true}});
+    expect(localStorage.getItem('chat-buddy-moments')).toBe(raw);localStorage.clear();
+});
