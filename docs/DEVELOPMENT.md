@@ -894,3 +894,9 @@ targeted lookup if it fell outside the old cap). The legacy fallback
 does not claim recent-activity paging, automatically poll or repeatedly
 POST. Normal feature flags, local chats, authentication and the server's
 existing onboarding write invariants remain unchanged.
+
+### Read Aloud and legacy voice regression
+
+`src/services/speechPlayback.js` owns one active media lease across the visible controls and older hook. Exact effective requests are bounded by the existing UI excerpt limit and cached as Blobs (at most 50 entries / 32 MiB); media URLs are per playback and revoked. Account replacement, local data restore/clear, source change, unmount and cancellation invalidate the corresponding owner. Never advertise a provider cancellation/refund merely because the browser aborted its request.
+
+`e2e/speech-playback.spec.js` uses real Chromium media decoding of synthetic silent WAV bytes and intercepts only the speech capability response; no provider key or billable request is needed. The local voice-marker case runs in the default build; the cloud cases also require the disposable PostgreSQL/server acceptance fixture.

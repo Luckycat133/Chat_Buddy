@@ -27,7 +27,7 @@ function CloudQuoteSnippet({ preview, onJump }) {
   );
 }
 
-function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJump, reply, anchor }) {
+function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJump, reply, anchor, readOnly }) {
   const { t } = useLanguage();
   const failed = ['failed', 'conflicted', 'rejected'].includes(message.status);
   const { media, showContent } = liveCloudMedia(message);
@@ -67,6 +67,8 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJum
   }
 
   const pending = ['pending', 'queued', 'sending'].includes(message.status);
+  const canReadAloud = !readOnly && !isMe && message.kind === 'text' &&
+    message.status === 'accepted' && !message.localOperation && showContent;
 
   return (
     <div
@@ -105,9 +107,10 @@ function CloudMessageBubble({ message, isMe, senderName, onRetry, onQuote, onJum
             {showContent && <p className="whitespace-pre-wrap break-words text-[16px] leading-relaxed">{message.content}</p>}
             {attachments}
           </div>
-          {((!isMe && message.kind === 'text') || onQuote) && (
+          {(canReadAloud || onQuote) && (
             <div className={cn('mt-1 flex items-center gap-2', isMe ? 'justify-end' : 'justify-start')}>
-              {!isMe && message.kind === 'text' && <TTSButton text={message.content} personaId={message.senderActorId} />}
+              {canReadAloud && <TTSButton text={message.content} personaId={message.senderActorId} mode="cloud"
+                sourceKey={JSON.stringify([message.conversationId, message.id])} />}
               {onQuote && (
                 <button type="button" aria-label={t('cloud_quote_action')} title={t('cloud_quote_action')} onClick={onQuote}
                   className="min-h-9 min-w-9 flex items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-bg-hover)]">
@@ -195,6 +198,7 @@ function CloudMessageTimelineSession({ conversationId, messages, actorMap, curre
             message={item.message}
             anchor={item.key}
             reply={item.reply}
+            readOnly={restoredCursor !== undefined}
             isMe={item.isMe}
             senderName={item.senderName}
             onRetry={onRetry ? () => onRetry(item.message) : undefined}

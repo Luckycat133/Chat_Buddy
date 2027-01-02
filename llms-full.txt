@@ -299,17 +299,12 @@ Deliver In-Place Message & Clear Typing Indicator
 
 ## 7. Voice Synthesis & Audio Subsystem (TTS)
 
-Voice synthesis is encapsulated in `src/hooks/useTTS.js` and `src/services/minimaxService.js`:
+Voice synthesis is shared by `src/hooks/useTTS.js`, `src/services/speechPlayback.js`, the typed cloud client, and the legacy `src/services/minimaxService.js`:
 
-- **Voice Architecture**:
-  - Uses the MiniMax Audio API for low-latency neural text-to-speech.
-  - Each persona is mapped to a dedicated character timbre (e.g., virtual idol, polite maid, energetic youth, deep analytical detective).
-- **Session-Level Audio Cache**:
-  - Synthesized audio data is stored in an in-memory session cache (`_audioCache = new Map()`).
-  - Repeat clicks on "Read Aloud" re-trigger cached audio without sending additional API requests or incurring charges.
-- **Hook Lifecycle & Controls**:
-  - Provides `speak(text, isAutoPlay)`, `stop()`, `isPlaying`, `isLoading`, and `error`.
-  - Automatically cleans up audio DOM objects and releases blob URLs when unmounting or switching chats.
+- The visible Read Aloud control only synthesizes the bounded text excerpt on an explicit click. Code blocks become a description. Cloud mode uses the server's configured voice; legacy MiniMax uses each persona's existing voice settings.
+- Cache identity includes the exact effective request, provider mode, source, and cloud account/backend where applicable. A bounded in-memory Blob LRU is not persisted or exported.
+- One playback owner spans pending synthesis, actual media playback, stop and cleanup. Late responses/events cannot claim an obsolete owner; each synthesized playback URL is revoked when released. Errors are visible and retry is manual.
+- Local legacy duration-only `[VOICE:Ns]` markers do not contain recorded audio. Display the retained duration and unavailable status; never manufacture playback or send a marker as a new recording. Explicitly supplied real voice sources retain native controls.
 
 ---
 

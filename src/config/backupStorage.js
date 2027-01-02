@@ -10,6 +10,7 @@ import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStor
 import { importPortablePreferences } from './portablePreferences';
 import { BOOKMARKS_KEY, LEGACY_BOOKMARKS_KEY, notifyBookmarksChanged } from '../features/chat/services/bookmarkAuthority.js';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
+import { invalidateLocalSpeech } from '../services/speechAuthority.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
 const ENV_OVERRIDE_STORAGE_SLOT = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
@@ -227,6 +228,7 @@ export function clearAllAppData(onClearSession) {
     let started = false;
     return withLocalBackupOperation(async () => {
         started = true;
+        invalidateLocalSpeech();
         // Clearing is deliberately best-effort. Unlike restore, never undo a
         // successful deletion when an independently owned store is inaccessible.
         let incomplete = false, legacyDocumentRemovalFailed = false, legacyBookmarkRemovalFailed = false;
@@ -443,6 +445,7 @@ export function importData(file, onImportSessionReset) {
             Object.hasOwn(localStorageData, LOCAL_CUSTOM_PERSONAS_KEY);
         touchesMemories = Array.isArray(indexedDBData?.[memoryStoreSchema.dbName]?.[memoryStoreSchema.storeName]);
         touchesBookmarks = Object.hasOwn(localStorageData, BOOKMARKS_KEY);
+        invalidateLocalSpeech();
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
     }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); });
 }

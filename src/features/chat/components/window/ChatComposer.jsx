@@ -2,7 +2,7 @@ import React, { useState, useRef, useLayoutEffect } from 'react';
 import {
     Smile, Paperclip, Mic, Send, X,
     Image as ImageIcon, Gift, Heart,
-    Gamepad2, BarChart3, Coins, Plus, Keyboard
+    Gamepad2, BarChart3, Coins, Plus
 } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import { useLanguage } from '../../../../context/LanguageContext';
@@ -45,14 +45,11 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
         getDraftSnapshot,
     } = useDraft(chat?.id);
 
-    const [isRecording, setIsRecording] = useState(false);
     const [showEmojiPicker, setShowEmojiPicker] = useState(false);
     const [showStickerPicker, setShowStickerPicker] = useState(false);
     const [showFileUploader, setShowFileUploader] = useState(false);
     const [showPlusMenu, setShowPlusMenu] = useState(false);
     const inputRef = useRef(null);
-    const [recordingStart, setRecordingStart] = useState(0);
-    const [isRecordingMode, setIsRecordingMode] = useState(false);
 
     // Mention state
     const [showMentionDropdown, setShowMentionDropdown] = useState(false);
@@ -77,7 +74,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
             inputRef.current.style.height = 'auto';
             inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 120)}px`;
         }
-    }, [inputValue, isRecordingMode]);
+    }, [inputValue]);
 
     const headerInfo = (() => {
         if (!chat) return {};
@@ -253,85 +250,59 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
             {/* Main Composer Area - Floating Crystal Pill box */}
             <div className="composer-box glass-crystal">
                 <form onSubmit={handleSend} className="flex items-end gap-2">
-                    {/* Voice/Keyboard Toggle */}
+                    {/* Voice capture has no persisted audio implementation in Web.
+                        Keep the familiar entry but never send a fabricated marker. */}
                     <button
                         type="button"
-                        className={cn("composer-btn mb-0.5", isRecordingMode && "active")}
-                        onClick={() => setIsRecordingMode(!isRecordingMode)}
-                        disabled={isWaitingForReply}
-                        aria-label={isRecordingMode ? t('keyboard') || 'Keyboard' : t('voice') || 'Voice'}
+                        className="composer-btn mb-0.5"
+                        onClick={() => onError?.(t('voice_recording_unavailable'))}
+                        aria-label={t('voice')}
+                        title={t('voice_recording_unavailable')}
                     >
-                        {isRecordingMode ? <Keyboard size={24} /> : <Mic size={24} />}
+                        <Mic size={24} />
                     </button>
 
-                    {isRecordingMode ? (
-                        <button
-                            type="button"
-                            onMouseDown={(e) => { e.preventDefault(); setIsRecording(true); setRecordingStart(Date.now()); }}
-                            onMouseUp={(e) => {
-                                e.preventDefault();
-                                if (isRecording) {
-                                    setIsRecording(false);
-                                    const duration = Math.round((Date.now() - recordingStart) / 1000);
-                                    if (duration >= 1) onSendMessage(`[VOICE:${duration}s]`);
+                    <div className="composer-input-wrap flex-1">
+                        <textarea
+                            ref={inputRef}
+                            value={inputValue}
+                            onChange={handleInputChange}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                    e.preventDefault();
+                                    handleSend(e, e.currentTarget.value);
+
                                 }
                             }}
-                            onMouseLeave={() => setIsRecording(false)}
-                            className={cn(
-                                "flex-1 rounded-[var(--radius-lg)] px-4 py-3 text-[15px] font-bold transition-all select-none text-center",
-                                isRecording
-                                    ? "text-white scale-[0.98] shadow-inner animate-aurora"
-                                    : "bg-[var(--color-bg-white)]/50 hover:bg-[var(--color-bg-white)]/80 text-[var(--color-text-main)]"
-                            )}
-                            style={isRecording ? { background: 'var(--character-gradient, var(--gradient-aurora))', backgroundSize: '150% 150%' } : {}}
-                        >
-                            {isRecording
-                                ? <><Mic size={16} className="inline mr-1" />{t('release_to_send_voice')}</>
-                                : t('hold_to_talk')}
-                        </button>
-                    ) : (
-                        <div className="composer-input-wrap flex-1">
-                            <textarea
-                                ref={inputRef}
-                                value={inputValue}
-                                onChange={handleInputChange}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                                        e.preventDefault();
-                                        handleSend(e, e.currentTarget.value);
-
-                                    }
-                                }}
-                                aria-label={t('type_message')}
-                                placeholder={t('type_message')}
-                                className="composer-input resize-none overflow-y-auto"
-                                rows={1}
-                            />
-                            {showMentionDropdown && mentionCandidates.length > 0 && (
-                                <div className="mention-dropdown glass-crystal animate-scale-spring">
-                                    {mentionCandidates.map(p => (
-                                        <button
-                                            type="button"
-                                            key={p.id}
-                                            onClick={() => handleMentionSelect(p)}
-                                            className="mention-item"
-                                        >
-                                            <div className="w-8 h-8 rounded-full overflow-hidden shadow-sm">
-                                                {p.avatar
-                                                    ? <img src={p.avatar} alt="" className="w-full h-full object-cover" />
-                                                    : <div className="w-full h-full flex items-center justify-center text-white text-xs font-bold"
-                                                        style={{ background: 'var(--gradient-aurora)' }}>{p.name.charAt(0)}</div>
-                                                }
-                                            </div>
-                                            <span className="font-bold text-[var(--color-text-main)]">
-                                                @{language === 'zh' ? (p.name_zh || p.name) : p.name}
-                                            </span>
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-                    )}
+                            aria-label={t('type_message')}
+                            placeholder={t('type_message')}
+                            className="composer-input resize-none overflow-y-auto"
+                            rows={1}
+                        />
+                        {showMentionDropdown && mentionCandidates.length > 0 && (
+                            <div className="mention-dropdown glass-crystal animate-scale-spring">
+                                {mentionCandidates.map(p => (
+                                    <button
+                                        type="button"
+                                        key={p.id}
+                                        onClick={() => handleMentionSelect(p)}
+                                        className="mention-item"
+                                    >
+                                        <div className="w-8 h-8 rounded-full overflow-hidden shadow-sm">
+                                            {p.avatar
+                                                ? <img src={p.avatar} alt="" className="w-full h-full object-cover" />
+                                                : <div className="w-full h-full flex items-center justify-center text-white text-xs font-bold"
+                                                    style={{ background: 'var(--gradient-aurora)' }}>{p.name.charAt(0)}</div>
+                                            }
+                                        </div>
+                                        <span className="font-bold text-[var(--color-text-main)]">
+                                            @{language === 'zh' ? (p.name_zh || p.name) : p.name}
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
 
                     {/* Action Buttons */}
                     <div className="flex items-center gap-1 mb-0.5">

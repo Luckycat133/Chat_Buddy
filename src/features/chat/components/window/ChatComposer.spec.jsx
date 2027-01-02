@@ -114,3 +114,14 @@ describe('ChatComposer', () => {
   });
 
 });
+
+it('a voice control truthfully reports missing recording support, retaining the text draft without any send', () => {
+  const onError = vi.fn();
+  const onSendMessage = vi.fn(() => ({ success: true }));
+  render(<ChatComposer chat={chat} onError={onError} onSendMessage={onSendMessage} />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep my actual draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'voice' }));
+  expect(onError).toHaveBeenCalledWith('voice_recording_unavailable');
+  expect(screen.getByRole('textbox')).toHaveValue('Keep my actual draft');
+  expect(onSendMessage).not.toHaveBeenCalled();
+});

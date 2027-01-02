@@ -154,7 +154,8 @@ describe('CloudClient conversation and media methods', () => {
     await expect(
       client.generateImage({ prompt: 'a cat', aspectRatio: '4:3' }),
     ).resolves.toEqual({ images: ['data:image/png;base64,abc'], model: 'image-01' });
-    await expect(client.synthesizeSpeech({ text: '你好' })).resolves.toEqual({
+    const speechSignal = new AbortController().signal;
+    await expect(client.synthesizeSpeech({ text: '你好' }, { signal: speechSignal })).resolves.toEqual({
       audioBase64: 'QUJD',
       format: 'mp3',
       model: 'speech-2.8-hd',
@@ -165,5 +166,7 @@ describe('CloudClient conversation and media methods', () => {
       'https://cloud.example/v1/capabilities/media/image',
       'https://cloud.example/v1/capabilities/media/tts',
     ]);
+    expect(fetchImpl).toHaveBeenLastCalledWith('https://cloud.example/v1/capabilities/media/tts',
+      expect.objectContaining({ signal: speechSignal, body: JSON.stringify({ text: '你好' }) }));
   });
 });

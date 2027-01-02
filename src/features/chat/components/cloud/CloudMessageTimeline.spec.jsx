@@ -6,7 +6,7 @@ import CloudMessageTimeline from './CloudMessageTimeline';
 vi.mock('../../../../context/LanguageContext', () => ({
   useLanguage: () => ({ language: 'en', t: key => key }),
 }));
-vi.mock('../TTSButton', () => ({ default: () => null }));
+vi.mock('../TTSButton', () => ({ default: ({ mode, text }) => <button data-testid="tts-control" data-mode={mode}>{text}</button> }));
 
 const actorMap = new Map();
 const item = (id, conversationId = 'a', content = 'message ' + id) => ({
@@ -201,4 +201,21 @@ describe('cloud timeline viewport', () => {
     expect(screen.getByRole('img', { name: 'inline-image' })).toHaveAttribute('src', content);
     expect(screen.queryByRole('button', { name: 'retry' })).not.toBeInTheDocument();
   });
+});
+
+it('presents read aloud only for a settled visible message from another actor in the live timeline', () => {
+  const messages = [
+    { ...item('settled'), senderActorId: 'peer' },
+    { ...item('queued'), senderActorId: 'peer', status: 'queued' },
+    { ...item('failed'), senderActorId: 'peer', status: 'failed' },
+    { ...item('deleted'), senderActorId: 'peer', deletedAt: '2027-01-01' },
+    { ...item('mine') },
+  ];
+  const args = { conversationId: 'a', actorMap, currentActorId: 'me', messages };
+  const view = render(<CloudMessageTimeline {...args} />);
+  expect(screen.getAllByTestId('tts-control')).toHaveLength(1);
+  expect(screen.getByTestId('tts-control')).toHaveTextContent('message settled');
+  expect(screen.getByTestId('tts-control')).toHaveAttribute('data-mode', 'cloud');
+  view.rerender(<CloudMessageTimeline {...args} restoredCursor={0} />);
+  expect(screen.queryByTestId('tts-control')).not.toBeInTheDocument();
 });

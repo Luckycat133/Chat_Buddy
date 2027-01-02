@@ -425,3 +425,7 @@ A process restart may require a fresh caller decision; it cannot infer a
 durable silent/withdrawn decision from an absent message receipt. The
 existing server startup and proactive transport switches are unchanged.
 No DB migration or public API schema change is required in this round.
+
+### Legacy voice markers and transient speech
+
+The original local Web `[VOICE:Ns]` records contain a duration string, not microphone audio. Preserve the exact legacy record in Web v2 and the existing migration projection; iOS must not infer a recoverable audio attachment from the marker. Existing portable attachment bytes and contracts are unchanged. Read Aloud is a separate, explicit speech-provider request; synthesized Blob caches, playback state, and object URLs are ephemeral and are not added to archives. The Web read-only restored cloud page does not offer a new synthesis request.

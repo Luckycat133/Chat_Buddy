@@ -72,14 +72,18 @@ function getApiKey() {
     return MINIMAX_API_KEY;
 }
 
-async function minimaxPost(endpoint, body, timeoutMs = 30000) {
+async function minimaxPost(endpoint, body, timeoutMs = 30000, signal) {
     const apiKey = getApiKey();
     const url    = `${MINIMAX_BASE_URL}${endpoint}`;
 
     const controller = new AbortController();
     const tid = setTimeout(() => controller.abort(), timeoutMs);
+    const abort = () => controller.abort();
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
 
     try {
+        if (controller.signal.aborted) throw new DOMException('Request aborted', 'AbortError');
         const res = await fetch(url, {
             method: 'POST',
             headers: {
@@ -99,101 +103,76 @@ async function minimaxPost(endpoint, body, timeoutMs = 30000) {
 
         return await res.json();
     } catch (e) {
+        if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
         if (e.name === 'AbortError') throw new Error('[MiniMaxService] 请求超时', { cause: e });
         throw e;
     } finally {
         clearTimeout(tid);
+        signal?.removeEventListener('abort', abort);
     }
 }
 
 // ─── TTS ─────────────────────────────────────────────────────────────────────
 
-/**
- * 将文本合成为语音，返回可播放的 Audio URL（blob: URL）。
- *
- * @param {string} text         - 待合成的文本（最长 10000 字符）
- * @param {string} personaId    - AI 角色 ID（用于自动选取专属音色）
- * @param {Object} [override]   - 覆盖默认音色参数 { voice_id, speed, pitch, emotion }
- * @returns {Promise<{audioUrl: string, durationMs: number}>}
- */
-export async function synthesizeSpeech(text, personaId, override = {}) {
-    if (!text?.trim()) throw new Error('[MiniMaxService] 语音合成：文本不能为空');
-
-    // 截断超长文本（API 限制 10000 字符）
-    const truncated = text.slice(0, 9000);
-
-    const voiceCfg = { ...(PERSONA_VOICE_MAP[personaId] || PERSONA_VOICE_MAP._default), ...override };
-
-    const body = {
-        model:  TTS_MODEL,
-        text:   truncated,
+/** Build the same legacy provider request for both cache identity and I/O. */
+export function buildSpeechRequest(text, personaId, override = {}) {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('tts_empty_text');
+    const voiceCfg = {
+        ...(Object.hasOwn(PERSONA_VOICE_MAP, personaId) ? PERSONA_VOICE_MAP[personaId] : PERSONA_VOICE_MAP._default),
+        ...override,
+    };
+    return {
+        model: TTS_MODEL,
+        text: text.slice(0, 9000).replace(/[\uD800-\uDBFF]$/, ''),
         stream: false,
         output_format: 'hex',
         voice_setting: {
             voice_id: voiceCfg.voice_id,
-            speed:    voiceCfg.speed   ?? 1.0,
-            vol:      1.0,
-            pitch:    voiceCfg.pitch   ?? 0,
-            emotion:  voiceCfg.emotion ?? 'calm',
+            speed: voiceCfg.speed ?? 1.0,
+            vol: 1.0,
+            pitch: voiceCfg.pitch ?? 0,
+            emotion: voiceCfg.emotion ?? 'calm',
         },
         audio_setting: {
             sample_rate: 32000,
-            bitrate:    128000,
-            format:     'mp3',
-            channel:    1,
+            bitrate: 128000,
+            format: 'mp3',
+            channel: 1,
         },
     };
+}
 
-    console.log(`[MiniMaxService] TTS → persona=${personaId}, voice=${voiceCfg.voice_id}, chars=${truncated.length}`);
-
-    const data = await minimaxPost(TTS_ENDPOINT, body, 60000);
-
+/** The caller owns the playback lifetime. No object URL is created during
+ * synthesis, so even an obsolete response cannot leak a browser URL. */
+export async function requestSpeech(body, { signal } = {}) {
+    const data = await minimaxPost(TTS_ENDPOINT, body, 60000, signal);
+    if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
     const baseResp = data?.base_resp;
     if (baseResp?.status_code !== 0) {
         throw new Error(`[MiniMaxService] TTS 失败: ${baseResp?.status_msg || '未知错误'}`);
     }
-
     const hexAudio = data?.data?.audio;
-    if (!hexAudio) throw new Error('[MiniMaxService] TTS 响应中无音频数据');
-
-    // 将 hex 转换为 Uint8Array，再生成 Blob URL
-    const bytes   = hexToUint8Array(hexAudio);
-    const blob    = new Blob([bytes], { type: 'audio/mpeg' });
-    const audioUrl = URL.createObjectURL(blob);
-
+    if (typeof hexAudio !== 'string' || !hexAudio.length || hexAudio.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hexAudio)) {
+        throw new Error('tts_invalid_audio');
+    }
+    const bytes = new Uint8Array(hexAudio.length / 2);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hexAudio.slice(i * 2, i * 2 + 2), 16);
     return {
-        audioUrl,
+        audioBlob: new Blob([bytes], { type: 'audio/mpeg' }),
         durationMs: data?.extra_info?.audio_length ?? 0,
-        personaId,
-        voiceId:    voiceCfg.voice_id,
+        voiceId: body.voice_setting.voice_id,
     };
 }
 
-/**
- * 将 hex 字符串转换为 Uint8Array
- * @param {string} hex
- * @returns {Uint8Array}
- */
-function hexToUint8Array(hex) {
-    const len   = hex.length / 2;
-    const arr   = new Uint8Array(len);
-    for (let i = 0; i < len; i++) {
-        arr[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    }
-    return arr;
+/** Retain the legacy low-level helper signature. Its direct caller owns and
+ * must revoke the returned URL. The Web playback path uses requestSpeech. */
+export async function synthesizeSpeech(text, personaId, override = {}) {
+    const { audioBlob, ...metadata } = await requestSpeech(buildSpeechRequest(text, personaId, override));
+    return { ...metadata, personaId, audioUrl: URL.createObjectURL(audioBlob) };
 }
 
-/**
- * 检查 MiniMax TTS 是否已配置
- */
 export function isMiniMaxConfigured() {
-    try {
-        getApiKey();
-        return true;
-    } catch (e) {
-        console.warn('[minimaxService] API key check failed:', e?.message);
-        return false;
-    }
+    return MINIMAX_API_KEY.length >= 20;
 }
 
 // ─── Image Generation ─────────────────────────────────────────────────────────
@@ -315,41 +294,10 @@ export async function generateMomentsImage(postContent, persona, location, optio
     };
 }
 
-// ─── TTS Player Hook Helper ───────────────────────────────────────────────────
-
-/**
- * 简单的音频播放器工具 — 管理单次播放（避免重叠）
- * 被 useTTS hook 使用
- */
-let _currentAudio = null;
-
-export function playAudio(audioUrl) {
-    // 停止当前播放
-    if (_currentAudio) {
-        _currentAudio.pause();
-        _currentAudio.src = '';
-    }
-
-    const audio = new Audio(audioUrl);
-    _currentAudio = audio;
-    audio.play().catch(e => console.warn('[MiniMaxService] 播放失败:', e.message));
-    return audio;
-}
-
-export function stopAudio() {
-    if (_currentAudio) {
-        _currentAudio.pause();
-        _currentAudio.src  = '';
-        _currentAudio = null;
-    }
-}
-
 export default {
     synthesizeSpeech,
     generateMomentsImage,
     buildMomentsImagePrompt,
     isMiniMaxConfigured,
-    playAudio,
-    stopAudio,
     PERSONA_VOICE_MAP,
 };

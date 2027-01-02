@@ -50,6 +50,7 @@ function renderRoute(cloud, entry = '/chats/c1') {
 describe('CloudChatWindow', () => {
   beforeEach(() => {
     localStorage.clear();
+    localStorage.setItem('chat-buddy-lang', JSON.stringify('en'));
     sessionStorage.clear();
     fixtureAccount = 'account-me-' + ++fixtureNumber;
     sessionStorage.setItem('cb.account_id', fixtureAccount);
@@ -62,8 +63,10 @@ describe('CloudChatWindow', () => {
     cloudMocks.cloudEnabled.mockReturnValue(true);
   });
 
-  it('test_when_messages_load_should_render_timeline_bubbles', async () => {
+  it.each([['en', 'Read Aloud'], ['zh', '朗读']])('test_when_messages_load_should_render_timeline_bubbles (%s)', async (language, ttsLabel) => {
+    localStorage.setItem('chat-buddy-lang', JSON.stringify(language));
     const cloud = createMockCloud({
+      synthesizeSpeech: vi.fn(),
       getMessages: vi.fn().mockResolvedValue({
         items: [
           {
@@ -90,7 +93,8 @@ describe('CloudChatWindow', () => {
 
     await waitFor(() => expect(screen.getByTestId('cloud-message-timeline')).toBeInTheDocument());
     expect(screen.getByText('Hello from cloud')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '朗读' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: ttsLabel, exact: true })).toBeInTheDocument();
+    expect(cloud.synthesizeSpeech).not.toHaveBeenCalled();
     expect(cloudMocks.authedCloudFetch).not.toHaveBeenCalled();
   });
 

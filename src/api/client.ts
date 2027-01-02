@@ -177,7 +177,7 @@ export class CloudClient {
   async synthesizeSpeech(input: {
     text: string;
     voiceId?: string;
-  }): Promise<{
+  }, options: { signal?: AbortSignal } = {}): Promise<{
     audioBase64: string;
     format: string;
     model: string;
@@ -185,7 +185,7 @@ export class CloudClient {
   }> {
     return this.request(
       '/v1/capabilities/media/tts',
-      { method: 'POST', body: input },
+      { method: 'POST', body: input, signal: options.signal },
       SpeechSynthesisResultSchema,
     );
   }

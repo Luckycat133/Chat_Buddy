@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import llmsFull from '../../llms-full.txt?raw';
+import { LOCAL_SPEECH_INVALIDATED_EVENT } from '../services/speechAuthority';
 import {
     BACKUP_CONSTANTS,
     DEFAULT_CONFIG,
@@ -635,5 +636,33 @@ describe('R29 legacy bookmark backup compatibility', () => {
         const file = new File([JSON.stringify({ _meta: { app: 'Chat Buddy', version: 1 }, [legacy]: saved })], 'legacy.json', { type: 'application/json' });
         await expect(importData(file)).resolves.toBe(1);
         expect(JSON.parse(localStorage.getItem(canonical))).toEqual(saved);
+    });
+});
+
+describe('R30 local speech lifetime and backup', () => {
+    it('invalidates transient speech before an admitted restore or clear, never when validation rejects', async () => {
+        const old = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true });
+        const observations = [];
+        const key = 'chat-buddy:fixture-speech-owner';
+        localStorage.setItem(key, 'old');
+        const listener = () => observations.push(localStorage.getItem(key));
+        window.addEventListener(LOCAL_SPEECH_INVALIDATED_EVENT, listener);
+        try {
+            const invalid = new File(['not JSON'], 'broken.json');
+            await expect(importData(invalid)).rejects.toThrow();
+            expect(observations).toEqual([]);
+            const valid = new File([JSON.stringify({ _meta: { app: 'Chat Buddy', version: 1 }, [key]: 'new' })], 'valid.json');
+            await expect(importData(valid)).resolves.toBe(1);
+            expect(observations).toEqual(['old']);
+            expect(localStorage.getItem(key)).toBe('new');
+            await clearAllAppData();
+            expect(observations).toEqual(['old', 'new']);
+            expect(localStorage.getItem(key)).toBeNull();
+        } finally {
+            window.removeEventListener(LOCAL_SPEECH_INVALIDATED_EVENT, listener);
+            Object.defineProperty(window, 'indexedDB', { value: old, configurable: true });
+            localStorage.removeItem(key);
+        }
     });
 });

@@ -375,8 +375,7 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
                                 />
                             ) : type === 'voice' ? (
                                 <VoicePlayer
-                                    duration={meta?.duration || '0s'}
-                                    url="#"
+                                    duration={meta?.duration}
                                     isMe={isMe}
                                 />
                             ) : type === 'file' ? (
@@ -492,6 +491,8 @@ const MessageTimelineItem = memo(function MessageTimelineItem({
                             <TTSButton
                                 text={content}
                                 personaId={msg.senderId}
+                                mode="local"
+                                sourceKey={JSON.stringify([chat.id, msg.id])}
                             />
                         )}
                         <button
