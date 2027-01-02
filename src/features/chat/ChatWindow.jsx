@@ -340,11 +340,14 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                     }
                     return result;
                 }}
-                onSendSticker={(stickerUrl) => {
-                    const result = sendMessage(chat.id, `[STICKER:${stickerUrl}]`);
-                    if (result?.success !== true) return result;
-                    updateTaskProgress('task_sticker', 1);
-                    return result;
+                onSendSticker={emoji => {
+                    // Reuse the local append/save-queue receipt. A failing
+                    // post-append observer cannot turn an accepted sticker into
+                    // a second, retryable message.
+                    const result = queueLocalMessage(chat.id, `[STICKER:${emoji}]`);
+                    if (result !== 'queued') return { success: false, error: result === 'busy' ? 'ai_busy' : 'unconfirmed' };
+                    try { updateTaskProgress('task_sticker', 1); } catch { /* optional local progress is not the send receipt */ }
+                    return { success: true };
                 }}
                 onCancelQuote={() => setQuotedMessage(null)}
                 // Menu Actions
@@ -534,7 +537,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
             )}
 
             {toast && (
-                <div className="toast">
+                <div role="status" className="toast">
                     {toast}
                 </div>
             )}

@@ -206,9 +206,10 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
         updateDraftContent(getDraftSnapshot().content + emoji);
     };
 
-    const handleStickerSelect = (stickerUrl) => {
-        onSendSticker(stickerUrl);
-        setShowStickerPicker(false);
+    const handleStickerSelect = emoji => {
+        if (isWaitingForReply) return { success: false, error: 'ai_busy' };
+        try { return onSendSticker?.(emoji); }
+        catch { return { success: false, error: 'unconfirmed' }; }
     };
 
     // Feature handlers — delegate to ChatWindow
@@ -348,7 +349,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
             )}
             {showStickerPicker && (
                 <div className="absolute bottom-full left-4 mb-3 z-30 animate-scale-spring">
-                    <StickerPicker aiId={headerInfo.id} onSelect={handleStickerSelect} onClose={() => setShowStickerPicker(false)} />
+                    <StickerPicker aiId={headerInfo.id} onSelect={handleStickerSelect} onClose={() => setShowStickerPicker(false)} onNotice={onError} sendDisabled={isWaitingForReply} />
                 </div>
             )}
             {showPlusMenu && (
@@ -357,7 +358,7 @@ function ChatComposerSession({ chat, onSendMessage, onSendFile, onSendSticker, q
                         color="text-[var(--color-text-main)]" bg="bg-[var(--color-bg-active)]" />
                     <MenuButton icon={Paperclip} label={t('file')} onClick={() => setShowFileUploader(true)}
                         color="text-[var(--color-text-main)]" bg="bg-[var(--color-bg-active)]" />
-                    <MenuButton icon={Heart} label={t('sticker')} onClick={() => setShowStickerPicker(true)}
+                    <MenuButton icon={Heart} label={t('sticker')} onClick={() => { closeAll(); setShowStickerPicker(true); }}
                         color="text-[var(--color-text-main)]" bg="bg-[var(--color-bg-active)]" />
                     <MenuButton icon={Gift} label={t('gift')} onClick={handleOpenGift}
                         color="text-[var(--color-text-main)]" bg="bg-[var(--color-bg-active)]" />

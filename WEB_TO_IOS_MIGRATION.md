@@ -439,3 +439,8 @@ The existing `chat-buddy-user-profile` key retains the original record and unkno
 ### Browser-local friend grouping and remarks
 
 The existing `chat-buddy-friend-data` localStorage record keeps its Web v1/v2 archive shape (`groups`, `friendMeta`, `interactions` and unknown historical fields). A missing `groups` field retains the legacy default groups; an explicit empty array remains empty. An orphaned or ambiguous assignment is displayed as ungrouped without rewriting the raw archive; malformed rows are not silently replaced. New assignments must reference an unambiguous existing group. Group deletion removes that group and unassigns only its current members in the same confirmed record write. Remarks are staged until the explicit Save remark action, not saved on blur. These browser-local labels, stars, and histories are not hosted relationship or actor data and are not synchronized as such.
+
+
+### Browser-local sticker preferences
+
+Keep the existing `chat-buddy-stickers` record (`favorites`, `recentlyUsed`, unknown retained fields), common pack/sticker IDs, literal legacy AI pack `ai` and `[STICKER:emoji]` chat marker. Reused recent rows retain their canonical identity; an old missing-ID row may be resolved only by a unique matching catalog emoji within its original pack. Explicit unknown IDs and ambiguous/malformed rows remain raw and exportable. Favorite and recent limits remain 50 and 20 selectable identities. Local sends update recents only after a confirmed local append/save-queue receipt, not on an unknown or rejected send. A subsequent preference write failure does not undo that queued chat message.
