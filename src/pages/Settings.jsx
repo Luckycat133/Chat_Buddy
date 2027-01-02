@@ -23,6 +23,9 @@ import { clearAllAppData, exportAllData, importData } from '../config/apiConfig'
 import { downloadPortablePreferences } from "../config/portablePreferences";
 import CharacterMemoryPanel from '../components/CharacterMemoryPanel';
 import { INITIAL_PERSONAS } from '../data/personas';
+import { useChat } from '../features/chat/context/ChatContext';
+import { supportsLocalMemory } from '../core/memory/memoryConsent';
+import { memoryStore } from '../core/memory/MemoryStore';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { APP_VERSION } from '../utils/appVersion';
 import { DeviceSessionsPanel, TodaySchedulePanel } from '../components/SettingsP1Panels';
@@ -37,6 +40,7 @@ const LearningReportPanel = React.lazy(() => import('../components/LearningRepor
 
 export default function Settings() {
     const { language, toggleLanguage, t } = useLanguage();
+    const localPersonas = useChat()?.personas || INITIAL_PERSONAS;
     const { userProfile, getDisplayName } = useUser();
     const { settings, toggleSound, toggleDoNotDisturb } = useNotification();
     const { isDarkMode, themeMode, toggleDarkMode, oledEnabled, toggleOLEDMode, animationIntensity, setAnimationIntensity, bubbleStyle, setBubbleStyle } = useTheme();
@@ -55,6 +59,27 @@ export default function Settings() {
     const dataBusyRef = React.useRef(false);
     const [memoryCharacter, setMemoryCharacter] = useState(null); // T12: Memory panel
     const [showMemorySelector, setShowMemorySelector] = useState(false);
+    const [memoryDirectory, setMemoryDirectory] = useState({ status: 'loading', ids: [] });
+    const [memoryDirectoryAttempt, setMemoryDirectoryAttempt] = useState(0);
+    React.useEffect(() => {
+        if (!showMemorySelector) return;
+        let current = true;
+        memoryStore.getCharacterIdsForUI().then(ids => {
+            if (current) setMemoryDirectory({ status: 'ready', ids });
+        }, () => { if (current) setMemoryDirectory({ status: 'error', ids: [] }); });
+        return () => { current = false; };
+    }, [showMemorySelector, memoryDirectoryAttempt]);
+    const memoryKnown = new Map([...INITIAL_PERSONAS, ...localPersonas].map(persona => [persona.id, persona]));
+    const storedMemoryIds = new Set(memoryDirectory.ids);
+    const memoryCharacters = [...memoryKnown.values()].filter(persona => supportsLocalMemory(persona) || storedMemoryIds.has(persona.id));
+    for (const id of storedMemoryIds) {
+        if (!memoryKnown.has(id)) memoryCharacters.push({ id, name: t('memory_retired_character', { id }), memory: { enabled: false } });
+    }
+    const selectedMemoryCharacter = memoryCharacter && (memoryKnown.get(memoryCharacter.id) || { ...memoryCharacter, memory: { enabled: false } });
+    const openMemorySelector = () => {
+        setMemoryDirectory({ status: 'loading', ids: [] });
+        setShowMemorySelector(true);
+    };
     // T14/T15 panels
     const [showKnowledgeBase, setShowKnowledgeBase] = useState(false);
     const [showModelSwitcher, setShowModelSwitcher] = useState(false);
@@ -378,7 +403,7 @@ export default function Settings() {
                                     color="bg-[var(--color-icon-purple)]"
                                     label={t('character_memory')}
                                     subLabel={t('character_memory_settings_desc')}
-                                    onClick={() => setShowMemorySelector(true)}
+                                    onClick={openMemorySelector}
                                 />
                                 <SettingItem
                                     icon={<Database size={18} />}
@@ -564,13 +589,15 @@ export default function Settings() {
                             </button>
                         </div>
                         <div className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar">
-                            {INITIAL_PERSONAS.filter(p => p.id.startsWith('ai-')).map(p => (
+                            {memoryDirectory.status === 'loading' && <p role="status" className="text-xs text-[var(--color-text-secondary)]">{t('memory_loading')}</p>}
+                            {memoryDirectory.status === 'error' && <div role="alert" className="text-xs text-[var(--color-danger)]">{t('memory_read_failed')} <button type="button" onClick={() => { setMemoryDirectory({ status: 'loading', ids: [] }); setMemoryDirectoryAttempt(value => value + 1); }} className="underline">{t('memory_refresh')}</button></div>}
+                            {memoryCharacters.map(p => (
                                 <button
                                     key={p.id}
                                     onClick={() => { setMemoryCharacter(p); setShowMemorySelector(false); }}
                                     className="w-full flex items-center gap-3 p-3 rounded-[var(--radius-lg)] bg-white/5 hover:bg-white/10 transition-colors text-left"
                                 >
-                                    <img src={p.avatar} alt={p.name} className="w-9 h-9 rounded-full object-cover" />
+                                    {p.avatar ? <img src={p.avatar} alt="" className="w-9 h-9 rounded-full object-cover" /> : <Brain size={28} aria-hidden="true" />}
                                     <div>
                                         <p className="text-sm font-medium text-[var(--color-text-primary)]">{p.name}</p>
                                         <p className="text-xs text-[var(--color-text-secondary)] truncate">{p.personality}</p>
@@ -585,7 +612,7 @@ export default function Settings() {
             {/* T12: Memory panel for selected character */}
             {memoryCharacter && (
                 <CharacterMemoryPanel
-                    character={memoryCharacter}
+                    character={selectedMemoryCharacter}
                     onClose={() => setMemoryCharacter(null)}
                 />
             )}

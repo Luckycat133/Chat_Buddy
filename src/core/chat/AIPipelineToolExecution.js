@@ -1,4 +1,5 @@
 import { executeTool } from '../../features/chat/services/toolService';
+import { getMemoryConsent, memoryEpochsCurrent } from '../memory/memoryConsent';
 import { assertToolAuthorized } from '../../features/chat/services/toolAuthorization';
 import { assertPostModelToolBudget } from './AIToolRouter';
 
@@ -18,6 +19,18 @@ function defaultIsTurnAborted(signal, error) {
             error?.name === 'AbortError' ||
             error?.code === 'ABORT_ERR'
     );
+}
+
+function memoryToolEpochs(ai, toolName, args, personas) {
+    if (toolName !== 'MEMORY_REQUEST' || typeof args?.target !== 'string') return null;
+    const target = personas.filter(persona => typeof persona.name === 'string' && persona.name.toLowerCase() === args.target.toLowerCase());
+    if (target.length !== 1 || target[0].id === ai.id) return null;
+    const requester = getMemoryConsent(ai.id), other = getMemoryConsent(target[0].id);
+    if (!requester || !other?.share) return null;
+    return new Map([[ai.id, requester.epoch], [target[0].id, other.epoch]]);
+}
+function requireCurrentMemory(epochs) {
+    if (!memoryEpochsCurrent(epochs)) throw Object.assign(new Error('memory_scope_revoked'), { name: 'AbortError' });
 }
 
 export async function executeAuthorizedToolCall(
@@ -44,6 +57,8 @@ export async function executeAuthorizedToolCall(
             assertPostModelToolBudget(toolName, turnContext);
         }
         assertToolAuthorized(ai, toolName);
+        requireCurrentMemory(turnContext.memoryEpochs);
+        const memoryReceipt = memoryToolEpochs(ai, toolName, args, personas);
         if (emitToolEvents) {
             toolMsgId = callbacks.onToolStart?.(chatId, ai.id, toolName, args) ?? null;
             signal?.throwIfAborted?.();
@@ -57,6 +72,15 @@ export async function executeAuthorizedToolCall(
         const output = await executeTool(toolName, args, extras);
         if (signal?.aborted) {
             throw signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        }
+        requireCurrentMemory(turnContext.memoryEpochs);
+        if (memoryReceipt) {
+            requireCurrentMemory(memoryReceipt);
+            // Keep the original consent for any previous memory output. A
+            // second tool cannot overwrite an older revoked admission.
+            const epochs = new Map([...(turnContext.memoryEpochs || []), ...memoryReceipt]);
+            requireCurrentMemory(epochs);
+            turnContext.memoryEpochs = epochs;
         }
         if (emitToolEvents) {
             callbacks.onToolEnd?.(chatId, toolMsgId, output, null);

@@ -1,11 +1,10 @@
-/**
- * Token-efficient context and memory helpers.
- *
- * Memory capture is deliberately local and deterministic. A normal chat turn
- * must never spend a second LLM request just to remember what the user said.
- */
+/** Token-efficient context and explicitly opted-in local memory capture.
+ * Optional AI extraction uses only the current admitted message; local
+ * storage and deterministic fallback never rescan previous turns. */
 
 import { memoryStore } from './MemoryStore';
+import { captureMemoryScope } from './memoryAuthority';
+import { getCaptureEpoch, memoryEpochMatches } from './memoryConsent';
 import { callAI } from '../../features/chat/services/chatService';
 
 // Preserve a useful working conversation. Compression applies only after a
@@ -159,7 +158,8 @@ function parseAiMemoryFacts(raw) {
     const seen = new Set();
     for (const entry of parsed.facts.slice(0, AI_MEMORY_MAX_FACTS)) {
         if (!entry || typeof entry !== 'object') continue;
-        const fact = truncateText(String(entry.fact || ''), AI_MEMORY_FACT_CHARS);
+        if (typeof entry.fact !== 'string') continue;
+        const fact = truncateText(entry.fact, AI_MEMORY_FACT_CHARS);
         if (!fact) continue;
         const key = fact.toLocaleLowerCase();
         if (seen.has(key)) continue;
@@ -181,10 +181,12 @@ function parseAiMemoryFacts(raw) {
  * new-fact JSON. Respects optional AbortSignal so reset/deleted turns
  * cancel pending extraction requests immediately.
  */
-async function extractMemoryItemsViaAi(latestText, characterId, signal) {
-    if (signal?.aborted) return null;
-    const existing = await memoryStore.getFactsByCharacter(characterId);
-    if (signal?.aborted) return null;
+async function extractMemoryItemsViaAi(latestText, characterId, signal, capture, { group = false } = {}) {
+    if (signal?.aborted || !capture.isCurrent(characterId)) return null;
+    // Group participants own separate libraries. Do not put one private
+    // library into a shared extraction; the store deduplicates each target.
+    const existing = group ? [] : await memoryStore.getFactsByCharacter(characterId);
+    if (signal?.aborted || !capture.isCurrent(characterId)) return null;
     const existingBlock = (existing || [])
         .slice(0, 20)
         .map((memory) => `- ${memory.fact}`)
@@ -208,7 +210,7 @@ async function extractMemoryItemsViaAi(latestText, characterId, signal) {
             ...(signal ? { signal } : {}),
         },
     );
-    if (!raw || signal?.aborted) return null;
+    if (!raw || signal?.aborted || !capture.isCurrent(characterId)) return null;
     return parseAiMemoryFacts(raw);
 }
 
@@ -217,66 +219,74 @@ async function extractMemoryItemsViaAi(latestText, characterId, signal) {
  * enabled and the message could carry facts), deterministic regex
  * extraction as the silent fallback.
  */
-async function resolveMemoryItems(messages, characterId, signal) {
-    if (signal?.aborted) return [];
-    const latestUserMessage = [...(Array.isArray(messages) ? messages : [])]
-        .reverse()
-        .find((message) => message?.senderId === 'user-me');
-    const latestText = normalizeText(latestUserMessage?.content);
-    if (!latestText) return [];
-    if (
-        isTrivialSmallTalk(latestText)
-        || DO_NOT_REMEMBER_PATTERN.test(latestText)
-    ) {
-        return [];
+function latestUserMessage(messages) {
+    return [...(Array.isArray(messages) ? messages : [])].reverse()
+        .find(message => message?.senderId === 'user-me' && !message.recalled);
+}
+function prepareCapture(messages, characterIds, signal) {
+    const message = latestUserMessage(messages);
+    const epochs = new Map();
+    for (const id of characterIds) {
+        const epoch = getCaptureEpoch(id, message);
+        if (epoch) epochs.set(id, epoch);
     }
-
-    if (AI_MEMORY_EXTRACTION_ENABLED) {
-        try {
-            const aiItems = await extractMemoryItemsViaAi(latestText, characterId, signal);
-            if (signal?.aborted) return [];
-            if (aiItems !== null) return aiItems.slice(-MAX_LOCAL_MEMORY_ITEMS);
-        } catch {
-            if (signal?.aborted) return [];
-            // Silent fallback: extraction must never break the chat turn.
-        }
-    }
-
-    if (signal?.aborted) return [];
-    return extractLocalMemoryItems(messages, MAX_LOCAL_MEMORY_ITEMS);
+    if (!message || !epochs.size || signal?.aborted) return null;
+    const capture = captureMemoryScope(epochs.keys(), signal, id => memoryEpochMatches(id, epochs.get(id)));
+    return { message, capture, ids: [...epochs.keys()] };
 }
 
-/** Persist resolved items into one character's local memory store. */
-async function captureMemoryItems(items, characterId, characterName = characterId, signal) {
-    if (!Array.isArray(items) || items.length === 0 || signal?.aborted) return 0;
+async function resolveMemoryItems(message, characterId, capture, options) {
+    if (!capture.isCurrent(characterId)) return [];
+    const latestText = normalizeText(message?.content);
+    if (!latestText || latestText.startsWith('[') || isTrivialSmallTalk(latestText) || DO_NOT_REMEMBER_PATTERN.test(latestText)) return [];
+    // Pure questions, including recall requests, are not new evidence.
+    // Mixed statements can still retain their durable segments.
+    if ((RECALL_QUERY_PATTERN.test(latestText) || /[?？]/u.test(latestText)) && !extractDurableSegments(latestText).length) return [];
 
+    if (AI_MEMORY_EXTRACTION_ENABLED) {
+        const controller = new AbortController();
+        const unsubscribe = capture.onInvalidate(characterId, () => controller.abort());
+        try {
+            const aiItems = await extractMemoryItemsViaAi(latestText, characterId, controller.signal, capture, options);
+            if (!capture.isCurrent(characterId)) return [];
+            if (aiItems !== null) return aiItems.slice(-MAX_LOCAL_MEMORY_ITEMS);
+        } catch {
+            if (!capture.isCurrent(characterId)) return [];
+            // Silent fallback: extraction must never break the chat turn.
+        } finally { unsubscribe(); }
+    }
+    if (!capture.isCurrent(characterId)) return [];
+    return extractLocalMemoryItems([message], MAX_LOCAL_MEMORY_ITEMS);
+}
+
+/** Persist each item with a single native check/insert receipt, while
+ * observing the original capture scope all the way to transaction commit. */
+async function captureMemoryItems(items, characterId, characterName, capture, signal) {
+    if (!Array.isArray(items) || !items.length || !capture.isCurrent(characterId)) return 0;
     let saved = 0;
     for (const item of items) {
-        if (signal?.aborted) break;
-        const id = await memoryStore.saveFact(
-            characterId,
-            item.fact,
-            item.importance,
-            item.category
-        );
-        if (id) saved += 1;
+        if (!capture.isCurrent(characterId)) break;
+        try {
+            const id = await memoryStore.saveFact(characterId, item.fact, item.importance, item.category, { signal, capture });
+            if (id) saved += 1;
+        } catch (error) {
+            console.warn('[ContextCompressor] Local memory write unavailable:', error?.message);
+            break;
+        }
     }
-
-    if (saved > 0) {
-        console.log(`[ContextCompressor] Saved ${saved} local memories for ${characterName}`);
-    }
+    if (saved) console.log(`[ContextCompressor] Saved ${saved} local memories for ${characterName}`);
     return saved;
 }
 
-/**
- * Persist user memories in IndexedDB only. Kept under the historical
- * async API name so callers do not need a migration.
- */
+/** Only an explicitly opted-in character and a message at/after its current
+ * local admission cutoff can begin this optional extraction. */
 export async function extractMemoriesAsync(messages, characterId, characterName = characterId, options = {}) {
-    const signal = options?.signal;
-    if (signal?.aborted) return 0;
-    const items = await resolveMemoryItems(messages, characterId, signal);
-    return captureMemoryItems(items, characterId, characterName, signal);
+    const scope = prepareCapture(messages, [characterId], options?.signal);
+    if (!scope) return 0;
+    try {
+        const items = await resolveMemoryItems(scope.message, characterId, scope.capture);
+        return await captureMemoryItems(items, characterId, characterName, scope.capture, options?.signal);
+    } finally { scope.capture.release(); }
 }
 
 /**
@@ -303,23 +313,18 @@ export function compressContext(messages, _personas = []) {
     return { compressed: true, summary, recentMessages };
 }
 
-/**
- * Group memory is also local: one IndexedDB write path per participant.
- */
+/** Group learning remains one optional model extraction, and only locally
+ * opted-in participants receive the latest admitted user message. */
 export async function extractGroupMemoriesAsync(messages, _chatId, aiParticipants, options = {}) {
-    const signal = options?.signal;
-    if (signal?.aborted) return 0;
-    if (!Array.isArray(aiParticipants) || aiParticipants.length === 0) return 0;
-    const recentUserMessages = (messages || [])
-        .filter((message) => message?.senderId === 'user-me')
-        .slice(-4);
-    if (recentUserMessages.length === 0) return 0;
-
-    const items = await resolveMemoryItems(recentUserMessages, aiParticipants[0].id, signal);
-    if (items.length === 0 || signal?.aborted) return 0;
-
-    const counts = await Promise.all(
-        aiParticipants.map((ai) => captureMemoryItems(items, ai.id, ai.name, signal))
-    );
-    return counts.reduce((sum, count) => sum + Number(count || 0), 0);
+    if (!Array.isArray(aiParticipants) || !aiParticipants.length) return 0;
+    const participants = new Map(aiParticipants.filter(ai => ai?.id).map(ai => [ai.id, ai]));
+    const scope = prepareCapture(messages, participants.keys(), options?.signal);
+    if (!scope) return 0;
+    try {
+        const items = await resolveMemoryItems(scope.message, scope.ids[0], scope.capture, { group: true });
+        if (!items.length) return 0;
+        const counts = await Promise.all(scope.ids.map(id =>
+            captureMemoryItems(items, id, participants.get(id)?.name || id, scope.capture, options?.signal)));
+        return counts.reduce((sum, count) => sum + count, 0);
+    } finally { scope.capture.release(); }
 }

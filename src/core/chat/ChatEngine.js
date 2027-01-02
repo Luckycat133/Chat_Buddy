@@ -6,6 +6,7 @@ import { votePoll, POLL_NOT_FOUND } from './ChatPollManager';
 import chatStorage from '../../services/storage/ChatStorageService';
 import { cleanMessageContent } from '../../features/chat/services/chatService';
 import { extractGroupMemoriesAsync } from '../memory/ContextCompressor';
+import { getMemoryConsent, supportsLocalMemory } from '../memory/memoryConsent';
 import { getPresenceMap } from '../presence/PresenceService';
 import { checkReEngagement } from '../presence/GreetingService';
 import { getMoodMap } from '../presence/MoodService';
@@ -359,7 +360,7 @@ export class ChatEngine {
                     // A synchronous post-save observer may reset/destroy
                     // the engine before the ordinary dispatch even starts.
                     if (dispatchGeneration === this._hydrationGeneration) {
-                        this._triggerAIResponse(updatedChat);
+                        this._triggerAIResponse(updatedChat, { memoryCaptureMessageId: newMessage.id });
                         if (dispatchGeneration === this._hydrationGeneration && updatedChat.participants.length > 2) {
                             this._captureGroupTurn(updatedChat);
                         }
@@ -384,14 +385,15 @@ export class ChatEngine {
         const aiParticipants = live.participants
             .filter(id => id !== this.currentUserId)
             .map(id => this.personas.find(persona => persona.id === id))
-            .filter(Boolean)
+            .filter(persona => supportsLocalMemory(persona) && getMemoryConsent(persona.id))
             .map(persona => ({ id: persona.id, name: persona.name }));
         const finish = () => {
             if (this._groupMemoryControllers.get(chat.id) === controller) this._groupMemoryControllers.delete(chat.id);
         };
+        if (!aiParticipants.length) { finish(); return; }
         try {
             Promise.resolve(extractGroupMemoriesAsync(
-                live.messages.filter(message => !message.recalled), chat.id, aiParticipants, { signal: controller.signal }
+                [live.lastMessage], chat.id, aiParticipants, { signal: controller.signal }
             )).catch(() => {}).finally(finish);
         } catch { finish(); }
     }

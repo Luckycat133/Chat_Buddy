@@ -9,9 +9,10 @@ vi.mock('./MemoryStore', () => ({
 }));
 
 import { buildMemoryBlock } from './MemoryInjector';
+import { setMemoryConsent } from './memoryConsent';
 
 describe('MemoryInjector token budget', () => {
-    beforeEach(() => mocks.getRelevantFacts.mockReset());
+    beforeEach(async () => { localStorage.clear(); mocks.getRelevantFacts.mockReset(); await setMemoryConsent('agent-coder', true); await setMemoryConsent('ai-1', true); });
 
     it('does not inject a memory that repeats the latest user message', async () => {
         mocks.getRelevantFacts.mockResolvedValue([
@@ -37,4 +38,10 @@ describe('MemoryInjector token budget', () => {
         expect(block).toContain('厦门');
         expect(mocks.getRelevantFacts).toHaveBeenCalledWith('ai-1', 8);
     });
+});
+
+it('R28 no user consent means no memory reads or prompt block', async () => {
+    localStorage.clear(); mocks.getRelevantFacts.mockResolvedValue([{ fact: 'Old data' }]);
+    expect(await buildMemoryBlock('ai-1')).toBe('');
+    expect(mocks.getRelevantFacts).not.toHaveBeenCalled();
 });

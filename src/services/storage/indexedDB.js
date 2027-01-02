@@ -30,6 +30,19 @@ export const agentStoreSchema = {
     }
 };
 
+export const memoryStoreSchema = {
+    dbName: 'chat-buddy-memories',
+    version: 1,
+    storeName: 'memories',
+    ensureSchema: db => {
+        if (!db.objectStoreNames.contains('memories')) {
+            const store = db.createObjectStore('memories', { keyPath: 'id' });
+            store.createIndex('byCharacter', 'characterId', { unique: false });
+            store.createIndex('byCharacterAndImportance', ['characterId', 'importance'], { unique: false });
+        }
+    }
+};
+
 export function isBrowserIndexedDBAvailable() {
     return typeof window !== 'undefined' && Boolean(window.indexedDB);
 }

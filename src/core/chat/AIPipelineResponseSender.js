@@ -1,3 +1,4 @@
+import { memoryEpochsCurrent } from '../memory/memoryConsent';
 import {
     calculateTypingDelay,
     TRUNCATED_RESPONSE_MARKER,
@@ -20,7 +21,8 @@ export async function deliverFinalResponse(
 ) {
     const signal = _turnContext.signal;
     const callbacks = _turnContext.callbacks || pipeline.callbacks;
-    if (signal?.aborted) return;
+    const current = () => !signal?.aborted && memoryEpochsCurrent(_turnContext.memoryEpochs);
+    if (!current()) return;
 
     if (!response) {
         callbacks.onTyping?.(chatId, ai.id, false);
@@ -44,7 +46,7 @@ export async function deliverFinalResponse(
         const lastSchedule = scheduleMatches[scheduleMatches.length - 1];
         const minutes = parseInt(lastSchedule[1], 10);
         cleanResponse = displayResponse.replace(SCHEDULE_TAG_GLOBAL_RE, '').trim();
-        if (!signal?.aborted && Number.isFinite(minutes) && minutes > 0) {
+        if (current() && Number.isFinite(minutes) && minutes > 0) {
             callbacks.onSchedule?.(chatId, ai, minutes);
         }
     }
@@ -57,26 +59,26 @@ export async function deliverFinalResponse(
     const bubblePlan = splitReplyIntoBubbles(cleanResponse);
     if (bubblePlan.mode === 'multi_tag' || bubblePlan.mode === 'multi_plain') {
         for (let i = 0; i < bubblePlan.parts.length; i++) {
-            if (signal?.aborted) return;
+            if (!current()) return;
             if (i > 0) {
                 callbacks.onTyping?.(chatId, ai.id, true);
                 await pipeline._sleep(800 + pipeline._random() * 1000, signal);
-                if (signal?.aborted) return;
+                if (!current()) return;
             }
-            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.parts[i], signal, maxPostResponseTypingMs, callbacks);
+            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.parts[i], signal, maxPostResponseTypingMs, callbacks, current);
         }
-        if (!signal?.aborted && bubblePlan.mode === 'multi_tag' && bubblePlan.remainder) {
+        if (current() && bubblePlan.mode === 'multi_tag' && bubblePlan.remainder) {
             callbacks.onTyping?.(chatId, ai.id, true);
             await pipeline._sleep(1000, signal);
-            if (signal?.aborted) return;
-            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.remainder, signal, maxPostResponseTypingMs, callbacks);
+            if (!current()) return;
+            await simulateTypingAndSend(pipeline, chatId, ai, bubblePlan.remainder, signal, maxPostResponseTypingMs, callbacks, current);
         }
     } else if (_turnContext.streamed) {
-        if (!signal?.aborted) {
+        if (current()) {
             callbacks.onMessage?.(chatId, cleanResponse, ai.id);
         }
     } else {
-        await simulateTypingAndSend(pipeline, chatId, ai, cleanResponse, signal, maxPostResponseTypingMs, callbacks);
+        await simulateTypingAndSend(pipeline, chatId, ai, cleanResponse, signal, maxPostResponseTypingMs, callbacks, current);
     }
 
     if (!signal?.aborted) {
@@ -91,15 +93,16 @@ export async function simulateTypingAndSend(
     content,
     signal,
     maxPostResponseTypingMs = 1200,
-    callbacks = pipeline.callbacks
+    callbacks = pipeline.callbacks,
+    current = () => true
 ) {
-    if (signal?.aborted || !content) return;
+    if (signal?.aborted || !current() || !content) return;
     const delay = Math.min(
         calculateTypingDelay(content.length, ai.typingSpeed || 'normal'),
         maxPostResponseTypingMs
     );
     await pipeline._sleep(delay, signal);
-    if (!signal?.aborted) {
+    if (!signal?.aborted && current()) {
         callbacks.onMessage?.(chatId, content, ai.id);
     }
 }

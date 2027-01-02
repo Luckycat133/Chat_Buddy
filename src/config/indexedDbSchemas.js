@@ -1,20 +1,9 @@
-import { mainStoreSchema, imageStoreSchema, agentStoreSchema } from '../services/storage/indexedDB.js';
+import { mainStoreSchema, imageStoreSchema, agentStoreSchema, memoryStoreSchema } from '../services/storage/indexedDB.js';
 
 export const INDEXED_DB_SCHEMAS = [
     mainStoreSchema,
     imageStoreSchema,
-    {
-        dbName: 'chat-buddy-memories',
-        version: 1,
-        storeName: 'memories',
-        ensureSchema: (db) => {
-            if (!db.objectStoreNames.contains('memories')) {
-                const store = db.createObjectStore('memories', { keyPath: 'id' });
-                store.createIndex('byCharacter', 'characterId', { unique: false });
-                store.createIndex('byCharacterAndImportance', ['characterId', 'importance'], { unique: false });
-            }
-        }
-    },
+    memoryStoreSchema,
     agentStoreSchema,
     {
         dbName: 'chat-buddy-trivia',

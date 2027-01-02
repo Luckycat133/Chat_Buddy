@@ -100,6 +100,15 @@ exportable without replacing a built-in or hosted actor. Deleting a local
 assistant does not delete its existing conversations. No archive version,
 actor identity, or native import claim is changed.
 
+**Local long-term memories:** retain the existing
+`chat-buddy-memories` / `memories` v1 store, record IDs, character IDs,
+importance, timestamps and soft-forgotten state. A Web archive transports
+facts, not the originating browser's device-local consent. Do not infer
+new capture, injection or cross-character sharing approval from an
+imported fact or a persona capability. The Web reader only learns from
+future explicitly opted-in sends; a retry or historical restore never
+re-extracts older messages. Native iOS import/runtime has not been verified.
+
 **Web restore semantics:** Web v2 continues to carry parsed localStorage values
 and explicit database/store maps. An omitted store is not an instruction to
 delete it; an explicitly empty store is. The current Web importer restores JSON

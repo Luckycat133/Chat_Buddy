@@ -37,9 +37,11 @@ import { executeAuthorizedToolCall } from './AIPipelineToolExecution';
 import { hydrateChatsFromIndexedDB } from './ChatPersistenceStore';
 import { ChatEngine } from './ChatEngine';
 import { callAI } from '../../features/chat/services/chatService';
+import { setMemoryConsent } from '../memory/memoryConsent';
 
 describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () => {
     beforeEach(() => {
+        localStorage.clear();
         vi.clearAllMocks();
     });
 
@@ -72,6 +74,9 @@ describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () =>
     });
 
     it('propagates AbortSignal to both memory-extraction and SSE chat stream, cancelling cleanly on clearChatMessages', async () => {
+        // Exercise both authorized model paths, not implicit memory consent.
+        // The original two-call and cancellation assertions remain unchanged.
+        await setMemoryConsent('ai-1', true);
         let cancelCalled = false;
         let releaseStreamRead;
         const streamReadGate = new Promise((resolve) => {

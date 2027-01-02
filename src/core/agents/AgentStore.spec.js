@@ -92,6 +92,23 @@ describe('R27 local assistant store authority', () => {
         await expect(agents.saveAgent({ ...original, name: 'Outdated editor' }, { expectedRecord: original })).rejects.toThrow();
         expect(fixture.row).toEqual(replacement);
     });
+    it('R28 a legitimate edit retires pending memory authority while deletion removes that role’s device consent', async () => {
+        const { setMemoryConsent, getMemoryConsent } = await import('../memory/memoryConsent.js');
+        localStorage.clear();
+        let sequence = 0;
+        vi.spyOn(crypto, 'randomUUID').mockImplementation(() => 'consent-epoch-' + ++sequence);
+        const initialConsent = await setMemoryConsent(original.id, true);
+        const fixture = autoStore(original); vi.spyOn(agents, 'init').mockResolvedValue(fixture.db);
+        await agents.saveAgent({ ...original, name: 'Edited local role' }, { expectedRecord: original });
+        const editedConsent = getMemoryConsent(original.id);
+        expect(editedConsent).toMatchObject({ enabledAt: initialConsent.enabledAt, share: false });
+        expect(editedConsent.epoch).not.toBe(initialConsent.epoch);
+        const deletion = autoStore(fixture.row); vi.spyOn(agents, 'init').mockResolvedValue(deletion.db);
+        await agents.deleteAgent(original.id, { expectedRecord: fixture.row });
+        expect(deletion.row).toBeUndefined();
+        expect(getMemoryConsent(original.id)).toBeNull();
+        localStorage.clear();
+    });
     it('creates a fresh custom identity using insert-only semantics', async () => {
         const fixture = autoStore(undefined); vi.spyOn(agents, 'init').mockResolvedValue(fixture.db);
         const id = await agents.saveAgent({ name: 'New', systemPrompt: 'Synthetic' });

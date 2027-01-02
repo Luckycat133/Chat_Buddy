@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getMemoryConsent, rotateMemoryConsent, setMemoryConsent, setMemorySharingConsent } from "../memory/memoryConsent";
 
 const mocks = vi.hoisted(() => ({
   callAI: vi.fn(),
@@ -98,7 +99,8 @@ const baseChat = {
 };
 
 describe("AIPipeline", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    localStorage.clear(); await setMemoryConsent("ai-1", true); await setMemoryConsent("ai-2", true);
     Object.values(mocks).forEach((mockFn) => mockFn.mockReset());
     mocks.calculateTypingDelay.mockReturnValue(0);
     mocks.getRandomDelay.mockReturnValue(0);
@@ -411,7 +413,7 @@ describe("AIPipeline", () => {
       id: `m-${idx}`,
       senderId: idx % 2 === 0 ? "user-me" : "ai-1",
       content: `msg-${idx}`,
-      timestamp: `2026-02-23T00:${String(idx).padStart(2, "0")}:00.000Z`,
+      timestamp: new Date(Date.now() + idx + 1000).toISOString(),
     }));
     mocks.compressContext.mockReturnValue({
       compressed: true,
@@ -425,6 +427,7 @@ describe("AIPipeline", () => {
       { ...baseChat, messages: manyMessages },
       personas,
       { id: "ai-1" },
+      { memoryCaptureMessageId: manyMessages.at(-2).id },
     );
 
     // Then
@@ -541,4 +544,46 @@ describe("AIPipeline", () => {
     expect(mocks.callAI).toHaveBeenCalledTimes(1);
   });
 
+});
+
+it('R28 revocation while an async preflight tool is pending prevents the not-yet-sent memory prompt', async () => {
+  localStorage.clear(); await setMemoryConsent("ai-1", true);
+  mocks.callAI.mockReset().mockResolvedValue("Synthetic response");
+  mocks.compressContext.mockReturnValue({ compressed: false, messages: baseChat.messages });
+  mocks.buildMemoryBlock.mockResolvedValue("Previously admitted private memory");
+  mocks.buildGroupContextBlock.mockReturnValue("");
+  const { pipeline } = createPipeline();
+  let release, entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  pipeline._planExplicitTool = vi.fn(() => ({ name: "web_search", args: { query: "synthetic" } }));
+  pipeline._runPreflightTool = vi.fn(() => { entered(); return new Promise(resolve => { release = resolve; }); });
+  const pending = pipeline.processTurn(baseChat, personas, personas[0]);
+  await ready;
+  rotateMemoryConsent("ai-1");
+  release(null);
+  await pending;
+  expect(mocks.callAI).not.toHaveBeenCalled();
+});
+it('R28 a shared memory tool records both current consent epochs before a later provider request', async () => {
+  localStorage.clear(); await setMemoryConsent("ai-1", true);
+  await setMemoryConsent("ai-peer", true); await setMemorySharingConsent("ai-peer", true);
+  const { pipeline } = createPipeline();
+  const target = { id: "ai-peer", name: "Peer" };
+  const context = {};
+  mocks.executeTool.mockResolvedValue("[Local memories shared by Peer with Luna]\n• Synthetic peer fact");
+  const result = await pipeline._executeAuthorizedTool("chat-1", personas[0], "MEMORY_REQUEST", { target: "Peer", topic: "synthetic" }, { personas: [personas[0], target], turnContext: context });
+  expect(result.ok).toBe(true);
+  expect(context.memoryEpochs.get("ai-1")).toBe(getMemoryConsent("ai-1").epoch);
+  expect(context.memoryEpochs.get("ai-peer")).toBe(getMemoryConsent("ai-peer").epoch);
+  mocks.callAI.mockClear();
+  rotateMemoryConsent("ai-peer");
+  await pipeline._runReActLoop("chat-1", personas[0], "System", [{ role: "tool", content: result.output }], 1, personas, context);
+  expect(mocks.callAI).not.toHaveBeenCalled();
+});
+it('R28 a memory-derived reply is not published after revocation during its final typing delay', async () => {
+  localStorage.clear(); const consent = await setMemoryConsent("ai-1", true);
+  const { pipeline, callbacks } = createPipeline();
+  pipeline._sleep = vi.fn(async () => { rotateMemoryConsent("ai-1"); });
+  await pipeline._handleFinalResponse("chat-1", personas[0], "Synthetic former memory reply", [], { memoryEpochs: new Map([["ai-1", consent.epoch]]) });
+  expect(callbacks.onMessage).not.toHaveBeenCalled();
 });

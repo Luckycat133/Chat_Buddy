@@ -1,5 +1,7 @@
 import { buildMemoryBlock, buildGroupContextBlock } from '../memory/MemoryInjector';
 import { extractMemoriesAsync } from '../memory/ContextCompressor';
+import { captureMemoryScope } from '../memory/memoryAuthority';
+import { getCaptureEpoch, getMemoryConsent, memoryEpochMatches, supportsLocalMemory } from '../memory/memoryConsent';
 
 const SOCIAL_OUTPUT_TOKENS = 1600;
 const DEFAULT_SPECIALIST_OUTPUT_TOKENS = 3000;
@@ -191,21 +193,34 @@ export async function assembleTurnMemoryAndGroupBlocks(
     latestUserMessage,
     recentGroupMessages = [],
     personas = [],
-    signal
+    signal,
+    { captureMessageId, isGroupChat = false } = {}
 ) {
-    const memoryBlock = await buildMemoryBlock(ai.id, {
-        recentUserText: latestUserMessage?.content || '',
-    });
-    if (latestUserMessage && !signal?.aborted) {
+    const consent = supportsLocalMemory(ai) ? getMemoryConsent(ai.id) : null;
+    let memoryBlock = '';
+    if (consent && !signal?.aborted) {
+        const capture = captureMemoryScope([ai.id], signal, id => memoryEpochMatches(id, consent.epoch));
         try {
-            if (signal) {
-                await extractMemoriesAsync([latestUserMessage], ai.id, ai.name, { signal });
-            } else {
-                await extractMemoriesAsync([latestUserMessage], ai.id, ai.name);
+            const groupNewTurn = isGroupChat && latestUserMessage?.id === captureMessageId;
+            const stamp = typeof latestUserMessage?.timestamp === 'number' ? latestUserMessage.timestamp : Date.parse(latestUserMessage?.timestamp);
+            memoryBlock = await buildMemoryBlock(ai.id, {
+                recentUserText: latestUserMessage?.content || '',
+                ...(groupNewTurn && Number.isFinite(stamp) ? { beforeTimestamp: stamp } : {}),
+            });
+            // Only the current new-send receipt authorizes optional learning.
+            // Retrying an old reply never re-extracts historical content.
+            if (!isGroupChat && capture.isCurrent(ai.id) && latestUserMessage?.id && latestUserMessage.id === captureMessageId && getCaptureEpoch(ai.id, latestUserMessage)) {
+                try {
+                    if (signal) await extractMemoriesAsync([latestUserMessage], ai.id, ai.name, { signal });
+                    else await extractMemoriesAsync([latestUserMessage], ai.id, ai.name);
+                } catch (error) {
+                    console.warn('[AIPipeline] Local memory capture failed (non-blocking):', error);
+                }
             }
-        } catch (error) {
-            console.warn('[AIPipeline] Local memory capture failed (non-blocking):', error);
-        }
+            // The earlier prompt snapshot must not survive a committed
+            // forget/restore/consent withdrawal during asynchronous capture.
+            if (!capture.isCurrent(ai.id)) memoryBlock = '';
+        } finally { capture.release(); }
     }
     const groupBlock = buildGroupContextBlock(recentGroupMessages, ai.id, personas);
     return { memoryBlock, groupBlock };

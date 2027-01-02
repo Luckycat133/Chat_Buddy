@@ -6,6 +6,8 @@
  */
 
 import { memoryStore } from './MemoryStore';
+import { captureMemoryScope } from './memoryAuthority';
+import { getMemoryConsent, memoryEpochMatches } from './memoryConsent';
 
 // Max facts to inject per turn to stay within token budget
 const MAX_FACTS_TO_INJECT = 8;
@@ -42,12 +44,17 @@ function alreadyPresentInRecentContext(fact, recentUserText) {
 }
 
 export async function buildMemoryBlock(characterId, options = {}) {
+    const consent = getMemoryConsent(characterId);
+    if (!consent) return '';
+    const capture = captureMemoryScope([characterId], options.signal, id => memoryEpochMatches(id, consent.epoch));
     try {
-        const facts = await memoryStore.getRelevantFacts(characterId, MAX_FACTS_TO_INJECT);
-        if (!facts || facts.length === 0) return '';
+        const facts = Number.isFinite(options.beforeTimestamp)
+            ? await memoryStore.getRelevantFacts(characterId, MAX_FACTS_TO_INJECT, { beforeTimestamp: options.beforeTimestamp })
+            : await memoryStore.getRelevantFacts(characterId, MAX_FACTS_TO_INJECT);
+        if (!capture.isCurrent(characterId) || !facts || facts.length === 0) return '';
 
         const lines = facts
-            .filter((fact) => !alreadyPresentInRecentContext(fact.fact, options.recentUserText))
+            .filter((fact) => typeof fact?.fact === 'string' && !alreadyPresentInRecentContext(fact.fact, options.recentUserText))
             .map((f) => `• ${truncateFact(f.fact)}`)
             .join('\n');
         if (!lines) return '';
@@ -55,7 +62,7 @@ export async function buildMemoryBlock(characterId, options = {}) {
     } catch (err) {
         console.warn('[MemoryInjector] buildMemoryBlock failed silently:', err);
         return '';
-    }
+    } finally { capture.release(); }
 }
 
 /**

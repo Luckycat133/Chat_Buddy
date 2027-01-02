@@ -1,7 +1,11 @@
-import { isBrowserIndexedDBAvailable, mainStoreSchema, imageStoreSchema, agentStoreSchema } from '../services/storage/indexedDB.js';
+import { isBrowserIndexedDBAvailable, mainStoreSchema, imageStoreSchema, agentStoreSchema, memoryStoreSchema } from '../services/storage/indexedDB.js';
 import { DOCUMENT_MIGRATION_KEY, DOCUMENTS_KEY, DOCUMENT_INDEX_KEY, notifyDocumentsChanged } from '../services/storage/documentAuthority.js';
 import { GLOBAL_BACKGROUND_KEY, CHAT_BACKGROUNDS_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, notifyBackgroundsChanged } from '../services/storage/backgroundAuthority.js';
 import { LOCAL_CUSTOM_PERSONAS_KEY, notifyAgentsChanged } from '../core/agents/agentAuthority.js';
+import { isLocalTaskAgentRecord, sameAgentRecord } from '../core/agents/agentRecords.js';
+import { INITIAL_PERSONAS, getTaskSpecialists, getCustomPersonas } from '../data/personas.js';
+import { notifyMemoryChanged } from '../core/memory/memoryAuthority.js';
+import { isMemoryConsentKey, rotateAllMemoryConsents, rotateMemoryConsent } from '../core/memory/memoryConsent.js';
 import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, withLocalBackupOperation } from './localBackupStore.js';
 import { importPortablePreferences } from './portablePreferences';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
@@ -143,6 +147,8 @@ function validateBackupPayload(data) {
     const localStorageData = {};
     for (const [key, value] of Object.entries(rawLocalStorage)) {
         if (!isAllowedStorageKey(key)) throw new Error(`invalid_backup_key:${key}`);
+        // A portable archive never grants this browser consent to remember.
+        if (isMemoryConsentKey(key)) continue;
         localStorageData[key] = sanitizeBackupValue(key, value);
     }
 
@@ -185,7 +191,7 @@ function getLocalStorageBackupData() {
     const backup = {};
     for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (!isAppStorageKey(key)) continue;
+        if (!isAppStorageKey(key) || isMemoryConsentKey(key)) continue;
         const raw = localStorage.getItem(key);
         if (raw !== null) backup[key] = parseBackupValue(raw);
     }
@@ -214,6 +220,7 @@ export function clearAllAppData(onClearSession) {
         let incomplete = false, legacyDocumentRemovalFailed = false;
         const failedLegacyBackgrounds = new Set();
         try { resetImportSession(onClearSession); } catch { incomplete = true; }
+        try { rotateAllMemoryConsents({ disable: true }); } catch { incomplete = true; }
         const keysToRemove = new Set(['chat-buddy-chats', DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY]);
         try {
             for (let i = 0; i < localStorage.length; i++) {
@@ -250,7 +257,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); } });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -318,6 +325,17 @@ class BackupRollbackIncomplete extends Error {
     }
 }
 
+/** A changed/replaced local assistant is not the same consent holder.
+ * Identical rows keep an explicit device decision; restored new identities
+ * do not inherit one. Built-ins never become custom through a collision. */
+function revokeReplacedPersonaConsent(previous, next, reserved, valid) {
+    const map = rows => new Map((Array.isArray(rows) ? rows : []).filter(row => valid(row) && !reserved.has(row.id)).map(row => [row.id, row]));
+    const before = map(previous), after = map(next);
+    for (const id of new Set([...before.keys(), ...after.keys()])) {
+        if (!sameAgentRecord(before.get(id), after.get(id))) rotateMemoryConsent(id, { disable: true });
+    }
+}
+
 async function restoreBackup(localStorageData, indexedDBData, onImportSessionReset) {
     const storePlans = INDEXED_DB_SCHEMAS.flatMap(schema => {
         const records = indexedDBData?.[schema.dbName]?.[schema.storeName];
@@ -344,9 +362,19 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
     try {
         // Resolve every destination before the first destructive action.
         for (const plan of storePlans) destinations.push({ ...plan, db: await openBackupStore(plan.schema) });
+        if (storePlans.some(plan => plan.schema.dbName === memoryStoreSchema.dbName)) rotateAllMemoryConsents();
+        const builtinIds = new Set([...INITIAL_PERSONAS, ...getTaskSpecialists()].map(persona => persona.id));
+        if (Object.hasOwn(localStorageData, LOCAL_CUSTOM_PERSONAS_KEY)) {
+            revokeReplacedPersonaConsent(getCustomPersonas(), localStorageData[LOCAL_CUSTOM_PERSONAS_KEY], builtinIds,
+                row => row && typeof row.id === 'string' && Boolean(row.id));
+        }
         for (const destination of destinations) {
             const previous = await replaceBackupStore(destination.db, destination.schema, destination.records, budget);
             committed.push({ ...destination, previous });
+            if (destination.schema.dbName === agentStoreSchema.dbName) {
+                const reserved = new Set([...builtinIds, ...getCustomPersonas().filter(Boolean).map(persona => persona.id)]);
+                revokeReplacedPersonaConsent(previous, destination.records, reserved, isLocalTaskAgentRecord);
+            }
         }
         // Imported endpoints must never inherit the current tab's key. Keep
         // this fail-safe reset ahead of local writes even if those writes fail.
@@ -384,7 +412,7 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false;
+    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') return importPortablePreferences(data);
@@ -395,6 +423,7 @@ export function importData(file, onImportSessionReset) {
             Object.hasOwn(localStorageData, GLOBAL_BACKGROUND_KEY) || Object.hasOwn(localStorageData, CHAT_BACKGROUNDS_KEY);
         touchesAgents = Array.isArray(indexedDBData?.[agentStoreSchema.dbName]?.[agentStoreSchema.storeName]) ||
             Object.hasOwn(localStorageData, LOCAL_CUSTOM_PERSONAS_KEY);
+        touchesMemories = Array.isArray(indexedDBData?.[memoryStoreSchema.dbName]?.[memoryStoreSchema.storeName]);
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); });
 }

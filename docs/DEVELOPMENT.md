@@ -616,6 +616,62 @@ same-tab guard and per-IDB-transaction atomicity remain, and focus refresh
 provides best-effort recovery without cross-tab exclusion. The Web v1/v2
 archive format and hosted runtime remain unchanged.
 
+### Browser-local long-term memory and user consent
+
+Local long-term memory is not a hosted account feature or a new database.
+The existing `chat-buddy-memories` / `memories` IndexedDB v1 row shape,
+character indexes, historical IDs and forgotten records remain compatible
+with Web v1/v2 backups. The former capture path called a missing
+normalization helper; a normal new fact can now actually be committed.
+A native transaction, not a request success, is the write/read receipt.
+Selection/deduplication and insert execute in one read/write transaction;
+recall selection and timestamp update also share one transaction. Unknown
+or malformed records remain raw and exportable rather than becoming prompt
+text. A read failure is not an empty library. Forgetting an individual
+record checks its current identity/content, and clearing one character
+does not mutate another's rows.
+
+**No automatic activation.** Settings → Character Memory shows a separate
+device-local, per-character opt-in (off by default), even for a persona
+whose configuration declares a capability. Existing records remain
+inspectable/forgettable with capture off, including retained records from
+a removed local character. Opt-in applies only to future newly accepted
+local user messages. A retry, old history, a question asking for a memory,
+or a non-opted-in participant does not authorize another extraction.
+Turning it off stops new learning and use without physically deleting old
+records. If enabled, new messages can be sent to the configured AI model
+for optional fact extraction, and a bounded selection of that character's
+already-remembered facts can accompany later reply requests. Group capture
+resolves only the latest shared user message (not another character's
+private library), once for the opted-in participants; each store receipt
+is per character. The existing cross-character memory-request capability
+requires the requester's prior capability plus both characters' current
+opt-in and the target's separate sharing choice, off by default.
+
+An explicit forget, clear or memory-store restore rotates the local
+admission epoch and cutoff before the destructive operation. Native writes
+cooperate with the existing Web Locks backup-maintenance guard and recheck
+the epoch in their transaction, including request success. A successful
+explicit consent change takes the existing exclusive maintenance guard; it
+reports busy instead of racing a short outstanding native mutation. An old optional model response cannot
+refill a forgotten scope even if its tab has not yet received the change
+notification. Same-origin notifications contain only character identity
+and invalidation status, never fact text. Without Web Locks, the browser
+retains same-tab exclusion, native IDB transaction atomicity and
+best-effort same-origin notifications; it does not claim cross-tab
+maintenance exclusion. The epoch is also checked at the next model request,
+when a memory tool result would enter another request, and at streamed or
+late-typing publication. An already submitted model request cannot be
+retroactively unsent. Existing explicit device choices are preserved on
+unchanged roles in a successful replacement; changed/replaced or deleted
+local personas do not inherit another role's opt-in. If an attempted
+destructive update or its compensation fails after a consent has been
+withdrawn, it remains conservatively withdrawn rather than automatically
+re-granting the former permission. Device-local consent is intentionally excluded from
+portable exports and ignored if present in a supplied archive; imported
+facts do not implicitly activate capture. Clear app data also removes that
+device's authorization. Neither hosted services nor archive version changes.
+
 ### Local Web v1/v2 backup maintenance
 
 The Settings **Export Data** download and cloud account-and-browser export

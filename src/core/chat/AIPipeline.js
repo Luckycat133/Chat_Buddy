@@ -1,3 +1,4 @@
+import { getMemoryConsent, memoryEpochsCurrent } from '../memory/memoryConsent';
 import {
     calculateTypingDelay,
     getRandomDelay,
@@ -184,16 +185,21 @@ export class AIPipeline {
                 (message) => message?.senderId === 'user-me'
             );
 
+            const originalConsent = getMemoryConsent(ai.id);
             const { memoryBlock, groupBlock } = await assembleTurnMemoryAndGroupBlocks(
                 ai,
                 latestUserMessage,
                 context?.recentGroupMessages || [],
                 personas,
-                signal
+                signal,
+                { captureMessageId: context?.memoryCaptureMessageId, isGroupChat: Boolean(context?.isGroupChat) }
             );
             if (signal?.aborted) return;
+            const memoryEpochs = memoryBlock ? new Map([[ai.id, originalConsent?.epoch]]) : new Map();
+            if (!memoryEpochsCurrent(memoryEpochs)) return;
 
             const turnContext = {
+                memoryEpochs,
                 userMessageId: latestUserMessage?.id || null,
                 language: latestUserLanguage,
                 latestUserText: latestUserMessage?.content || '',
@@ -220,7 +226,7 @@ export class AIPipeline {
                 ? await this._runPreflightTool(chatId, ai, toolPlan, personas, turnContext)
                 : null;
 
-            if (signal?.aborted) return;
+            if (signal?.aborted || !memoryEpochsCurrent(turnContext.memoryEpochs)) return;
 
             if (toolPlan?.name === 'generate_image' && turnContext.lastToolOutput?.startsWith('[IMG:')) {
                 await this._handleFinalResponse(chatId, ai, turnContext.lastToolOutput, history, turnContext);
@@ -264,7 +270,7 @@ export class AIPipeline {
     async _runReActLoop(chatId, ai, systemPrompt, initialHistory, depth = 0, personas = [], turnContext = {}) {
         const signal = turnContext.signal;
         const callbacks = turnContext.callbacks || this.callbacks;
-        if (signal?.aborted) return;
+        if (signal?.aborted || !memoryEpochsCurrent(turnContext.memoryEpochs)) return;
 
         if (depth >= MAX_LLM_CALLS_PER_TURN || (turnContext.llmCalls || 0) >= MAX_LLM_CALLS_PER_TURN) {
             this.log('[AIPipeline] Per-turn LLM request budget reached');
@@ -306,7 +312,7 @@ export class AIPipeline {
             ...(signal ? { signal } : {}),
             onStreamChunk: shouldStream
                 ? (_delta, fullText) => {
-                    if (signal?.aborted || LEAKED_REASONING_PREFIX.test(fullText)) return;
+                    if (signal?.aborted || !memoryEpochsCurrent(turnContext.memoryEpochs) || LEAKED_REASONING_PREFIX.test(fullText)) return;
                     const now = Date.now();
                     const lastUpdateAt = turnContext.lastStreamUpdateAt || 0;
                     if (now - lastUpdateAt < 100 && fullText.length - (turnContext.lastStreamChars || 0) < 160) {
@@ -321,7 +327,7 @@ export class AIPipeline {
             onError: (details) => { callFailure = details; },
         });
 
-        if (signal?.aborted || callFailure?.aborted) return;
+        if (signal?.aborted || callFailure?.aborted || !memoryEpochsCurrent(turnContext.memoryEpochs)) return;
 
         if (!response) {
             callbacks.onError?.(chatId, ai.id, {
@@ -364,6 +370,7 @@ export class AIPipeline {
             logFn: this.log.bind(this),
             isAbortedError: (err) => isTurnAborted(signal, err),
         });
+        if (signal?.aborted || !memoryEpochsCurrent(turnContext.memoryEpochs)) return;
         if (toolOutcome?.action === 'continue') {
             await this._runReActLoop(
                 chatId,

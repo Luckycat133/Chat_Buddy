@@ -1,29 +1,86 @@
-/**
- * Domain Layer: Memory Store
- * Per-character long-term memory backed by IndexedDB.
- * Provides CRUD operations and a time-based decay mechanism.
- *
- * Memory Record schema:
- * {
- *   id: string (uuid),
- *   characterId: string,
- *   fact: string,
- *   category: 'preference' | 'fact' | 'event',
- *   importance: number (1-10),
- *   timestamp: number,
- *   lastRecalledAt: number,
- *   isForgotten: boolean
- * }
- */
+/** Existing browser-local memory records; one native transaction is the
+ * authority for selection, writes and durable receipts. No schema change. */
+import { memoryStoreSchema, isBrowserIndexedDBAvailable, openDatabase } from '../../services/storage/indexedDB.js';
+import { withLocalDataMutation } from '../../config/localBackupStore.js';
+import { notifyMemoryChanged } from './memoryAuthority.js';
+import { getMemoryConsent, rotateMemoryConsent } from './memoryConsent.js';
 
-const DB_NAME = 'chat-buddy-memories';
-const DB_VERSION = 1;
-const STORE_NAME = 'memories';
+const DAYS_PER_IMPORTANCE = 3;
+const CATEGORIES = new Set(['preference', 'fact', 'event']);
+const validId = value => typeof value === 'string' && Boolean(value.trim());
+const weight = value => typeof value === 'number' && Number.isFinite(value) ? value : 5;
+const time = value => typeof value === 'number' && Number.isFinite(value) ? value : 0;
+const usable = (record, characterId = record?.characterId) => Boolean(record && validId(record.id) &&
+    validId(characterId) && record.characterId === characterId && typeof record.fact === 'string' && record.fact.trim() && !record.isForgotten);
+const sorted = (rows, characterId) => rows.filter(row => usable(row, characterId))
+    .sort((a, b) => weight(b.importance) - weight(a.importance) || time(b.lastRecalledAt) - time(a.lastRecalledAt));
 
-// Decay config: a memory with importance X will survive ~(X * DAYS_PER_IMPORTANCE) days
-// without being recalled before it is automatically forgotten.
-const DAYS_PER_IMPORTANCE = 3; // importance 1 → 3 days, 5 → 15 days, 10 → 30 days
-const MIN_IMPORTANCE_TO_KEEP = 5; // facts below this are more aggressively decayed
+function requireCharacter(id) {
+    if (!validId(id)) throw new Error('memory_character_required');
+    return id;
+}
+
+/** Request success is never a transaction receipt. A cancellation can
+ * abort an active transaction, but not pretend an already-committed write
+ * failed. Revocation is checked before enqueue and at each read callback. */
+function memoryTransaction(db, mode, enqueue, { signal, capture, characterId } = {}) {
+    if (!db) return Promise.reject(new Error('memory_storage_unavailable'));
+    const allowed = () => !signal?.aborted && (!capture || capture.isCurrent(characterId));
+    const cancelled = () => Object.assign(new Error('memory_capture_cancelled'), { name: 'AbortError' });
+    if (!allowed()) return Promise.reject(cancelled());
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(memoryStoreSchema.storeName, mode);
+        let value, failure, settled = false, unsubscribe;
+        const complete = (error) => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', revoke);
+            unsubscribe?.();
+            if (error) reject(error); else resolve(value);
+        };
+        const abort = error => {
+            if (settled) return;
+            try {
+                tx.abort();
+                failure ??= error;
+            } catch (abortError) {
+                // At commit, abort() legitimately throws InvalidStateError;
+                // let the native complete/abort event settle the receipt.
+                if (abortError?.name !== 'InvalidStateError') complete(error);
+            }
+        };
+        const revoke = () => abort(cancelled());
+        const guarded = callback => (...args) => {
+            if (!allowed()) { revoke(); return; }
+            try { callback(...args); } catch (error) { abort(error); }
+        };
+        tx.oncomplete = () => complete(failure);
+        tx.onabort = () => complete(failure || tx.error || new Error('memory_transaction_aborted'));
+        tx.onerror = event => abort(event?.target?.error || tx.error || new Error('memory_transaction_failed'));
+        signal?.addEventListener('abort', revoke, { once: true });
+        unsubscribe = capture?.onInvalidate(characterId, revoke);
+        guarded(() => enqueue(tx.objectStore(memoryStoreSchema.storeName), result => { value = result; }, guarded))();
+    });
+}
+
+function characterRows(store, characterId, setResult, guard, project = rows => rows) {
+    const request = store.index('byCharacter').getAll(requireCharacter(characterId));
+    request.onsuccess = guard(() => {
+        if (!Array.isArray(request.result)) throw new Error('memory_storage_invalid');
+        setResult(project(request.result));
+    });
+}
+
+function recallUpdate(record, now) {
+    return { ...record, lastRecalledAt: Math.max(now, time(record.lastRecalledAt)) };
+}
+
+/** A recall timestamp may legitimately change while the panel is open.
+ * The memory's displayed identity/content, not that bookkeeping timestamp,
+ * is what authorizes forgetting the selected record. */
+function sameSelection(record, expected) {
+    return ['id', 'characterId', 'fact', 'category', 'importance', 'timestamp'].every(key => Object.is(record?.[key], expected?.[key]));
+}
 
 export class MemoryStore {
     constructor() {
@@ -31,280 +88,185 @@ export class MemoryStore {
         this._initPromise = null;
     }
 
-    // ─── Initialization ────────────────────────────────────────────────────────
-
     async init() {
         if (this._db) return this._db;
-        if (this._initPromise) return this._initPromise;
-
-        this._initPromise = new Promise((resolve, reject) => {
-            const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-            request.onupgradeneeded = (event) => {
-                const db = event.target.result;
-                if (!db.objectStoreNames.contains(STORE_NAME)) {
-                    const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-                    store.createIndex('byCharacter', 'characterId', { unique: false });
-                    store.createIndex('byCharacterAndImportance', ['characterId', 'importance'], { unique: false });
-                }
+        if (!isBrowserIndexedDBAvailable()) return null;
+        if (!this._initPromise) {
+            const opening = openDatabase(memoryStoreSchema, { rejectBlocked: true });
+            this._initPromise = opening;
+            const reset = () => {
+                if (this._initPromise === opening) { this._db = null; this._initPromise = null; }
             };
-
-            request.onsuccess = (event) => {
-                this._db = event.target.result;
-                resolve(this._db);
-            };
-
-            request.onerror = (event) => {
-                console.error('[MemoryStore] Failed to open IndexedDB:', event.target.error);
-                reject(event.target.error);
-            };
-        });
-
+            opening.then(db => {
+                if (!db) { reset(); return; }
+                this._db = db;
+                db.onversionchange = () => { db.close(); reset(); };
+                db.onclose = reset;
+            }, reset);
+        }
         return this._initPromise;
     }
 
-    // ─── Write ─────────────────────────────────────────────────────────────────
-
-    /**
-     * Save a single memory fact for a character.
-     * If an identical fact already exists for this character, it is skipped.
-     * @param {string} characterId
-     * @param {string} fact - The memory string
-     * @param {number} importance - 1-10
-     * @param {string} [category='fact']
-     * @returns {Promise<string>} The saved record id
-     */
-    async saveFact(characterId, fact, importance = 5, category = 'fact') {
+    /** Insert one new fact or return null for a duplicate/empty/cancelled
+     * capture. Old forgotten records are retained and not overwritten.
+     * A new legitimate turn can still learn a fact again. */
+    async saveFact(characterId, fact, importance = 5, category = 'fact', options = {}) {
+        requireCharacter(characterId);
+        if (typeof fact !== 'string' || !fact.trim()) return null;
+        const normalizedFact = fact.trim();
+        const signal = options?.signal, capture = options?.capture;
+        if (signal?.aborted || (capture && !capture.isCurrent(characterId))) return null;
         try {
-            const db = await this.init();
-            const normalizedFact = fact.trim();
-            if (!normalizedFact) return null;
-
-            // Deduplicate: check if an identical or near-identical fact already exists
-            const existing = await this.getFactsByCharacter(characterId);
-            const normalizedCandidate = this._normalizeFactForComparison(normalizedFact);
-            const isDuplicate = existing.some((m) => {
-                if (m.fact === normalizedFact) return true;
-                return this._similarity(m.fact, normalizedFact, normalizedCandidate) > 0.78;
-            });
-            if (isDuplicate) return null;
-
-            const record = {
-                id: this._uuid(),
-                characterId,
-                fact: normalizedFact,
-                category,
-                importance: Math.min(10, Math.max(1, Math.round(importance))),
-                timestamp: Date.now(),
-                lastRecalledAt: Date.now(),
-                isForgotten: false,
-            };
-
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                const store = tx.objectStore(STORE_NAME);
-                const req = store.put(record);
-                req.onsuccess = () => resolve(record.id);
-                req.onerror = () => reject(req.error);
-            });
-        } catch (err) {
-            console.error('[MemoryStore] saveFact failed:', err);
-            return null;
+            const id = await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite', (store, finish, guard) => {
+                const request = store.index('byCharacter').getAll(characterId);
+                request.onsuccess = guard(() => {
+                    if (!Array.isArray(request.result)) throw new Error('memory_storage_invalid');
+                    const duplicate = request.result.some(row => usable(row, characterId) &&
+                        (row.fact === normalizedFact || this._similarity(row.fact, normalizedFact) > 0.78));
+                    if (duplicate) { finish(null); return; }
+                    const timestamp = Date.now();
+                    const record = {
+                        id: this._uuid(), characterId, fact: normalizedFact,
+                        category: CATEGORIES.has(category) ? category : 'fact',
+                        importance: Math.min(10, Math.max(1, Math.round(weight(importance)))),
+                        timestamp, lastRecalledAt: timestamp, isForgotten: false,
+                    };
+                    // Insert only: even an ID collision must not replace a
+                    // previously committed record.
+                    const insertion = store.add(record);
+                    insertion.onsuccess = guard(() => finish(record.id));
+                });
+            }, { signal, capture, characterId }));
+            if (id) notifyMemoryChanged(characterId);
+            return id;
+        } catch (error) {
+            if (error?.name === 'AbortError' && (signal?.aborted || (capture && !capture.isCurrent(characterId)))) return null;
+            throw error;
         }
     }
 
-    // ─── Read ──────────────────────────────────────────────────────────────────
-
-    /**
-     * Get all non-forgotten facts for a character, sorted by importance then recency.
-     * @param {string} characterId
-     * @returns {Promise<Array>}
-     */
     async getFactsByCharacter(characterId) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readonly');
-                const store = tx.objectStore(STORE_NAME);
-                const index = store.index('byCharacter');
-                const request = index.getAll(characterId);
-                request.onsuccess = () => {
-                    const all = request.result || [];
-                    const active = all.filter((m) => !m.isForgotten);
-                    active.sort((a, b) => b.importance - a.importance || b.lastRecalledAt - a.lastRecalledAt);
-                    resolve(active);
-                };
-                request.onerror = () => reject(request.error);
-            });
-        } catch (err) {
-            console.error('[MemoryStore] getFactsByCharacter failed:', err);
-            return [];
-        }
+        requireCharacter(characterId);
+        return withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readonly', (store, finish, guard) => {
+            characterRows(store, characterId, finish, guard, rows => sorted(rows, characterId));
+        }));
     }
 
-    /**
-     * Get the top N most relevant (high importance + recently recalled) facts for prompt injection.
-     * Also updates lastRecalledAt for returned facts to slow down their decay.
-     * @param {string} characterId
-     * @param {number} [limit=10]
-     * @returns {Promise<Array>}
-     */
-    async getRelevantFacts(characterId, limit = 10) {
+    /** Recall and its bookkeeping touch are one committed read/write
+     * transaction. No previously selected row can be returned after a late
+     * transaction abort, nor touched in a second stale transaction. */
+    async getRelevantFacts(characterId, limit = 10, { beforeTimestamp } = {}) {
         try {
-            const facts = await this.getFactsByCharacter(characterId);
-            const top = facts.slice(0, limit);
-
-            // Update lastRecalledAt to slow decay
-            if (top.length > 0) {
-                this._touchFacts(top).catch(() => { }); // fire-and-forget
-            }
-
+            requireCharacter(characterId);
+            if (!Number.isInteger(limit) || limit <= 0) return [];
+            const top = await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite', (store, finish, guard) => {
+                characterRows(store, characterId, finish, guard, rows => {
+                    const selected = sorted(rows, characterId).filter(row => !Number.isFinite(beforeTimestamp) || time(row.timestamp) < beforeTimestamp).slice(0, limit);
+                    const now = Date.now();
+                    for (const record of selected) store.put(recallUpdate(record, now));
+                    return selected;
+                });
+            }));
+            if (top.length) notifyMemoryChanged(characterId);
             return top;
-        } catch (err) {
-            console.error('[MemoryStore] getRelevantFacts failed:', err);
+        } catch (error) {
+            console.warn('[MemoryStore] Memory recall unavailable:', error);
             return [];
         }
     }
 
-    /**
-     * Get ALL facts for a character (including forgotten ones) — for UI display.
-     * @param {string} characterId
-     * @returns {Promise<Array>}
-     */
+    /** Management reads are strict: unavailable/aborted storage is not an
+     * empty library. Valid raw records are returned without rewriting them. */
     async getAllFactsForUI(characterId) {
-        try {
-            const db = await this.init();
-            return new Promise((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readonly');
-                const store = tx.objectStore(STORE_NAME);
-                const index = store.index('byCharacter');
-                const request = index.getAll(characterId);
-                request.onsuccess = () => {
-                    const all = (request.result || []).filter((m) => !m.isForgotten);
-                    all.sort((a, b) => b.timestamp - a.timestamp);
-                    resolve(all);
-                };
-                request.onerror = () => reject(request.error);
+        requireCharacter(characterId);
+        return withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readonly', (store, finish, guard) => {
+            characterRows(store, characterId, finish, guard, rows => rows.filter(row => usable(row, characterId)).sort((a, b) => time(b.timestamp) - time(a.timestamp)));
+        }));
+    }
+
+    /** Include retired character IDs so their old records remain
+     * manageable even after the local assistant catalog changes. */
+    async getCharacterIdsForUI() {
+        return withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readonly', (store, finish, guard) => {
+            const request = store.getAll();
+            request.onsuccess = guard(() => {
+                if (!Array.isArray(request.result)) throw new Error('memory_storage_invalid');
+                finish([...new Set(request.result.filter(row => row && validId(row.characterId) && !row.isForgotten).map(row => row.characterId))].sort());
             });
-        } catch (err) {
-            console.error('[MemoryStore] getAllFactsForUI failed:', err);
-            return [];
-        }
+        }));
     }
 
-    // ─── Delete ────────────────────────────────────────────────────────────────
-
-    /**
-     * Soft-delete a single memory fact (mark as forgotten).
-     * @param {string} factId
-     */
-    async forgetFact(factId) {
-        return this._forgetRecords((store) => store.get(factId));
-    }
-
-    /**
-     * Soft-delete the active memories of one character as a single change.
-     * @param {string} characterId
-     */
-    async forgetAllFacts(characterId) {
-        // Passing an absent key directly to getAll would select every character.
-        const key = IDBKeyRange.only(characterId);
-        return this._forgetRecords((store) => store.index('byCharacter').getAll(key));
-    }
-
-    async _forgetRecords(read) {
-        const db = await this.init();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            let failure;
-            // A request can succeed and still be rolled back before commit.
-            tx.oncomplete = () => resolve();
-            tx.onabort = () => reject(failure || tx.error || new Error('Memory update aborted'));
-            const store = tx.objectStore(STORE_NAME);
-            const request = read(store);
-            request.onsuccess = () => {
-                const records = Array.isArray(request.result) ? request.result : [request.result];
-                try {
-                    for (const record of records) {
-                        if (record && !record.isForgotten) store.put({ ...record, isForgotten: true });
-                    }
-                } catch (error) {
-                    // A synchronous put failure must roll back earlier requests, too.
-                    failure = error;
-                    tx.abort();
+    async forgetFact(factId, { expectedRecord } = {}) {
+        if (!validId(factId)) throw new Error('memory_fact_required');
+        const characterId = await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite', (store, finish, guard) => {
+            const request = store.get(factId);
+            request.onsuccess = guard(() => {
+                const record = request.result;
+                if (expectedRecord && (!usable(record, expectedRecord.characterId) || !sameSelection(record, expectedRecord))) {
+                    throw new Error('memory_conflict');
                 }
-            };
-        });
+                if (!record || record.isForgotten || !validId(record.characterId)) return;
+                rotateMemoryConsent(record.characterId);
+                store.put({ ...record, isForgotten: true });
+                finish(record.characterId);
+            });
+        }));
+        if (characterId) notifyMemoryChanged(characterId, { invalidated: true });
     }
 
-    // ─── Decay ─────────────────────────────────────────────────────────────────
+    async forgetAllFacts(characterId) {
+        requireCharacter(characterId);
+        await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite', (store, finish, guard) => {
+            characterRows(store, characterId, finish, guard, rows => {
+                rotateMemoryConsent(characterId);
+                for (const record of rows) {
+                    if (record?.characterId === characterId && !record.isForgotten) store.put({ ...record, isForgotten: true });
+                }
+            });
+        }));
+        // Even an already empty scope has intentionally been invalidated:
+        // pending model results must not refill it.
+        notifyMemoryChanged(characterId, { invalidated: true });
+    }
 
-    /**
-     * Apply decay: mark old, low-importance memories as forgotten.
-     * Call this periodically (e.g., on app init or when context is compressed).
-     */
     async applyDecay() {
         try {
-            const db = await this.init();
-            const now = Date.now();
-
-            const forgottenCount = await new Promise((resolve, reject) => {
-                // Decide and persist against one snapshot. A restore or user clear
-                // must not be followed by writes from an earlier read transaction.
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                const store = tx.objectStore(STORE_NAME);
-                let count = 0;
-                let failure;
-                tx.oncomplete = () => resolve(count);
-                tx.onabort = () => reject(failure || tx.error || new Error('Memory decay aborted'));
-                const req = store.getAll();
-                req.onsuccess = () => {
-                    try {
-                        for (const record of req.result || []) {
-                            if (record.isForgotten) continue;
-                            const daysSinceRecalled = (now - record.lastRecalledAt) / (1000 * 60 * 60 * 24);
-                            if (daysSinceRecalled > record.importance * DAYS_PER_IMPORTANCE) {
-                                store.put({ ...record, isForgotten: true });
-                                count++;
-                            }
+            const affected = await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite', (store, finish, guard) => {
+                const request = store.getAll();
+                request.onsuccess = guard(() => {
+                    if (!Array.isArray(request.result)) throw new Error('memory_storage_invalid');
+                    const now = Date.now(), characters = new Set();
+                    for (const row of request.result) {
+                        if (!usable(row) || !getMemoryConsent(row.characterId) || !Number.isFinite(row.importance) || row.importance < 1 || row.importance > 10 || !Number.isFinite(row.lastRecalledAt)) continue;
+                        const days = (now - row.lastRecalledAt) / (1000 * 60 * 60 * 24);
+                        if (days > row.importance * DAYS_PER_IMPORTANCE) {
+                            store.put({ ...row, isForgotten: true });
+                            characters.add(row.characterId);
                         }
-                    } catch (error) {
-                        failure = error;
-                        tx.abort();
                     }
-                };
-            });
-            if (forgottenCount) console.log(`[MemoryStore] Decay applied: ${forgottenCount} memories forgotten.`);
-        } catch (err) {
-            console.error('[MemoryStore] applyDecay failed:', err);
+                    finish(characters);
+                });
+            }));
+            for (const characterId of affected) notifyMemoryChanged(characterId, { invalidated: true });
+        } catch (error) {
+            console.warn('[MemoryStore] Memory decay unavailable:', error);
         }
     }
 
-    // ─── Private Helpers ───────────────────────────────────────────────────────
-
+    /** Preserve the safe touch-only helper for existing callers/tests: it
+     * re-reads each current active row rather than rewriting a snapshot. */
     async _touchFacts(facts) {
-        const db = await this.init();
-        const now = Date.now();
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        return new Promise((resolve, reject) => {
-            tx.oncomplete = () => resolve();
-            tx.onabort = () => reject(tx.error || new Error('Memory recall update aborted'));
+        await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite', (store, _finish, guard) => {
+            const now = Date.now();
             for (const { id, characterId } of facts) {
-                // The earlier read may predate a committed forget. Never write its snapshot back.
+                if (!validId(id) || !validId(characterId)) continue;
                 const request = store.get(id);
-                request.onsuccess = () => {
+                request.onsuccess = guard(() => {
                     const current = request.result;
-                    if (!current || current.isForgotten || current.characterId !== characterId) return;
-                    try {
-                        store.put({ ...current, lastRecalledAt: now });
-                    } catch (error) {
-                        tx.abort();
-                        reject(error);
-                    }
-                };
+                    if (usable(current, characterId)) store.put(recallUpdate(current, now));
+                });
             }
-        });
+        }));
     }
 
     _uuid() {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { setMemoryConsent, rotateMemoryConsent } from '../memory/memoryConsent';
 
 const memoryMocks = vi.hoisted(() => ({
     buildMemoryBlock: vi.fn(),
@@ -96,6 +97,8 @@ describe('AIPromptContextBuilder', () => {
     });
 
     it('retrieves memory block strictly before capturing the current user turn', async () => {
+        localStorage.clear(); await setMemoryConsent('ai-1', true);
+        const message = { id: 'm1', senderId: 'user-me', content: 'My cat is named Mochi', timestamp: Date.now() + 1000 };
         const callOrder = [];
         memoryMocks.buildMemoryBlock.mockImplementation(async () => {
             callOrder.push('buildMemoryBlock');
@@ -110,15 +113,15 @@ describe('AIPromptContextBuilder', () => {
         const controller = new AbortController();
         const blocks = await assembleTurnMemoryAndGroupBlocks(
             { id: 'ai-1', name: 'Luna' },
-            { id: 'm1', senderId: 'user-me', content: 'My cat is named Mochi' },
+            message,
             [{ id: 'g1', content: 'hi' }],
             [{ id: 'ai-1', name: 'Luna' }],
-            controller.signal
+            controller.signal, { captureMessageId: 'm1' }
         );
 
         expect(callOrder).toEqual(['buildMemoryBlock', 'extractMemoriesAsync']);
         expect(memoryMocks.extractMemoriesAsync).toHaveBeenCalledWith(
-            [{ id: 'm1', senderId: 'user-me', content: 'My cat is named Mochi' }],
+            [message],
             'ai-1',
             'Luna',
             { signal: controller.signal }
@@ -165,4 +168,46 @@ describe('AIPromptContextBuilder', () => {
         expect(specialistPrompt).not.toContain('[SILENCE]');
         expect(specialistPrompt).toContain('Reply in English');
     });
+});
+
+it('R28 an unconsented persona cannot read or learn memories; the ordinary group context still works', async () => {
+    localStorage.clear();
+    memoryMocks.buildMemoryBlock.mockClear(); memoryMocks.extractMemoriesAsync.mockClear();
+    memoryMocks.buildGroupContextBlock.mockReturnValue('Group context');
+    const message = { id: 'new', senderId: 'user-me', content: 'New text', timestamp: Date.now() };
+    expect(await assembleTurnMemoryAndGroupBlocks({ id: 'ai-1', name: 'One' }, message, [], [], undefined, { captureMessageId: 'new' })).toEqual({ memoryBlock: '', groupBlock: 'Group context' });
+    expect(memoryMocks.buildMemoryBlock).not.toHaveBeenCalled();
+    expect(memoryMocks.extractMemoriesAsync).not.toHaveBeenCalled();
+});
+it('R28 a retry or old source does not reopen memory capture', async () => {
+    localStorage.clear(); await setMemoryConsent('ai-1', true);
+    memoryMocks.buildMemoryBlock.mockResolvedValue('Prior permitted memory');
+    memoryMocks.extractMemoriesAsync.mockClear();
+    const message = { id: 'old', senderId: 'user-me', content: 'Old text', timestamp: Date.now() - 86400000 };
+    const ai = { id: 'ai-1', name: 'One' };
+    await assembleTurnMemoryAndGroupBlocks(ai, message, [], []);
+    await assembleTurnMemoryAndGroupBlocks(ai, message, [], [], undefined, { captureMessageId: 'old' });
+    expect(memoryMocks.extractMemoriesAsync).not.toHaveBeenCalled();
+});
+it('R28 a group new-send reads only earlier memory and never launches a duplicate responder extraction', async () => {
+    localStorage.clear(); await setMemoryConsent('ai-1', true);
+    memoryMocks.buildMemoryBlock.mockResolvedValue('Previous memory');
+    memoryMocks.extractMemoriesAsync.mockClear();
+    const message = { id: 'group-new', senderId: 'user-me', content: 'New group text', timestamp: Date.now() + 1000 };
+    await assembleTurnMemoryAndGroupBlocks({ id: 'ai-1', name: 'One' }, message, [], [], undefined,
+        { captureMessageId: message.id, isGroupChat: true });
+    expect(memoryMocks.buildMemoryBlock).toHaveBeenCalledWith('ai-1', { recentUserText: message.content, beforeTimestamp: message.timestamp });
+    expect(memoryMocks.extractMemoriesAsync).not.toHaveBeenCalled();
+});
+it('R28 an already-built prior memory block is discarded when a consent epoch changes during capture', async () => {
+    localStorage.clear(); await setMemoryConsent('ai-1', true);
+    memoryMocks.buildMemoryBlock.mockResolvedValue('Old remembered fact');
+    let release;
+    memoryMocks.extractMemoriesAsync.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const message = { id: 'new', senderId: 'user-me', content: 'New text', timestamp: Date.now() + 1000 };
+    const pending = assembleTurnMemoryAndGroupBlocks({ id: 'ai-1', name: 'One' }, message, [], [], undefined, { captureMessageId: 'new' });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    rotateMemoryConsent('ai-1');
+    release();
+    expect((await pending).memoryBlock).toBe('');
 });

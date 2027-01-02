@@ -248,7 +248,8 @@ export function triggerAIResponse(engine, chat, options = {}) {
         if (signal.aborted) return false;
         const baseContext = engine._contextProvider?.(ai.id) || {};
         if (signal.aborted) return false;
-        const context = { ...baseContext, recentGroupMessages, isGroupChat: !isDirect, signal, callbacks };
+        const context = { ...baseContext, recentGroupMessages, isGroupChat: !isDirect, signal, callbacks,
+            memoryCaptureMessageId: !options.retry && options.memoryCaptureMessageId === trigger.id ? trigger.id : null };
         const snapshot = engine.chats.find(candidate => candidate.id === chat.id);
         result = engine.aiPipeline.processTurn(snapshot, personaSnapshot, ai, context);
     } catch (error) {

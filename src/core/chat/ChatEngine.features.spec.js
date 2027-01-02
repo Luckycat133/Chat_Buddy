@@ -1,3 +1,4 @@
+import { setMemoryConsent } from '../memory/memoryConsent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeChat, normalizeMessage, getDirectPeerId, getChatActivityTimestamp, isTaskParticipant } from './ChatNormalizer';
 
@@ -152,6 +153,7 @@ describe('ChatEngine', () => {
 
   it('test_when_group_chat_reaches_threshold_should_trigger_group_memory_extraction', async () => {
     // Given
+    await setMemoryConsent('ai-1', true); await setMemoryConsent('ai-2', true);
     const oldMessages = Array.from({ length: 19 }, (_, idx) => ({
       id: `m-${idx}`,
       senderId: idx % 2 === 0 ? 'user-me' : 'ai-1',
@@ -167,6 +169,7 @@ describe('ChatEngine', () => {
       },
     ]);
 
+    engine.replacePersonaCatalog(personas.map(persona => persona.id === 'ai-1' ? { ...persona, memory: { enabled: true, longTermEnabled: true } } : persona));
     // When
     engine.sendMessage('group-1', 'message 20');
     await Promise.resolve();

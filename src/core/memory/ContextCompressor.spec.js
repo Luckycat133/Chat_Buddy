@@ -19,10 +19,23 @@ vi.mock('../../features/chat/services/chatService', () => ({
 
 import {
     compressContext,
-    extractGroupMemoriesAsync,
+    extractGroupMemoriesAsync as extractGroupImpl,
     extractLocalMemoryItems,
-    extractMemoriesAsync,
+    extractMemoriesAsync as extractImpl,
 } from './ContextCompressor';
+import { setMemoryConsent, rotateMemoryConsent } from './memoryConsent';
+const admitted = messages => messages.map((message, index) => ({ id: `test-source-${index}`, timestamp: Date.now() + 1000, ...message }));
+const extractMemoriesAsync = (messages, ...args) => extractImpl(admitted(messages), ...args);
+const extractGroupMemoriesAsync = (messages, ...args) => extractGroupImpl(admitted(messages), ...args);
+beforeEach(async () => {
+    localStorage.clear();
+    await setMemoryConsent('ai-1', true);
+    await setMemoryConsent('ai-2', true);
+    mocks.saveFact.mockReset().mockResolvedValue('memory-id');
+    mocks.getFactsByCharacter.mockReset().mockResolvedValue([]);
+    mocks.callAI.mockReset().mockResolvedValue(null);
+});
+
 
 describe('ContextCompressor request-efficient memory', () => {
     beforeEach(() => {
@@ -104,6 +117,7 @@ describe('ContextCompressor request-efficient memory', () => {
             expect.stringContaining('女声'),
             expect.any(Number),
             'preference',
+            expect.objectContaining({ capture: expect.any(Object) }),
         );
     });
 
@@ -189,7 +203,7 @@ describe('ContextCompressor optional AI extraction path', () => {
         expect(count).toBe(3);
         expect(mocks.callAI).toHaveBeenCalledTimes(1);
         expect(mocks.saveFact).toHaveBeenCalledTimes(3);
-        expect(mocks.saveFact).toHaveBeenCalledWith('ai-1', '用户住在厦门', 7, 'fact');
+        expect(mocks.saveFact).toHaveBeenCalledWith('ai-1', '用户住在厦门', 7, 'fact', expect.objectContaining({ capture: expect.any(Object) }));
     });
 
     it('hands existing memories to the model so it avoids duplicates', async () => {
@@ -224,6 +238,7 @@ describe('ContextCompressor optional AI extraction path', () => {
             expect.stringContaining('豆包'),
             expect.any(Number),
             'event',
+            expect.objectContaining({ capture: expect.any(Object) }),
         );
     });
 
@@ -242,6 +257,7 @@ describe('ContextCompressor optional AI extraction path', () => {
             expect.stringContaining('安静'),
             expect.any(Number),
             'preference',
+            expect.objectContaining({ capture: expect.any(Object) }),
         );
     });
 
@@ -261,4 +277,89 @@ describe('ContextCompressor optional AI extraction path', () => {
         expect(mocks.saveFact.mock.calls.map((call) => call[0])).toEqual(['ai-1', 'ai-2']);
         expect(count).toBe(2);
     });
+});
+
+it('R28 the fallback does not relearn an old group message when the latest turn carries no durable fact', async () => {
+    mocks.callAI.mockResolvedValue(null); mocks.saveFact.mockResolvedValue('memory-id'); mocks.getFactsByCharacter.mockResolvedValue([]);
+    const count = await extractGroupMemoriesAsync([
+        { senderId: 'user-me', content: '我喜欢绿色钢笔。' },
+        { senderId: 'user-me', content: '这个怎么算。' },
+    ], 'group-r28', [{ id: 'ai-1', name: 'One' }]);
+    expect(count).toBe(0);
+    expect(mocks.saveFact).not.toHaveBeenCalled();
+});
+it('R28 a pure recall question never invokes a second model for new memory extraction', async () => {
+    mocks.callAI.mockResolvedValue(JSON.stringify({ facts: [{ fact: 'Model fabricated fact', importance: 5 }] }));
+    mocks.saveFact.mockResolvedValue('memory-id'); mocks.getFactsByCharacter.mockResolvedValue([]);
+    const result = await extractMemoriesAsync([{ senderId: 'user-me', content: '你还记得我的名字吗？' }], 'ai-1', 'One');
+    expect(result).toBe(0);
+    expect(mocks.callAI).not.toHaveBeenCalled();
+    expect(mocks.saveFact).not.toHaveBeenCalled();
+});
+it('R28 malformed non-string AI facts do not become "[object Object]" memories', async () => {
+    mocks.callAI.mockResolvedValue(JSON.stringify({ facts: [{ fact: { value: 'Malformed' } }, { fact: 123 }, { fact: 'Synthetic legitimate text' }] }));
+    mocks.saveFact.mockResolvedValue('memory-id'); mocks.getFactsByCharacter.mockResolvedValue([]);
+    const result = await extractMemoriesAsync([{ senderId: 'user-me', content: '我喜欢纸质书。' }], 'ai-1', 'One');
+    expect(result).toBe(1);
+    expect(mocks.saveFact).toHaveBeenCalledTimes(1);
+    expect(mocks.saveFact.mock.calls[0][1]).toBe('Synthetic legitimate text');
+});
+it('R28 an extraction started before a committed memory clear cannot reinsert that old content after the provider resolves', async () => {
+    mocks.getFactsByCharacter.mockResolvedValue([]); mocks.saveFact.mockResolvedValue('memory-id');
+    let release;
+    mocks.callAI.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const operation = extractMemoriesAsync([{ senderId: 'user-me', content: '我喜欢纸质书。' }], 'ai-1', 'One');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    window.dispatchEvent(new CustomEvent('chat-buddy:local-memories-changed', { detail: { characterId: 'ai-1', invalidated: true } }));
+    release(JSON.stringify({ facts: [{ fact: 'Old prior content', importance: 5, category: 'fact' }] }));
+    expect(await operation).toBe(0);
+    expect(mocks.saveFact).not.toHaveBeenCalled();
+});
+
+it('R28 default or absent local consent never starts a provider extraction or writes a fact', async () => {
+    localStorage.clear();
+    expect(await extractMemoriesAsync([{ senderId: 'user-me', content: '我喜欢绿色钢笔。' }], 'ai-1')).toBe(0);
+    expect(mocks.callAI).not.toHaveBeenCalled();
+    expect(mocks.saveFact).not.toHaveBeenCalled();
+});
+it('R28 a pre-consent or missing-timestamp message cannot be re-extracted after opt-in', async () => {
+    const old = { senderId: 'user-me', content: '我喜欢绿色钢笔。', timestamp: Date.now() - 86400000 };
+    expect(await extractImpl([old], 'ai-1')).toBe(0);
+    expect(await extractImpl([{ ...old, timestamp: undefined }], 'ai-1')).toBe(0);
+    expect(mocks.callAI).not.toHaveBeenCalled();
+    expect(mocks.saveFact).not.toHaveBeenCalled();
+});
+it('R28 group learning excludes a non-opted-in character and never feeds a private library into shared extraction', async () => {
+    await setMemoryConsent('ai-2', false);
+    mocks.getFactsByCharacter.mockResolvedValue([{ fact: 'PRIVATE PRIOR LIBRARY' }]);
+    mocks.callAI.mockResolvedValue(JSON.stringify({ facts: [{ fact: 'Current group message', category: 'fact' }] }));
+    expect(await extractGroupMemoriesAsync([{ senderId: 'user-me', content: '我喜欢绿色钢笔。' }], 'group', [{ id: 'ai-1' }, { id: 'ai-2' }])).toBe(1);
+    expect(mocks.callAI).toHaveBeenCalledOnce();
+    expect(mocks.getFactsByCharacter).not.toHaveBeenCalled();
+    expect(mocks.callAI.mock.calls[0][0][0].content).not.toContain('PRIVATE PRIOR LIBRARY');
+    expect(mocks.saveFact.mock.calls.map(call => call[0])).toEqual(['ai-1']);
+});
+it('R28 a changed consent epoch fences a pending capture even before delivery of a cross-tab notification', async () => {
+    let release;
+    mocks.callAI.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const operation = extractMemoriesAsync([{ senderId: 'user-me', content: '我喜欢纸质书。' }], 'ai-1');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    rotateMemoryConsent('ai-1'); // Same storage value a cooperating other tab changed; no event yet.
+    release(JSON.stringify({ facts: [{ fact: 'Old prior content' }] }));
+    expect(await operation).toBe(0);
+    expect(mocks.saveFact).not.toHaveBeenCalled();
+});
+it('R28 explicit withdrawal aborts an in-flight optional provider and admits no late result', async () => {
+    let release, providerSignal;
+    mocks.callAI.mockImplementationOnce((_messages, options) => {
+        providerSignal = options.signal;
+        return new Promise(resolve => { release = resolve; });
+    });
+    const operation = extractMemoriesAsync([{ senderId: 'user-me', content: '我喜欢纸质书。' }], 'ai-1');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await setMemoryConsent('ai-1', false);
+    expect(providerSignal.aborted).toBe(true);
+    release(JSON.stringify({ facts: [{ fact: 'Old prior content' }] }));
+    expect(await operation).toBe(0);
+    expect(mocks.saveFact).not.toHaveBeenCalled();
 });

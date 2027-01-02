@@ -3,6 +3,7 @@ import { agentStoreSchema, isBrowserIndexedDBAvailable, openDatabase } from '../
 import { withLocalDataMutation } from '../../config/localBackupStore.js';
 import { agentRecordFromDraft, isLocalTaskAgentRecord, sameAgentRecord } from './agentRecords.js';
 import { notifyAgentsChanged } from './agentAuthority.js';
+import { rotateMemoryConsent } from '../memory/memoryConsent.js';
 
 function transaction(db, mode, enqueue) {
     if (!db) return Promise.reject(new Error('agent_storage_unavailable'));
@@ -49,6 +50,7 @@ class AgentStore {
             request.onsuccess = guard(() => {
                 const current = request.result;
                 if (!isLocalTaskAgentRecord(current) || !sameAgentRecord(current, expectedRecord)) throw new Error('agent_conflict');
+                rotateMemoryConsent(id);
                 store.put(agentRecordFromDraft(draft, id, current));
                 finish(id);
             });
@@ -81,6 +83,7 @@ class AgentStore {
             const request = store.get(id);
             request.onsuccess = guard(() => {
                 if (!isLocalTaskAgentRecord(request.result) || !sameAgentRecord(request.result, expectedRecord)) throw new Error('agent_conflict');
+                rotateMemoryConsent(id, { disable: true });
                 store.delete(id);
             });
         }));
