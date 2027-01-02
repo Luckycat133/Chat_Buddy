@@ -1,255 +1,111 @@
-import React, { createContext, useContext, useCallback, useEffect, useState, useRef, useMemo } from 'react';
-import { useLocalStorage } from '../hooks/useLocalStorage';
+import React, { createContext, useContext, useCallback, useEffect, useLayoutEffect, useState, useRef, useMemo } from 'react';
+import { useUiPreferences } from '../hooks/useUiPreferences';
+import { CHAT_BACKGROUNDS } from '../config/uiPreferencesStore';
 import { computeAccentPalette } from '../utils/colorUtils';
 
-const ThemeContext = createContext();
-
-// Trigger smooth theme transition with fallback
-function withThemeTransition(applyFn) {
-    const doc = document.documentElement;
-    // Use View Transitions API if available
-    if (document.startViewTransition) {
-        document.startViewTransition(() => applyFn());
-        return;
-    }
-    // Fallback: CSS class-based transition
-    doc.classList.add('theme-transitioning');
-    applyFn();
-    const tid = setTimeout(() => doc.classList.remove('theme-transitioning'), 600);
-    return () => clearTimeout(tid);
+const ThemeContext=createContext();
+const DARK_QUERY='(prefers-color-scheme: dark)';
+const PALETTE_FIELDS={
+    '--color-primary':'primary','--color-primary-hover':'hover','--color-primary-active':'active',
+    '--color-primary-light':'light','--color-primary-softer':'softer','--color-primary-glow':'glow','--color-on-primary':'onPrimary',
+};
+function matches(query){
+    try{return window.matchMedia?.(query)?.matches===true;}catch{return false;}
 }
-
+function applyMode(doc,mode,oled){
+    doc.classList.toggle('dark',mode==='dark');
+    doc.classList.toggle('oled',mode==='dark'&&oled);
+}
 // eslint-disable-next-line react-refresh/only-export-components
-export const useTheme = () => {
-    const context = useContext(ThemeContext);
-    if (!context) throw new Error('useTheme must be used within a ThemeProvider');
+export const useTheme=()=>{
+    const context=useContext(ThemeContext);
+    if(!context)throw new Error('useTheme must be used within a ThemeProvider');
     return context;
 };
-
-// Chat background options
-const CHAT_BACKGROUNDS = [
-    { id: 'default', name: '默认', name_en: 'Default', value: null },
-    { id: 'gradient_blue', name: '蓝色渐变', name_en: 'Blue Gradient', value: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)' },
-    { id: 'gradient_pink', name: '粉色渐变', name_en: 'Pink Gradient', value: 'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)' },
-    { id: 'gradient_green', name: '绿色渐变', name_en: 'Green Gradient', value: 'linear-gradient(135deg, #11998e 0%, #38ef7d 100%)' },
-    { id: 'gradient_sunset', name: '日落', name_en: 'Sunset', value: 'linear-gradient(135deg, #fa709a 0%, #fee140 100%)' },
-    { id: 'gradient_ocean', name: '海洋', name_en: 'Ocean', value: 'linear-gradient(135deg, #2193b0 0%, #6dd5ed 100%)' },
-    { id: 'pattern_dots', name: '波点', name_en: 'Dots', value: 'radial-gradient(circle, #e0e0e0 1px, transparent 1px)', bgSize: '20px 20px' },
-    { id: 'pattern_stars', name: '星空', name_en: 'Starry', value: 'linear-gradient(135deg, #0c1830 0%, #1a2a50 100%)' },
-];
-
-const DEFAULT_THEME = {
-    mode: 'system', // 'light' | 'dark' | 'system'
-    oledEnabled: false,
-    chatBackground: 'default',
-    customBackground: null, // base64 image
-    accentColor: null, // custom primary color
-    animationIntensity: 'standard', // 'none' | 'subtle' | 'standard' | 'intense'
-    bubbleStyle: 'rounded', // 'rounded' | 'square' | 'tail' | 'minimal'
-};
-
-export const ThemeProvider = ({ children }) => {
-    const [theme, setTheme] = useLocalStorage('chat-buddy-theme', DEFAULT_THEME);
-
-    // Track OS color scheme preference
-    const [systemPrefersDark, setSystemPrefersDark] = useState(() => {
-        if (typeof window === 'undefined') return false;
-        return window.matchMedia('(prefers-color-scheme: dark)').matches;
-    });
-
-    useEffect(() => {
-        const mql = window.matchMedia('(prefers-color-scheme: dark)');
-        const handler = (e) => setSystemPrefersDark(e.matches);
-        mql.addEventListener('change', handler);
-        return () => mql.removeEventListener('change', handler);
-    }, []);
-
-    // Resolve effective mode: system → actual light/dark
-    const resolvedMode = theme.mode === 'system'
-        ? (systemPrefersDark ? 'dark' : 'light')
-        : theme.mode;
-
-    // Apply dark mode class to document with transition
-    const prevMode = useRef(resolvedMode);
-    useEffect(() => {
-        const apply = () => {
-            if (resolvedMode === 'dark') {
-                document.documentElement.classList.add('dark');
-                if (theme.oledEnabled) {
-                    document.documentElement.classList.add('oled');
-                } else {
-                    document.documentElement.classList.remove('oled');
-                }
-            } else {
-                document.documentElement.classList.remove('dark');
-                document.documentElement.classList.remove('oled');
-            }
+export const ThemeProvider=({children})=>{
+    const {snapshot,submit,preferencePending,preferenceError,retryPreferences}=useUiPreferences();
+    const {theme,themeRetainedIssues,themeReadFailed}=snapshot.view;
+    const [systemPrefersDark,setSystemPrefersDark]=useState(()=>matches(DARK_QUERY));
+    useEffect(()=>{
+        let query;
+        try{query=window.matchMedia?.(DARK_QUERY);}catch{return undefined;}
+        if(!query)return undefined;
+        const changed=event=>setSystemPrefersDark(event.matches===true);
+        if(typeof query.addEventListener==='function'){
+            query.addEventListener('change',changed);return()=>query.removeEventListener('change',changed);
+        }
+        query.addListener?.(changed);return()=>query.removeListener?.(changed);
+    },[]);
+    const resolvedMode=theme.mode==='system'?(systemPrefersDark?'dark':'light'):theme.mode;
+    const previousMode=useRef(resolvedMode);
+    useLayoutEffect(()=>{
+        const doc=document.documentElement;
+        let active=true;
+        const apply=()=>{if(active)applyMode(doc,resolvedMode,theme.oledEnabled);};
+        const animate=previousMode.current!==resolvedMode&&theme.animationIntensity!=='none'&&!matches('(prefers-reduced-motion: reduce)');
+        previousMode.current=resolvedMode;
+        let transition,timer,cssTransition=false;
+        if(!animate)apply();
+        else if(typeof document.startViewTransition==='function'){
+            try{
+                transition=document.startViewTransition(apply);
+                transition?.ready?.catch(()=>{});
+                transition?.finished?.catch(()=>{});
+                transition?.updateCallbackDone?.catch(apply);
+                // The committed DOM must remain correct even if an optional
+                // native transition never calls its deferred update.
+                timer=setTimeout(apply,600);
+            }catch{apply();}
+        }else{
+            cssTransition=true;doc.classList.add('theme-transitioning');apply();
+            timer=setTimeout(()=>{if(active)doc.classList.remove('theme-transitioning');},600);
+        }
+        return()=>{
+            active=false;clearTimeout(timer);
+            if(cssTransition)doc.classList.remove('theme-transitioning');
+            try{transition?.skipTransition?.();}catch{/* optional animation */}
         };
-        // Only animate if mode actually changed (not on initial mount)
-        if (prevMode.current !== resolvedMode) {
-            withThemeTransition(apply);
-        } else {
-            apply();
+    },[resolvedMode,theme.oledEnabled,theme.animationIntensity]);
+    useLayoutEffect(()=>{
+        const style=document.documentElement.style;
+        const palette=theme.accentColor?computeAccentPalette(theme.accentColor):null;
+        for(const [property,key] of Object.entries(PALETTE_FIELDS)){
+            if(palette)style.setProperty(property,palette[key]);else style.removeProperty(property);
         }
-        prevMode.current = resolvedMode;
-    }, [resolvedMode, theme.oledEnabled]);
+    },[theme.accentColor]);
+    useLayoutEffect(()=>{
+        const doc=document.documentElement;
+        doc.classList.remove('anim-none','anim-subtle','anim-standard','anim-intense');
+        doc.classList.add(`anim-${theme.animationIntensity}`);
+    },[theme.animationIntensity]);
 
-    // Apply custom accent color (all 6 derived CSS vars)
-    useEffect(() => {
-        const el = document.documentElement;
-        if (theme.accentColor) {
-            const palette = computeAccentPalette(theme.accentColor);
-            el.style.setProperty('--color-primary', palette.primary);
-            el.style.setProperty('--color-primary-hover', palette.hover);
-            el.style.setProperty('--color-primary-active', palette.active);
-            el.style.setProperty('--color-primary-light', palette.light);
-            el.style.setProperty('--color-primary-softer', palette.softer);
-            el.style.setProperty('--color-primary-glow', palette.glow);
-            el.style.setProperty('--color-on-primary', palette.onPrimary);
-        } else {
-            el.style.removeProperty('--color-primary');
-            el.style.removeProperty('--color-primary-hover');
-            el.style.removeProperty('--color-primary-active');
-            el.style.removeProperty('--color-primary-light');
-            el.style.removeProperty('--color-primary-softer');
-            el.style.removeProperty('--color-primary-glow');
-            el.style.removeProperty('--color-on-primary');
-        }
-    }, [theme.accentColor]);
-
-    // Apply animation intensity class
-    useEffect(() => {
-        const doc = document.documentElement;
-        doc.classList.remove('anim-none', 'anim-subtle', 'anim-standard', 'anim-intense');
-        doc.classList.add(`anim-${theme.animationIntensity || 'standard'}`);
-    }, [theme.animationIntensity]);
-
-    // ========== Theme Mode ==========
-
-    // Cycle: system → light → dark → system
-    const toggleDarkMode = useCallback(() => {
-        setTheme(prev => {
-            const next = prev.mode === 'system' ? 'light'
-                : prev.mode === 'light' ? 'dark' : 'system';
-            return { ...prev, mode: next };
-        });
-    }, [setTheme]);
-
-    const setDarkMode = useCallback((isDark) => {
-        setTheme(prev => ({ ...prev, mode: isDark ? 'dark' : 'light' }));
-    }, [setTheme]);
-
-    // Set explicit mode: 'light' | 'dark' | 'system'
-    const setThemeMode = useCallback((mode) => {
-        setTheme(prev => ({ ...prev, mode }));
-    }, [setTheme]);
-
-    const toggleOLEDMode = useCallback(() => {
-        setTheme(prev => ({ ...prev, oledEnabled: !prev.oledEnabled }));
-    }, [setTheme]);
-
-    const setOLEDMode = useCallback((enabled) => {
-        setTheme(prev => ({ ...prev, oledEnabled: Boolean(enabled) }));
-    }, [setTheme]);
-
-    // ========== Chat Background ==========
-
-    const setChatBackground = useCallback((backgroundId) => {
-        setTheme(prev => ({ ...prev, chatBackground: backgroundId, customBackground: null }));
-    }, [setTheme]);
-
-    const setCustomBackground = useCallback((imageBase64) => {
-        setTheme(prev => ({ ...prev, chatBackground: 'custom', customBackground: imageBase64 }));
-    }, [setTheme]);
-
-    const getChatBackgroundStyle = useCallback(() => {
-        if (theme.chatBackground === 'custom' && theme.customBackground) {
-            return {
-                backgroundImage: `url(${theme.customBackground})`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center'
-            };
-        }
-
-        const bg = CHAT_BACKGROUNDS.find(b => b.id === theme.chatBackground);
-        if (!bg || !bg.value) return {};
-
-        return {
-            background: bg.value,
-            backgroundSize: bg.bgSize || 'cover'
+    const patchTheme=useCallback((patch,opened,expected)=>submit({kind:'theme',patch,expected},opened),[submit]);
+    const toggleDarkMode=useCallback(()=>patchTheme(current=>({mode:current.mode==='system'?'light':current.mode==='light'?'dark':'system'})),[patchTheme]);
+    const setDarkMode=useCallback(isDark=>patchTheme({mode:isDark?'dark':'light'}),[patchTheme]);
+    const setThemeMode=useCallback(mode=>patchTheme({mode}),[patchTheme]);
+    const toggleOLEDMode=useCallback(()=>patchTheme(current=>({oledEnabled:!current.oledEnabled})),[patchTheme]);
+    const setOLEDMode=useCallback(enabled=>patchTheme({oledEnabled:Boolean(enabled)}),[patchTheme]);
+    const setChatBackground=useCallback(backgroundId=>patchTheme({chatBackground:backgroundId,customBackground:null}),[patchTheme]);
+    const setCustomBackground=useCallback(imageBase64=>patchTheme({chatBackground:'custom',customBackground:imageBase64}),[patchTheme]);
+    const getChatBackgroundStyle=useCallback(()=>{
+        if(theme.chatBackground==='custom'&&theme.customBackground)return {
+            backgroundImage:`url(${JSON.stringify(theme.customBackground)})`,backgroundSize:'cover',backgroundPosition:'center',
         };
-    }, [theme.chatBackground, theme.customBackground]);
-
-    // ========== Accent Color ==========
-
-    const setAccentColor = useCallback((color) => {
-        setTheme(prev => ({ ...prev, accentColor: color }));
-    }, [setTheme]);
-
-    const resetAccentColor = useCallback(() => {
-        setTheme(prev => ({ ...prev, accentColor: null }));
-    }, [setTheme]);
-
-    // ========== Animation & Bubble Style ==========
-
-    const setAnimationIntensity = useCallback((intensity) => {
-        setTheme(prev => ({ ...prev, animationIntensity: intensity }));
-    }, [setTheme]);
-
-    const setBubbleStyle = useCallback((style) => {
-        setTheme(prev => ({ ...prev, bubbleStyle: style }));
-    }, [setTheme]);
-
-    const value = useMemo(() => ({
-        // Current theme
-        theme,
-        isDarkMode: resolvedMode === 'dark',
-        themeMode: theme.mode, // raw: 'light' | 'dark' | 'system'
-        resolvedMode,          // effective: 'light' | 'dark'
-        oledEnabled: Boolean(theme.oledEnabled),
-
-        // Theme mode
-        toggleDarkMode,
-        setDarkMode,
-        setThemeMode,
-        toggleOLEDMode,
-        setOLEDMode,
-
-        // Backgrounds
-        chatBackgrounds: CHAT_BACKGROUNDS,
-        setChatBackground,
-        setCustomBackground,
-        getChatBackgroundStyle,
-
-        // Accent color
-        setAccentColor,
-        resetAccentColor,
-
-        // Animation & bubble
-        animationIntensity: theme.animationIntensity || 'standard',
-        setAnimationIntensity,
-        bubbleStyle: theme.bubbleStyle || 'rounded',
-        setBubbleStyle,
-    }), [
-        theme,
-        resolvedMode,
-        toggleDarkMode,
-        setDarkMode,
-        setThemeMode,
-        toggleOLEDMode,
-        setOLEDMode,
-        setChatBackground,
-        setCustomBackground,
-        getChatBackgroundStyle,
-        setAccentColor,
-        resetAccentColor,
-        setAnimationIntensity,
-        setBubbleStyle,
-    ]);
-
-    return (
-        <ThemeContext.Provider value={value}>
-            {children}
-        </ThemeContext.Provider>
-    );
+        const bg=CHAT_BACKGROUNDS.find(row=>row.id===theme.chatBackground);
+        return bg?.value?{background:bg.value,backgroundSize:bg.bgSize||'cover'}:{};
+    },[theme.chatBackground,theme.customBackground]);
+    const setAccentColor=useCallback((accentColor,opened,expected)=>patchTheme({accentColor},opened,expected),[patchTheme]);
+    const resetAccentColor=useCallback(()=>setAccentColor(null),[setAccentColor]);
+    const setAnimationIntensity=useCallback(animationIntensity=>patchTheme({animationIntensity}),[patchTheme]);
+    const setBubbleStyle=useCallback(bubbleStyle=>patchTheme({bubbleStyle}),[patchTheme]);
+    const value=useMemo(()=>({
+        theme,themeSnapshot:snapshot,themeRetainedIssues,themeReadFailed,themePreferencePending:preferencePending,themePreferenceError:preferenceError,
+        retryThemePreferences:retryPreferences,isDarkMode:resolvedMode==='dark',themeMode:theme.mode,resolvedMode,oledEnabled:theme.oledEnabled,
+        toggleDarkMode,setDarkMode,setThemeMode,toggleOLEDMode,setOLEDMode,
+        chatBackgrounds:CHAT_BACKGROUNDS,setChatBackground,setCustomBackground,getChatBackgroundStyle,setAccentColor,resetAccentColor,
+        animationIntensity:theme.animationIntensity,setAnimationIntensity,bubbleStyle:theme.bubbleStyle,setBubbleStyle,
+    }),[theme,snapshot,themeRetainedIssues,themeReadFailed,preferencePending,preferenceError,retryPreferences,resolvedMode,
+        toggleDarkMode,setDarkMode,setThemeMode,toggleOLEDMode,setOLEDMode,setChatBackground,setCustomBackground,getChatBackgroundStyle,
+        setAccentColor,resetAccentColor,setAnimationIntensity,setBubbleStyle]);
+    return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 };

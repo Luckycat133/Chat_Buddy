@@ -40,11 +40,13 @@ const KnowledgeGraphPanel = React.lazy(() => import('../components/KnowledgeGrap
 const LearningReportPanel = React.lazy(() => import('../components/LearningReportPanel'));
 
 export default function Settings() {
-    const { language, toggleLanguage, t } = useLanguage();
+    const { language, uiLanguageChoice, toggleLanguage, setLanguage, aiLanguage, setAiLanguage, t,
+        languageRetainedIssues, languageReadFailed, languagePreferencePending, languagePreferenceError, retryLanguagePreferences } = useLanguage();
     const localPersonas = useChat()?.personas || INITIAL_PERSONAS;
     const { userProfile, getDisplayName } = useUser();
     const { settings, toggleSound, toggleDoNotDisturb } = useNotification();
-    const { isDarkMode, themeMode, toggleDarkMode, oledEnabled, toggleOLEDMode, animationIntensity, setAnimationIntensity, bubbleStyle, setBubbleStyle } = useTheme();
+    const { isDarkMode, themeMode, toggleDarkMode, oledEnabled, toggleOLEDMode, animationIntensity, setAnimationIntensity, bubbleStyle, setBubbleStyle,
+        themeRetainedIssues, themeReadFailed, themePreferencePending, themePreferenceError, retryThemePreferences } = useTheme();
     const { points, streakDays, getDailyTaskProgress } = useSocial();
     const taskProgress = getDailyTaskProgress();
     const { reset: resetTutorial } = useOnboarding();
@@ -109,6 +111,11 @@ export default function Settings() {
         }
     });
 
+    const handlePortableExport = () => runDataAction(async () => {
+        try { downloadPortablePreferences(); }
+        catch (error) { setImportMsg({ type: 'error', text: t(error?.message === 'preferences_read_failed' ? 'preferences_read_failed' : 'export_failed') }); }
+    });
+
     const handleImport = (e) => {
         const file = e.target.files?.[0];
         e.target.value = '';
@@ -116,7 +123,7 @@ export default function Settings() {
         return runDataAction(async () => {
             try {
                 const count = await importData(file);
-                setImportMsg({ type: 'success', text: t('import_success', { count }) });
+                setImportMsg({ type: 'success', messageKey: 'import_success', params: { count } });
             } catch (error) {
                 const text = busyError(error) ? t('local_data_busy')
                     : blockedError(error) ? t('local_data_blocked')
@@ -251,6 +258,10 @@ export default function Settings() {
                             <div className="section-title">
                                 {t('preferences')}
                             </div>
+                            {(languagePreferenceError || languageReadFailed || languageRetainedIssues) && <div role={languagePreferenceError || languageReadFailed ? 'alert' : 'status'} className="mb-2 p-3 text-sm rounded-lg bg-[var(--color-bg-card)]">
+                                <p>{t(languagePreferenceError || (languageReadFailed ? 'preferences_read_failed' : 'preferences_retained_values'))}</p>
+                                <button type="button" disabled={languagePreferencePending} onClick={retryLanguagePreferences} className="mt-1 text-[var(--color-primary)]">{t('preferences_reload')}</button>
+                            </div>}
                             <div className="settings-group">
                                 <SettingItem
                                     icon={<Globe size={18} />}
@@ -258,10 +269,27 @@ export default function Settings() {
                                     label={t('interface_language')}
                                     rightContent={
                                         <span className="lang-badge">
-                                            {t(language === 'en' ? 'lang_english' : 'lang_chinese')}
+                                            {uiLanguageChoice === 'system' ? `${t('preferences_system_language')} · ${t(language === 'en' ? 'lang_english' : 'lang_chinese')}` : t(language === 'en' ? 'lang_english' : 'lang_chinese')}
                                         </span>
                                     }
                                     onClick={toggleLanguage}
+                                    disabled={dataBusy || languagePreferencePending || languageReadFailed}
+                                />
+                                <SettingItem
+                                    icon={<Globe size={18} />}
+                                    color="bg-[var(--color-icon-blue)]"
+                                    label={t('preferences_follow_system')}
+                                    subLabel={t(uiLanguageChoice === 'system' ? 'preferences_system_active' : 'preferences_system_desc')}
+                                    onClick={() => setLanguage('system')}
+                                    disabled={dataBusy || languagePreferencePending || languageReadFailed || uiLanguageChoice === 'system'}
+                                />
+                                <SettingItem
+                                    icon={<MessageSquare size={18} />}
+                                    color="bg-[var(--color-icon-purple)]"
+                                    label={t('ai_language')}
+                                    subLabel={t(aiLanguage === 'auto' ? 'ai_lang_auto' : aiLanguage === 'en' ? 'ai_lang_english' : 'ai_lang_chinese')}
+                                    onClick={() => setAiLanguage(aiLanguage === 'auto' ? 'en' : aiLanguage === 'en' ? 'zh' : 'auto')}
+                                    disabled={dataBusy || languagePreferencePending || languageReadFailed}
                                 />
                                 <SettingItem
                                     icon={<Lock size={18} />}
@@ -301,6 +329,10 @@ export default function Settings() {
                                 {t('appearance')}
                             </div>
 
+                            {(themePreferenceError || themeReadFailed || themeRetainedIssues) && <div role={themePreferenceError || themeReadFailed ? 'alert' : 'status'} className="mb-3 p-3 text-sm rounded-lg bg-[var(--color-bg-card)]">
+                                <p>{t(themePreferenceError || (themeReadFailed ? 'preferences_read_failed' : 'preferences_retained_values'))}</p>
+                                <button type="button" disabled={themePreferencePending} onClick={retryThemePreferences} className="mt-1 text-[var(--color-primary)]">{t('preferences_reload')}</button>
+                            </div>}
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <ControlCard
                                     icon={<Moon size={24} />}
@@ -309,6 +341,7 @@ export default function Settings() {
                                     subLabel={t(`theme_${themeMode}`)}
                                     active={isDarkMode}
                                     onClick={toggleDarkMode}
+                                    disabled={dataBusy || themePreferencePending || themeReadFailed}
                                 />
                                 <ControlCard
                                     icon={<Laptop size={24} />}
@@ -319,6 +352,7 @@ export default function Settings() {
                                         : (t('oled_mode_off') || 'Disabled')}
                                     active={oledEnabled}
                                     onClick={toggleOLEDMode}
+                                    disabled={dataBusy || themePreferencePending || themeReadFailed}
                                 />
                                 <ControlCard
                                     icon={<Image size={24} />}
@@ -334,6 +368,7 @@ export default function Settings() {
                                     label={t('animation_intensity')}
                                     subLabel={t(`anim_${animationIntensity}`)}
                                     active={animationIntensity !== 'none'}
+                                    disabled={dataBusy || themePreferencePending || themeReadFailed}
                                     onClick={() => {
                                         const cycle = ['none', 'subtle', 'standard', 'intense'];
                                         const idx = cycle.indexOf(animationIntensity);
@@ -346,6 +381,7 @@ export default function Settings() {
                                     label={t('bubble_style')}
                                     subLabel={t(`bubble_${bubbleStyle}`)}
                                     active={true}
+                                    disabled={dataBusy || themePreferencePending || themeReadFailed}
                                     onClick={() => {
                                         const cycle = ['rounded', 'square', 'tail', 'minimal'];
                                         const idx = cycle.indexOf(bubbleStyle);
@@ -372,7 +408,7 @@ export default function Settings() {
 
                             {/* Accent Color Picker */}
                             <div className="mt-4">
-                                <AccentColorPicker />
+                                <AccentColorPicker disabled={dataBusy} />
                             </div>
                         </section>
 
@@ -450,7 +486,7 @@ export default function Settings() {
                                     color="bg-[var(--color-icon-gray)]"
                                     label={language === 'zh' ? '导出跨端偏好' : 'Export portable preferences'}
                                     subLabel={language === 'zh' ? '仅语言和外观，不含聊天或凭据' : 'Language and appearance only; no chats or credentials'}
-                                    onClick={downloadPortablePreferences}
+                                    onClick={handlePortableExport}
                                     disabled={dataBusy}
                                 />
                                 <SettingItem
@@ -477,7 +513,7 @@ export default function Settings() {
                                     "import-msg",
                                     importMsg.type === 'success' ? "import-msg-success" : "import-msg-error"
                                 )}>
-                                    <span>{importMsg.text}</span>
+                                    <span>{importMsg.messageKey ? t(importMsg.messageKey, importMsg.params) : importMsg.text}</span>
                                     {importMsg.type === 'success' && (
                                         <button
                                             onClick={() => window.location.reload()}
@@ -694,11 +730,13 @@ export default function Settings() {
 
 // Sub-components
 
-function ControlCard({ icon, color, label, subLabel, active, onClick }) {
+function ControlCard({ icon, color, label, subLabel, active, onClick, disabled = false }) {
     return (
         <button
+            type="button"
             onClick={onClick}
-            className={cn("control-card", active && "active")}
+            disabled={disabled}
+            className={cn("control-card disabled:opacity-50 disabled:cursor-not-allowed", active && "active")}
             role="switch"
             aria-checked={active}
             aria-label={`${label}: ${subLabel}`}

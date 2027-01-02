@@ -203,6 +203,7 @@ npm run dev
 
 ### Settings
 
+- **Presentation preferences**: system or explicit UI language, independent AI language, theme and color settings update the browser after a confirmed save or portable preference import. The older backup format is retained.
 - **Browser-local stickers**: favorite common/AI stickers without sending; recently used stickers update only after a confirmed local queue receipt, with old IDs and backups retained.
 - **Browser-local friends**: groups, remarks and stars are browser-local; remarks require Save, and group changes preserve existing metadata and old backup records. Hosted Contacts is separate.
 - **Browser-local profile**: nickname, signature and avatar are saved together only when Save confirms. This profile is not your hosted account; existing avatar bytes or references stay in the Web backup.

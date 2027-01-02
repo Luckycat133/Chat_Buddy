@@ -1,10 +1,7 @@
 // Separate cross-platform settings transfer, not a full account or Web v2 backup.
+import { UI_LANGUAGE_KEY as uiKey, AI_LANGUAGE_KEY as aiKey, THEME_KEY as themeKey } from './preferenceAuthority.js';
+import { readUiPreferenceSnapshot, UI_SYSTEM_SENTINEL } from './uiPreferencesStore.js';
 const format = 'chat-buddy.preferences';
-const uiKey = 'chat-buddy-lang';
-const aiKey = 'chat-buddy-ai-lang';
-const themeKey = 'chat-buddy-theme';
-const oneOf = (value, list, fallback) => list.includes(value) ? value : fallback;
-
 export function validatePortablePreferences(value) {
     const fields = ['format', 'version', 'uiLanguage', 'aiLanguage', 'themeMode', 'oledEnabled', 'animationIntensity'];
     if (!value || typeof value !== 'object' || Object.keys(value).length !== fields.length
@@ -20,24 +17,11 @@ export function validatePortablePreferences(value) {
     return value;
 }
 
-function read(key) {
-    try { return JSON.parse(localStorage.getItem(key)); }
-    catch { return null; }
-}
-function theme() {
-    const value = read(themeKey);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-}
 export function buildPortablePreferences() {
-    const appearance = theme();
-    return {
-        format, version: 1,
-        uiLanguage: oneOf(read(uiKey), ['en', 'zh'], 'system'),
-        aiLanguage: oneOf(read(aiKey), ['en', 'zh'], 'auto'),
-        themeMode: oneOf(appearance.mode, ['dark', 'light'], 'system'),
-        oledEnabled: appearance.oledEnabled === true,
-        animationIntensity: oneOf(appearance.animationIntensity, ['none', 'subtle', 'intense'], 'standard'),
-    };
+    const {raw,view}=readUiPreferenceSnapshot();
+    if(Object.values(raw).some(value=>value===undefined))throw new Error('preferences_read_failed');
+    return {format,version:1,uiLanguage:view.uiLanguage,aiLanguage:view.aiLanguage,
+        themeMode:view.theme.mode,oledEnabled:view.theme.oledEnabled,animationIntensity:view.theme.animationIntensity};
 }
 // The portable format does not replace local-only settings such as the chat background.
 function themeForImport(raw) {
@@ -53,7 +37,7 @@ export function importPortablePreferences(value) {
     const previous = new Map([themeKey, uiKey, aiKey].map(key => [key, localStorage.getItem(key)]));
     const appearance = themeForImport(previous.get(themeKey));
     const writes = [
-        [uiKey, JSON.stringify(value.uiLanguage === 'system' ? '__not_set__' : value.uiLanguage)],
+        [uiKey, JSON.stringify(value.uiLanguage === 'system' ? UI_SYSTEM_SENTINEL : value.uiLanguage)],
         [aiKey, JSON.stringify(value.aiLanguage)],
         [themeKey, JSON.stringify({ ...appearance, mode: value.themeMode,
             oledEnabled: value.oledEnabled, animationIntensity: value.animationIntensity })],
@@ -63,16 +47,23 @@ export function importPortablePreferences(value) {
         for (const [key, next] of writes) {
             if (previous.get(key) === next) continue;
             localStorage.setItem(key, next);
-            applied.push(key);
+            applied.push([key,next]);
         }
     } catch (error) {
         // Revisit only successful writes, in reverse: each intermediate state
         // fit the shared quota on the way in, so it fits on the way out.
-        for (const key of applied.reverse()) {
-            const oldValue = previous.get(key);
-            if (oldValue === null) localStorage.removeItem(key);
-            else localStorage.setItem(key, oldValue);
+        let incomplete=false;
+        for (const [key,written] of applied.reverse()) {
+            try {
+                // An older/non-cooperating tab may have changed the key. Do
+                // not overwrite that independent value during compensation.
+                if(localStorage.getItem(key)!==written){incomplete=true;continue;}
+                const oldValue=previous.get(key);
+                if(oldValue===null)localStorage.removeItem(key);
+                else localStorage.setItem(key,oldValue);
+            }catch{incomplete=true;}
         }
+        if(incomplete)throw new Error('backup_rollback_incomplete',{cause:error});
         throw error;
     }
     return 5;

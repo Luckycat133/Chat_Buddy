@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { RotateCcw, Pipette } from 'lucide-react';
@@ -15,15 +15,21 @@ const PRESETS = [
     { id: 'indigo', hex: '#818cf8', labelKey: 'accent_indigo' },
 ];
 
-export default function AccentColorPicker() {
-    const { theme, setAccentColor, resetAccentColor } = useTheme();
+export default function AccentColorPicker({ disabled = false }) {
+    const { theme, themeSnapshot, themeReadFailed, themePreferencePending, setAccentColor, resetAccentColor } = useTheme();
     const { t } = useLanguage();
     const colorInputRef = useRef(null);
+    const opened = useRef(null), queue = useRef(Promise.resolve()), generation = useRef(0);
+    const unavailable = disabled || themeReadFailed;
+    const discard = () => { opened.current=null;queue.current=Promise.resolve(); };
+    const createSession=()=>({snapshot:themeSnapshot,expected:theme.accentColor,token:++generation.current,blocked:false});
+    useLayoutEffect(()=>()=>{opened.current=null;},[]);
 
     const currentColor = theme.accentColor || PRESETS[0].hex;
     const isDefault = !theme.accentColor;
 
     const handlePreset = (preset) => {
+        discard();
         if (preset.id === 'default') {
             resetAccentColor();
         } else {
@@ -31,8 +37,29 @@ export default function AccentColorPicker() {
         }
     };
 
-    const handleCustom = (e) => {
-        setAccentColor(e.target.value);
+    const handleCustom = e => {
+        if(unavailable)return;
+        const value=e.target.value,owner=opened.current||(opened.current=createSession());
+        if(owner.blocked)return;
+        const token=owner.token;
+        // A native picker can emit several changes while still open. Advance
+        // only its acknowledged field receipt. An import, clear, other-tab
+        // color edit or failed write fences the remainder of that old session.
+        queue.current=queue.current.then(async()=>{
+            const current=opened.current;
+            if(current?.token!==token||current.blocked)return;
+            const receipt=await setAccentColor(value,current.snapshot,{accentColor:current.expected});
+            if(opened.current?.token!==token)return;
+            opened.current={...current,expected:receipt?.ok?value:current.expected,blocked:!receipt?.ok};
+        }).catch(()=>{
+            const current=opened.current;
+            if(current?.token===token)opened.current={...current,blocked:true};
+        });
+    };
+    const openCustom = () => {
+        discard();
+        opened.current=createSession();
+        colorInputRef.current?.click();
     };
 
     const isSelected = (preset) => {
@@ -56,7 +83,8 @@ export default function AccentColorPicker() {
                 </div>
                 {!isDefault && (
                     <button
-                        onClick={resetAccentColor}
+                        onClick={() => { discard();resetAccentColor(); }}
+                        disabled={unavailable || themePreferencePending}
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium
                             text-[var(--color-text-muted)] hover:text-[var(--color-text-main)]
                             hover:bg-[var(--color-bg-hover)] transition-all duration-200"
@@ -73,6 +101,8 @@ export default function AccentColorPicker() {
                     <button
                         key={preset.id}
                         onClick={() => handlePreset(preset)}
+                        disabled={unavailable || themePreferencePending}
+                        aria-pressed={isSelected(preset)}
                         className={cn(
                             "w-11 h-11 rounded-full transition-all duration-300 relative",
                             "hover:scale-110 active:scale-95",
@@ -86,7 +116,8 @@ export default function AccentColorPicker() {
 
                 {/* Custom color picker */}
                 <button
-                    onClick={() => colorInputRef.current?.click()}
+                    onClick={openCustom}
+                    disabled={unavailable || themePreferencePending}
                     className={cn(
                         "w-11 h-11 rounded-full transition-all duration-300 relative",
                         "border-2 border-dashed border-[var(--color-border)]",
@@ -105,6 +136,7 @@ export default function AccentColorPicker() {
                     type="color"
                     value={currentColor}
                     onChange={handleCustom}
+                    disabled={unavailable}
                     className="sr-only"
                     aria-label={t('accent_custom')}
                 />

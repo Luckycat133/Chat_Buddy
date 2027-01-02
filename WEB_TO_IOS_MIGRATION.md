@@ -444,3 +444,8 @@ The existing `chat-buddy-friend-data` localStorage record keeps its Web v1/v2 ar
 ### Browser-local sticker preferences
 
 Keep the existing `chat-buddy-stickers` record (`favorites`, `recentlyUsed`, unknown retained fields), common pack/sticker IDs, literal legacy AI pack `ai` and `[STICKER:emoji]` chat marker. Reused recent rows retain their canonical identity; an old missing-ID row may be resolved only by a unique matching catalog emoji within its original pack. Explicit unknown IDs and ambiguous/malformed rows remain raw and exportable. Favorite and recent limits remain 50 and 20 selectable identities. Local sends update recents only after a confirmed local append/save-queue receipt, not on an unknown or rejected send. A subsequent preference write failure does not undo that queued chat message.
+
+
+### Browser UI and portable presentation preferences
+
+The portable preference format stays `chat-buddy.preferences` version 1 with the same six preference values, and the three original Web keys remain `chat-buddy-lang`, `chat-buddy-ai-lang`, and `chat-buddy-theme`. Known legacy plain locale strings are readable without rewriting them; a system UI language remains a device-resolved choice rather than being stored as an explicit language. Partial or malformed presentation values use display defaults without silently rewriting retained Web records. Explicit theme changes patch only their fields and preserve unknown local settings, including old background references. Portable preference import refreshes mounted language and appearance immediately; the existing full Web backup reload recommendation remains for other restored stores. No new account synchronization, archive shape or iOS contract is introduced.

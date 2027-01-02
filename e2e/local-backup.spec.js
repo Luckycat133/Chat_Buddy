@@ -245,6 +245,7 @@ test('round-trips JSON-backed language preferences, exact retained records and o
     await page.evaluate(() => {
         localStorage.setItem('chat-buddy-lang', JSON.stringify('zh'));
         localStorage.setItem('chat-buddy-ai-lang', JSON.stringify('en'));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'chat-buddy-lang' }));
         const open = IDBFactory.prototype.open, close = IDBDatabase.prototype.close;
         const tracked = new WeakSet();
         window.__r22Connections = { opened: [], closed: [] };
@@ -261,8 +262,9 @@ test('round-trips JSON-backed language preferences, exact retained records and o
             return close.call(this);
         };
     });
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     const downloaded = page.waitForEvent('download');
-    await page.getByRole('button', { name: /^Export Data:/ }).click();
+    await page.getByRole('button', { name: /^导出数据:/ }).click();
     const archive = JSON.parse(await readFile(await (await downloaded).path(), 'utf8'));
     const connections = await page.evaluate(() => window.__r22Connections);
     expect(connections.opened).toHaveLength(5);
@@ -276,11 +278,14 @@ test('round-trips JSON-backed language preferences, exact retained records and o
     await page.evaluate(() => {
         localStorage.setItem('chat-buddy-lang', JSON.stringify('en'));
         localStorage.setItem('chat-buddy-ai-lang', JSON.stringify('auto'));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'chat-buddy-lang' }));
     });
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await importFile(page, archive);
-    await expect(message(page)).toContainText('items restored. Reload to apply.');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await expect(message(page)).toContainText('项数据，请刷新页面。');
     expect(await page.evaluate(() => [localStorage.getItem('chat-buddy-lang'), localStorage.getItem('chat-buddy-ai-lang')])).toEqual(['"zh"', '"en"']);
-    await page.getByRole('button', { name: 'Reload Now', exact: false }).click();
+    await page.getByRole('button', { name: '立即刷新', exact: false }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     expect(await inspectStore(page, main)).toContainEqual(oldChat);
     expect(await inspectStore(page, images)).toContainEqual(oldImage);
