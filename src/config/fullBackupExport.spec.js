@@ -86,3 +86,16 @@ it('an explicitly partial snapshot omits a failed store rather than exporting em
     expect(click).not.toHaveBeenCalled();
     localStorage.clear();
 });
+
+it('includes a legacy-only bookmark shelf in the canonical Web v2 key without mutating its bytes', async () => {
+    localStorage.clear();
+    const saved = [{ messageId: 'old-id', chatId: 'old-chat', content: 'saved' }];
+    const raw = JSON.stringify(saved, null, 2);
+    localStorage.setItem('message-bookmarks', raw);
+    openDatabase.mockImplementation(async schema => openedStore(schema, []));
+    const backup = await buildWebV2Backup();
+    expect(backup.localStorage['chat-buddy:message-bookmarks']).toEqual(saved);
+    expect(localStorage.getItem('message-bookmarks')).toBe(raw);
+    expect(localStorage.getItem('chat-buddy:message-bookmarks')).toBeNull();
+    localStorage.clear();
+});

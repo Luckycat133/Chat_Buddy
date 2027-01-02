@@ -199,3 +199,43 @@ it('R28 background decay does not silently forget records belonging to a charact
     await f.memory.applyDecay();
     expect(f.rows()).toEqual([old]);
 });
+
+it('R29 no-consent startup decay does not open a database or reserve a mutation lock', async () => {
+    localStorage.clear();
+    const f = fixture([{ ...row, lastRecalledAt: 1 }]);
+    await f.memory.applyDecay();
+    expect(f.memory.init).not.toHaveBeenCalled();
+    expect(f.db.transaction).not.toHaveBeenCalled();
+});
+
+it('R29 fresh opted-in memories use only an indexed read, not a competing startup write lock', async () => {
+    localStorage.clear();
+    await setMemoryConsent('actor-a', true);
+    const f = fixture([row, { ...row, id: 'unconsented', characterId: 'actor-b', lastRecalledAt: 1 }]);
+    await withLocalBackupOperation(() => f.memory.applyDecay());
+    expect(f.db.transaction).toHaveBeenCalledExactlyOnceWith('memories', 'readonly');
+    expect(f.requests.map(request => request.name)).toEqual(['index.getAll']);
+    expect(f.rows()).toHaveLength(2);
+});
+
+it('R29 an actually due decay rechecks the current consent epoch after its read-only candidate scan', async () => {
+    localStorage.clear();
+    await setMemoryConsent('actor-a', true);
+    const old = { ...row, lastRecalledAt: 1, importance: 1 };
+    const f = fixture([old], { afterRequest(name, mode) {
+        if (name === 'index.getAll' && mode === 'readonly') rotateMemoryConsent('actor-a');
+    } });
+    await f.memory.applyDecay();
+    expect(f.rows()).toEqual([old]);
+});
+
+it('R29 a due opted-in record still receives a real write receipt while another role is untouched', async () => {
+    localStorage.clear();
+    await setMemoryConsent('actor-a', true);
+    const old = { ...row, lastRecalledAt: 1, importance: 1 };
+    const other = { ...old, id: 'other', characterId: 'actor-b' };
+    const f = fixture([old, other]);
+    await f.memory.applyDecay();
+    expect(f.db.transaction.mock.calls.map(call => call[1])).toEqual(['readonly', 'readwrite']);
+    expect(f.rows()).toEqual([{ ...old, isForgotten: true }, other]);
+});

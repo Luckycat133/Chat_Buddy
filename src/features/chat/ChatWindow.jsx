@@ -5,7 +5,8 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useDocuments } from '../../context/DocumentContext';
 import { useSocial } from '../../context/SocialContext';
 import { formatFileSize } from '../../utils/fileUtils';
-import { getBookmarks } from './services/BookmarkService';
+import useBookmarkCollection from './hooks/useBookmarkCollection';
+import { resolveHistoryMessage } from '../../core/chat/MessageHistory';
 import { getDirectPeerId, isTaskParticipant } from '../../core/chat/ChatNormalizer';
 
 // Sub-components (always loaded)
@@ -76,6 +77,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
 
     // T07: Bookmark states
     const [showBookmarkPanel, setShowBookmarkPanel] = useState(false);
+    const [bookmarks, refreshBookmarks] = useBookmarkCollection();
 
     // T07: Export modal state
     const [showExportModal, setShowExportModal] = useState(false);
@@ -191,32 +193,28 @@ function ChatWindowSession({ id, assistantUnavailable }) {
         setShowPoll(false);
     }, [chat, updateChat, sendMessage]);
 
-    const handleBookmark = useCallback((messageId, shouldBookmark) => {
-        if (!chat?.id) return;
-        const result = shouldBookmark ? bookmarkMessage(chat.id, messageId) : unbookmarkMessage(messageId);
-        if (result.error) {
-            showToast(t('bookmark_update_failed'));
-        } else if (shouldBookmark) {
-            showToast(result.success ? t('message_bookmarked') : t('already_bookmarked'));
-        } else if (result.success) {
-            showToast(t('bookmark_removed'));
-        }
-    }, [chat, bookmarkMessage, unbookmarkMessage, showToast, t]);
+    const handleBookmark = useCallback(async (messageId, shouldBookmark) => {
+        if (!chat?.id || !chatsHydrated) { showToast(t('history_unavailable')); return; }
+        try {
+            const result = await (shouldBookmark ? bookmarkMessage(chat.id, messageId) : unbookmarkMessage(messageId, chat.id));
+            if (!fileSessionActive.current) return;
+            if (!result || result.error) showToast(t('bookmark_update_failed'));
+            else if (shouldBookmark) showToast(result.success ? t('message_bookmarked') : t('already_bookmarked'));
+            else if (result.success) showToast(t('bookmark_removed'));
+        } catch { if (fileSessionActive.current) showToast(t('bookmark_update_failed')); }
+    }, [chat, chatsHydrated, bookmarkMessage, unbookmarkMessage, showToast, t]);
 
     const navigateToMessage = useCallback((chatId, messageId) => {
-        if (!chatId || !messageId) return;
+        if (!chatsHydrated || !resolveHistoryMessage(chats, chatId, messageId)) return false;
         if (chatId !== chat?.id) {
             navigate(`/chat/${chatId}`, {
                 state: { targetMessageId: messageId }
             });
-            return;
+            return true;
         }
         setManuallyFocusedMessageId(messageId);
-    }, [chat?.id, navigate]);
-
-    const handleNavigateToBookmark = useCallback((chatId, messageId) => {
-        navigateToMessage(chatId, messageId);
-    }, [navigateToMessage]);
+        return true;
+    }, [chat?.id, chats, chatsHydrated, navigate]);
 
     const handleFocusHandled = useCallback(() => {
         setManuallyFocusedMessageId(null);
@@ -265,7 +263,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
     // Derived state: recompute when chat changes (avoids setState-in-effect pattern).
     const derivedBookmarkedIds = (() => {
         if (!chat?.id) return new Set();
-        const ids = getBookmarks()
+        const ids = (bookmarks || [])
             .filter((bookmark) => bookmark.chatId === chat.id)
             .map((bookmark) => bookmark.messageId);
         return new Set(ids);
@@ -302,8 +300,11 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                 typingIndicators={typingIndicators}
                 presenceMap={presenceMap}
                 onOpenBackground={() => setShowBackgroundSettings(true)}
-                onOpenExport={() => setShowExportModal(true)}
-                onOpenBookmarks={() => setShowBookmarkPanel(true)}
+                onOpenExport={() => {
+                    if (chatsHydrated) setShowExportModal(true);
+                    else showToast(t('history_unavailable'));
+                }}
+                onOpenBookmarks={() => { refreshBookmarks(); setShowBookmarkPanel(true); }}
             />
 
             <MessageTimeline
@@ -512,7 +513,10 @@ function ChatWindowSession({ id, assistantUnavailable }) {
                     <BookmarkPanel
                         isOpen={showBookmarkPanel}
                         onClose={() => setShowBookmarkPanel(false)}
-                        onNavigateToMessage={handleNavigateToBookmark}
+                        onNavigateToMessage={navigateToMessage}
+                        bookmarks={bookmarks}
+                        chats={chats}
+                        chatsHydrated={chatsHydrated}
                         personas={personas}
                     />
                 </Suspense>
@@ -522,7 +526,7 @@ function ChatWindowSession({ id, assistantUnavailable }) {
             {showExportModal && (
                 <Suspense fallback={<ModalLoadingFallback />}>
                     <ExportModal
-                        chat={chat}
+                        chat={chatsHydrated ? chat : null}
                         personas={personas}
                         onClose={() => setShowExportModal(false)}
                     />

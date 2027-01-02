@@ -768,6 +768,60 @@ generator/push ports and checks message commit before push, exact identity,
 expiry and revoked contact. This does not enable production generation or
 claim real push delivery.
 
+### Local message search, bookmarks and transcript export
+
+The background migration stage needs a mutation permit only when actual inline
+background bytes require migration (the old hint alone is not work or
+authority). Optional local memory decay returns before opening the database
+when there is no explicit valid device consent. With consent, a native
+indexed read-only pass identifies actually due scopes; only a coordinated,
+epoch-checked read/write transaction can soft-forget them. Thus fresh local
+memories and no-op migration do not compete for the exclusive backup permit.
+Real destructive imports/clears and genuinely active mutations still refuse
+a conflict immediately, without queued or automatic retry. The ordinary
+Chromium import fixtures check that the native maintenance lock has no held
+or pending requests before submitting the single operation; explicit shared
+and exclusive lock-contention tests bypass that readiness check and retain
+the original busy assertion and explicit retry after release.
+
+The existing chat-header search, Settings global search and Ctrl/Cmd+K
+use the same local history text projection. It searches only hydrated
+browser-local chats, not hosted conversations. Trimmed keywords select
+settled, non-recalled messages by their exact conversation/message pair.
+The media filters can browse without keywords; image/sticker payloads and
+generated file bytes are never inserted into search previews. Generated
+file names and visible descriptions are searchable. The list is capped at
+50 recent matches, shows bounded excerpts near the keyword, and never offers
+an old result while the next debounced query is pending. Selection owns its
+navigation; cancelling a search must not replace a selected other-chat route.
+
+The bookmark shelf preserves its existing localStorage representation. New
+actual browser edits serialize against cooperating tabs via the Web Locks
+bookmark lock and share the existing backup-maintenance permit; failed reads
+or writes are not empty shelves or successful edits. Without Web Locks only
+the same-tab queue is guaranteed. The separate saved copy remains in the
+legacy migration archive until the user removes it, but the shelf resolves a
+unique source against the loaded local history (one indexed pass per referenced
+conversation, not a fresh scan per saved bookmark) before displaying a preview or
+offering "View Message". Missing or recalled sources remain removable and
+are not silently retargeted. Storage/focus and direct mutation notifications
+refresh an open shelf; this is not live cross-tab synchronization of the
+entire local chat engine. As for other Web restore operations, close other
+tabs and reload to use restored chat records.
+
+Chat-header TXT/HTML/JSON downloads use the same settled-message set and the
+current local display name. A recalled row becomes a bodyless tombstone, and
+transient stream/error/tool status rows are not transcript entries. Human
+readable formats use descriptions rather than attachment bytes; transcript
+JSON retains complete settled message fields. The UI identifies this as a
+transcript and points to Settings for the original Web v2 storage archive.
+An export begins directly on the user's action, not a delayed timeout that
+can outlive a closed dialog. The default and cloud-flag Chromium CI runs
+exercise local synthetic route/focus, attachment browsing, concurrent native
+Web Lock bookmark commands, downloaded contents, and historical backup
+alias/clear round trips; they do not access real hosted data or certify
+native iOS import.
+
 ### Cloud landing conversation catalog (Web)
 
 The production `/chats` cloud route uses the scoped conversation catalog

@@ -109,6 +109,30 @@ imported fact or a persona capability. The Web reader only learns from
 future explicitly opted-in sends; a retry or historical restore never
 re-extracts older messages. Native iOS import/runtime has not been verified.
 
+**Local message history and bookmarks:** the browser transcript/search views
+are projections of the currently hydrated local chat records, not a hosted
+inbox or an additional data store. A bookmark uses the pair
+`(chatId, messageId)`; an imported message ID alone is not globally unique.
+The retained Web bookmark records remain under
+`chat-buddy:message-bookmarks`, with the older `message-bookmarks` alias
+admitted only when the canonical key is absent. A full export carries the
+effective legacy shelf using the canonical key; import recognizes that one
+historical alias and gives an explicit canonical value (including `[]`)
+precedence. Raw old bookmark records remain portable and explicitly
+removable even when their original message is recalled, missing, or
+ambiguous; the Web panel does not display their stale copy as a current
+message or navigate to a different chat. Clear-app-data owns both known keys.
+
+The chat-header TXT/HTML/JSON download is a *transcript*, separate from the
+full v1/v2 migration archive. It contains settled messages and recall
+tombstones but not temporary stream, error or tool-status rows. TXT/HTML
+describe attachments; transcript JSON retains settled message and generated
+file fields. The Settings full Web archive retains the original storage
+records, including legacy bookmark snapshots and runtime history as stored.
+Use that full archive for native migration; a transcript is not an import
+contract and does not certify native import. No archive version, database
+schema, cloud scope or iOS wire format changes.
+
 **Web restore semantics:** Web v2 continues to carry parsed localStorage values
 and explicit database/store maps. An omitted store is not an instruction to
 delete it; an explicitly empty store is. The current Web importer restores JSON

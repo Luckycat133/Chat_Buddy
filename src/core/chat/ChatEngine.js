@@ -512,8 +512,8 @@ export class ChatEngine {
         return { success, isBookmarked: true };
     }
 
-    unbookmarkMessage(messageId) {
-        const success = removeBookmark(messageId);
+    unbookmarkMessage(messageId, chatId) {
+        const success = removeBookmark(messageId, chatId);
         if (success === null) return { success: false, error: 'bookmark_storage_error' };
         return { success, isBookmarked: false };
     }
@@ -522,8 +522,8 @@ export class ChatEngine {
         return getBookmarks();
     }
 
-    isMessageBookmarked(messageId) {
-        return isBookmarked(messageId);
+    isMessageBookmarked(messageId, chatId) {
+        return isBookmarked(messageId, chatId);
     }
 
     markMessagesAsRead(chatId, readerId = 'user-me') {

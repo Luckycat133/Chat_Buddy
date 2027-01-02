@@ -316,6 +316,13 @@ describe('downloadFile', () => {
         expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
         expect(removeChild).toHaveBeenCalledWith(capturedLink);
     });
+
+    it('cleans the URL and detached link if the explicit download click fails', () => {
+        click.mockImplementationOnce(() => { throw new Error('synthetic click failure'); });
+        expect(() => downloadFile('payload', 'log.txt')).toThrow('synthetic click failure');
+        expect(removeChild).toHaveBeenCalledWith(capturedLink);
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
+    });
 });
 
 describe('exportChat', () => {
@@ -384,5 +391,35 @@ describe('exportChat', () => {
 
     it('throws when the requested format is not supported', () => {
         expect(() => exportChat(baseChat(), personas, 'pdf')).toThrow(/Unsupported export format/);
+    });
+});
+describe('conversation transcript projection', () => {
+    const chat = baseChat({
+        messages: [
+            { id: 'sent', senderId: CURRENT_USER, content: 'Visible note', timestamp: '2024-05-01T10:00:00Z',
+                generatedFiles: [{ filename: 'review.txt', content: 'fixture file data' }] },
+            { id: 'recalled', senderId: PEER_A, content: 'Retracted old text', recalled: true, timestamp: '2024-05-01T10:01:00Z',
+                generatedFiles: [{ filename: 'retracted.txt', content: 'Retracted attachment' }] },
+            { id: 'draft', senderId: PEER_A, type: 'ai_stream', content: 'Unfinished preview' },
+            { id: 'error', senderId: PEER_A, type: 'ai_error', content: 'Runtime failure card' },
+            { id: 'tool', senderId: PEER_A, type: 'tool_event', content: 'Runtime status card' },
+        ],
+    });
+
+    it('exports the same transcript rows in JSON/TXT/HTML without invisible or transient content', () => {
+        const json = exportAsJSON(chat, personas, 'Robert');
+        const parsed = JSON.parse(json);
+        expect(parsed.exportInfo.totalMessages).toBe(2);
+        expect(parsed.exportInfo.participants[0].name).toBe('Robert');
+        expect(parsed.chat.messages).toMatchObject([
+            { id: 'sent', senderName: 'Robert', content: 'Visible note', generatedFiles: [{ filename: 'review.txt', content: 'fixture file data' }] },
+            { id: 'recalled', senderName: 'Alpha', recalled: true, content: '' },
+        ]);
+        for (const result of [json, exportAsTXT(chat, personas, 'Robert'), exportAsHTML(chat, personas, 'Robert')]) {
+            expect(result).not.toMatch(/Retracted old text|Retracted attachment|Unfinished preview|Runtime failure card|Runtime status card/);
+            expect(result).toContain('Visible note');
+        }
+        expect(exportAsTXT(chat, personas, 'Robert')).toContain('Total Messages: 2');
+        expect(exportAsHTML(chat, personas, 'Robert')).toContain('Total Messages:</strong> 2');
     });
 });

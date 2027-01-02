@@ -3,6 +3,7 @@ import { chatEngine } from '../../../core/chat/ChatEngine';
 import { getAllPersonas } from '../../../data/personas';
 import { memoryStore } from '../../../core/memory/MemoryStore';
 import { agentStore } from '../../../core/agents/AgentStore';
+import { withBookmarkMutation } from '../services/bookmarkAuthority';
 import { projectAgentCatalog } from '../../../core/agents/agentRecords';
 import { AGENT_CHANGE_EVENT, AGENT_CHANGE_CHANNEL, AGENT_CHANGE_SOURCE, LOCAL_CUSTOM_PERSONAS_KEY } from '../../../core/agents/agentAuthority';
 
@@ -183,10 +184,14 @@ export function useChatService() {
     const clearChatMessages = useCallback((chatId) => chatEngine.clearChatMessages(chatId), []);
     const pinMessage = useCallback((chatId, msgId, isPinned) => chatEngine.pinMessage(chatId, msgId, isPinned), []);
     const votePoll = useCallback((chatId, pollId, optionId, action) => chatEngine.votePoll(chatId, pollId, optionId, action), []);
-    const bookmarkMessage = useCallback((chatId, msgId) => chatEngine.bookmarkMessage(chatId, msgId), []);
-    const unbookmarkMessage = useCallback((msgId) => chatEngine.unbookmarkMessage(msgId), []);
+    const bookmarkMessage = useCallback((chatId, msgId) =>
+        // Validate against the live engine after admission, not the menu's
+        // potentially stale selected-message object.
+        withBookmarkMutation(() => chatEngine.bookmarkMessage(chatId, msgId)).catch(() => ({ success: false, error: 'bookmark_storage_error' })), []);
+    const unbookmarkMessage = useCallback((msgId, chatId) =>
+        withBookmarkMutation(() => chatEngine.unbookmarkMessage(msgId, chatId)).catch(() => ({ success: false, error: 'bookmark_storage_error' })), []);
     const getBookmarkedMessages = useCallback(() => chatEngine.getBookmarkedMessages(), []);
-    const isMessageBookmarked = useCallback((msgId) => chatEngine.isMessageBookmarked(msgId), []);
+    const isMessageBookmarked = useCallback((msgId, chatId) => chatEngine.isMessageBookmarked(msgId, chatId), []);
     const markMessagesAsRead = useCallback((chatId, readerId) => chatEngine.markMessagesAsRead(chatId, readerId), []);
     const getMessageReadStatus = useCallback((msgId, chatId) => chatEngine.getMessageReadStatus(msgId, chatId), []);
     const retryAIResponse = useCallback((chatId, errorMessageId) => chatEngine.retryAIResponse(chatId, errorMessageId), []);

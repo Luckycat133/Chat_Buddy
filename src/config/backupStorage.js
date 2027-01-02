@@ -8,6 +8,7 @@ import { notifyMemoryChanged } from '../core/memory/memoryAuthority.js';
 import { isMemoryConsentKey, rotateAllMemoryConsents, rotateMemoryConsent } from '../core/memory/memoryConsent.js';
 import { clearBackupStore, createRollbackBudget, openBackupStore, readBackupStore, replaceBackupStore, rollbackBackupStore, withLocalBackupOperation } from './localBackupStore.js';
 import { importPortablePreferences } from './portablePreferences';
+import { BOOKMARKS_KEY, LEGACY_BOOKMARKS_KEY, notifyBookmarksChanged } from '../features/chat/services/bookmarkAuthority.js';
 import { INDEXED_DB_SCHEMAS } from './indexedDbSchemas.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
@@ -146,10 +147,14 @@ function validateBackupPayload(data) {
 
     const localStorageData = {};
     for (const [key, value] of Object.entries(rawLocalStorage)) {
-        if (!isAllowedStorageKey(key)) throw new Error(`invalid_backup_key:${key}`);
+        // One precisely known historical bookmark alias is readable. The
+        // canonical key, even an empty shelf, takes precedence when both exist.
+        if (key === LEGACY_BOOKMARKS_KEY && Object.hasOwn(rawLocalStorage, BOOKMARKS_KEY)) continue;
+        const destination = key === LEGACY_BOOKMARKS_KEY ? BOOKMARKS_KEY : key;
+        if (!isAllowedStorageKey(destination)) throw new Error(`invalid_backup_key:${key}`);
         // A portable archive never grants this browser consent to remember.
-        if (isMemoryConsentKey(key)) continue;
-        localStorageData[key] = sanitizeBackupValue(key, value);
+        if (isMemoryConsentKey(destination)) continue;
+        localStorageData[destination] = sanitizeBackupValue(destination, value);
     }
 
     const indexedDBData = isV2 && Object.hasOwn(data, 'indexedDB') ? data.indexedDB : {};
@@ -195,6 +200,13 @@ function getLocalStorageBackupData() {
         const raw = localStorage.getItem(key);
         if (raw !== null) backup[key] = parseBackupValue(raw);
     }
+    // Older builds stored a bookmark shelf outside the normal app prefix.
+    // Export that effective fallback under its existing canonical key, but
+    // never replace/shadow the historical bytes just to create an archive.
+    if (!Object.hasOwn(backup, BOOKMARKS_KEY)) {
+        const raw = localStorage.getItem(LEGACY_BOOKMARKS_KEY);
+        if (raw !== null) backup[BOOKMARKS_KEY] = parseBackupValue(raw);
+    }
     return backup;
 }
 
@@ -217,11 +229,11 @@ export function clearAllAppData(onClearSession) {
         started = true;
         // Clearing is deliberately best-effort. Unlike restore, never undo a
         // successful deletion when an independently owned store is inaccessible.
-        let incomplete = false, legacyDocumentRemovalFailed = false;
+        let incomplete = false, legacyDocumentRemovalFailed = false, legacyBookmarkRemovalFailed = false;
         const failedLegacyBackgrounds = new Set();
         try { resetImportSession(onClearSession); } catch { incomplete = true; }
         try { rotateAllMemoryConsents({ disable: true }); } catch { incomplete = true; }
-        const keysToRemove = new Set(['chat-buddy-chats', DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY]);
+        const keysToRemove = new Set(['chat-buddy-chats', DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, LEGACY_BOOKMARKS_KEY, BOOKMARKS_KEY]);
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const key = localStorage.key(i);
@@ -232,6 +244,7 @@ export function clearAllAppData(onClearSession) {
             try { localStorage.removeItem(key); } catch {
                 incomplete = true;
                 if (key === DOCUMENTS_KEY || key === DOCUMENT_INDEX_KEY) legacyDocumentRemovalFailed = true;
+                if (key === LEGACY_BOOKMARKS_KEY) legacyBookmarkRemovalFailed = true;
                 if (key === LEGACY_GLOBAL_BACKGROUND_KEY || key === LEGACY_CHAT_BACKGROUNDS_KEY) failedLegacyBackgrounds.add(key);
             }
         }
@@ -243,6 +256,11 @@ export function clearAllAppData(onClearSession) {
                 if (key === LEGACY_GLOBAL_BACKGROUND_KEY) localStorage.setItem(GLOBAL_BACKGROUND_KEY, 'null');
                 else localStorage.setItem(CHAT_BACKGROUNDS_KEY, '{}');
             } catch { incomplete = true; }
+        }
+        if (legacyBookmarkRemovalFailed) {
+            // A denied legacy removal is reported as incomplete, but cannot
+            // resurrect bookmarks via the just-cleared canonical fallback.
+            try { localStorage.setItem(BOOKMARKS_KEY, '[]'); } catch { incomplete = true; }
         }
         try {
             if (isBrowserIndexedDBAvailable()) {
@@ -257,7 +275,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); } });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -412,7 +430,7 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false;
+    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') return importPortablePreferences(data);
@@ -424,6 +442,7 @@ export function importData(file, onImportSessionReset) {
         touchesAgents = Array.isArray(indexedDBData?.[agentStoreSchema.dbName]?.[agentStoreSchema.storeName]) ||
             Object.hasOwn(localStorageData, LOCAL_CUSTOM_PERSONAS_KEY);
         touchesMemories = Array.isArray(indexedDBData?.[memoryStoreSchema.dbName]?.[memoryStoreSchema.storeName]);
+        touchesBookmarks = Object.hasOwn(localStorageData, BOOKMARKS_KEY);
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); });
 }

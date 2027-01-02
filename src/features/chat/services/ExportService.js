@@ -5,6 +5,19 @@
  * Supports TXT, JSON, and HTML export formats
  */
 
+import { describeHistoryMessage, historyChatName, historySenderName, transcriptMessages } from '../../../core/chat/MessageHistory';
+
+const exportLabels = language => language === 'zh' ? {
+    chat: '聊天记录', date: '导出日期', participants: '参与者', total: '消息数量', end: '导出结束', footer: '来自 Chat Buddy',
+} : {
+    chat: 'Chat Export', date: 'Export Date', participants: 'Participants', total: 'Total Messages', end: 'End of Export', footer: 'Exported from Chat Buddy',
+};
+
+const dateLabel = (value, language) => {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US') : '';
+};
+
 /**
  * Export chat history as TXT format
  * @param {Object} chat - Chat object with messages
@@ -12,33 +25,28 @@
  * @param {string} currentUserName - Current user's name
  * @returns {string} TXT content
  */
-export function exportAsTXT(chat, personas, currentUserName = 'You') {
-    const getSenderName = (senderId) => {
-        if (senderId === 'user-me') return currentUserName;
-        const persona = personas.find(p => p.id === senderId);
-        return persona?.name || 'Unknown';
-    };
-
-    const formatDate = (isoString) => {
-        const date = new Date(isoString);
-        return date.toLocaleString('zh-CN');
-    };
+export function exportAsTXT(chat, personas, currentUserName = 'You', language = 'en') {
+    const getSenderName = senderId => historySenderName(senderId, personas, currentUserName, language);
+    const messages = transcriptMessages(chat);
+    const participants = Array.isArray(chat.participants) ? chat.participants : [];
+    const name = historyChatName(chat, personas, language);
+    const labels = exportLabels(language);
 
     let content = `========================================\n`;
-    content += `Chat Export: ${chat.name}\n`;
-    content += `Export Date: ${new Date().toLocaleString()}\n`;
-    content += `Participants: ${chat.participants.map(getSenderName).join(', ')}\n`;
-    content += `Total Messages: ${chat.messages.length}\n`;
+    content += `${labels.chat}: ${name}\n`;
+    content += `${labels.date}: ${dateLabel(Date.now(), language)}\n`;
+    content += `${labels.participants}: ${participants.map(getSenderName).join(', ')}\n`;
+    content += `${labels.total}: ${messages.length}\n`;
     content += `========================================\n\n`;
 
-    chat.messages.forEach(msg => {
+    messages.forEach(msg => {
         const sender = getSenderName(msg.senderId);
-        const time = formatDate(msg.timestamp);
-        content += `[${time}] ${sender}:\n${msg.content}\n\n`;
+        const time = dateLabel(msg.timestamp, language);
+        content += `[${time}] ${sender}:\n${describeHistoryMessage(msg, language, chat).text}\n\n`;
     });
 
     content += `========================================\n`;
-    content += `End of Export\n`;
+    content += `${labels.end}\n`;
     content += `========================================\n`;
 
     return content;
@@ -50,29 +58,28 @@ export function exportAsTXT(chat, personas, currentUserName = 'You') {
  * @param {Array} personas - List of personas for name resolution
  * @returns {string} JSON content
  */
-export function exportAsJSON(chat, personas) {
-    const getSenderName = (senderId) => {
-        if (senderId === 'user-me') return 'You';
-        const persona = personas.find(p => p.id === senderId);
-        return persona?.name || 'Unknown';
-    };
+export function exportAsJSON(chat, personas, currentUserName = 'You', language = 'en') {
+    const getSenderName = senderId => historySenderName(senderId, personas, currentUserName, language);
+    const messages = transcriptMessages(chat);
+    const participants = Array.isArray(chat.participants) ? chat.participants : [];
+    const name = historyChatName(chat, personas, language);
 
     const exportData = {
         exportInfo: {
-            chatName: chat.name,
+            chatName: name,
             exportDate: new Date().toISOString(),
-            totalMessages: chat.messages.length,
-            participants: chat.participants.map(p => ({
+            totalMessages: messages.length,
+            participants: participants.map(p => ({
                 id: p,
                 name: getSenderName(p)
             }))
         },
         chat: {
             id: chat.id,
-            name: chat.name,
+            name,
             createdAt: chat.createdAt,
-            participants: chat.participants,
-            messages: chat.messages.map(msg => ({
+            participants,
+            messages: messages.map(msg => ({
                 ...msg,
                 senderName: getSenderName(msg.senderId)
             }))
@@ -89,22 +96,16 @@ export function exportAsJSON(chat, personas) {
  * @param {string} currentUserName - Current user's name
  * @returns {string} HTML content
  */
-export function exportAsHTML(chat, personas, currentUserName = 'You') {
-    const getSenderName = (senderId) => {
-        if (senderId === 'user-me') return currentUserName;
-        const persona = personas.find(p => p.id === senderId);
-        return persona?.name || 'Unknown';
-    };
-
+export function exportAsHTML(chat, personas, currentUserName = 'You', language = 'en') {
+    const getSenderName = senderId => historySenderName(senderId, personas, currentUserName, language);
+    const messages = transcriptMessages(chat);
+    const participants = Array.isArray(chat.participants) ? chat.participants : [];
+    const name = historyChatName(chat, personas, language);
+    const labels = exportLabels(language);
     const getAvatar = (senderId) => {
         if (senderId === 'user-me') return '';
         const persona = personas.find(p => p.id === senderId);
         return persona?.avatar || '';
-    };
-
-    const formatDate = (isoString) => {
-        const date = new Date(isoString);
-        return date.toLocaleString('zh-CN');
     };
 
     const escapeHTML = (str) => {
@@ -124,15 +125,15 @@ export function exportAsHTML(chat, personas, currentUserName = 'You') {
         return '';
     };
 
-    let messagesHTML = chat.messages.map(msg => {
+    const messagesHTML = messages.map(msg => {
         const isMe = msg.senderId === 'user-me';
         const sender = getSenderName(msg.senderId);
         const avatar = getAvatar(msg.senderId);
         const safeSender = escapeHTML(sender);
         const safeAvatar = sanitizeAvatarUrl(avatar);
         const avatarPlaceholder = escapeHTML(sender?.charAt(0) || '?');
-        const time = formatDate(msg.timestamp);
-        const content = escapeHTML(msg.content).replace(/\n/g, '<br>');
+        const time = dateLabel(msg.timestamp, language);
+        const content = escapeHTML(describeHistoryMessage(msg, language, chat).text).replace(/\n/g, '<br>');
 
         return `
         <div class="message ${isMe ? 'message-me' : 'message-other'}">
@@ -150,11 +151,11 @@ export function exportAsHTML(chat, personas, currentUserName = 'You') {
     }).join('');
 
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${language === 'zh' ? 'zh' : 'en'}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chat Export - ${escapeHTML(chat.name)}</title>
+    <title>${labels.chat} - ${escapeHTML(name)}</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -266,18 +267,18 @@ export function exportAsHTML(chat, personas, currentUserName = 'You') {
 <body>
     <div class="container">
         <div class="header">
-            <h1>${escapeHTML(chat.name)}</h1>
-            <p>Exported on ${new Date().toLocaleString()}</p>
+            <h1>${escapeHTML(name)}</h1>
+            <p>${language === 'zh' ? labels.date : 'Exported on'} ${dateLabel(Date.now(), language)}</p>
         </div>
         <div class="chat-info">
-            <p><strong>Participants:</strong> ${chat.participants.map((pid) => escapeHTML(getSenderName(pid))).join(', ')}</p>
-            <p><strong>Total Messages:</strong> ${chat.messages.length}</p>
+            <p><strong>${labels.participants}:</strong> ${participants.map((pid) => escapeHTML(getSenderName(pid))).join(', ')}</p>
+            <p><strong>${labels.total}:</strong> ${messages.length}</p>
         </div>
         <div class="messages">
             ${messagesHTML}
         </div>
         <div class="footer">
-            Exported from Chat Buddy
+            ${labels.footer}
         </div>
     </div>
 </body>
@@ -293,13 +294,18 @@ export function exportAsHTML(chat, personas, currentUserName = 'You') {
 export function downloadFile(content, filename, mimeType = 'text/plain') {
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    let link, attached = false;
+    try {
+        link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        attached = true;
+        link.click();
+    } finally {
+        try { if (attached) document.body.removeChild(link); }
+        finally { URL.revokeObjectURL(url); }
+    }
 }
 
 /**
@@ -309,28 +315,28 @@ export function downloadFile(content, filename, mimeType = 'text/plain') {
  * @param {string} format - Export format (txt, json, html)
  * @param {string} currentUserName - Current user's name
  */
-export function exportChat(chat, personas, format = 'txt', currentUserName = 'You') {
+export function exportChat(chat, personas, format = 'txt', currentUserName = 'You', language = 'en') {
     const timestamp = new Date().toISOString().slice(0, 10);
-    const safeChatName = chat.name.replace(/[^a-z0-9\u4e00-\u9fa5]/gi, '_');
+    const safeChatName = historyChatName(chat, personas, language).replace(/[^a-z0-9\u4e00-\u9fa5]/gi, '_');
 
     switch (format.toLowerCase()) {
         case 'txt':
             downloadFile(
-                exportAsTXT(chat, personas, currentUserName),
+                exportAsTXT(chat, personas, currentUserName, language),
                 `${safeChatName}_${timestamp}.txt`,
                 'text/plain;charset=utf-8'
             );
             break;
         case 'json':
             downloadFile(
-                exportAsJSON(chat, personas),
+                exportAsJSON(chat, personas, currentUserName, language),
                 `${safeChatName}_${timestamp}.json`,
                 'application/json;charset=utf-8'
             );
             break;
         case 'html':
             downloadFile(
-                exportAsHTML(chat, personas, currentUserName),
+                exportAsHTML(chat, personas, currentUserName, language),
                 `${safeChatName}_${timestamp}.html`,
                 'text/html;charset=utf-8'
             );

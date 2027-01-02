@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { expectLocalDataReady } from './helpers/local-data-readiness.js';
 
 test.use({ serviceWorkers: 'block' });
 const dbName = 'chat-buddy-memories', storeName = 'memories';
@@ -77,6 +78,9 @@ async function optIn(page) {
     // The controlled checkbox changes only after async native guard/receipt.
     await checkbox.click(); await expect(checkbox).toBeChecked();
     await expect(panel.getByRole('checkbox', { name: 'Allow other authorized characters to request these memories' })).not.toBeChecked();
+    // Consent publication also refreshes the management read. Do not race
+    // that genuine shared lock when the next step is an exclusive restore.
+    await expect(panel.getByTitle('Refresh')).toBeEnabled();
     return panel;
 }
 async function lateAbort(page, method) {
@@ -94,6 +98,7 @@ async function releaseAbort(page, method) {
     await page.evaluate(method => { IDBObjectStore.prototype[method] = window.__r28Method; delete window.__r28Method; }, method);
 }
 async function importRows(page, memories, local = {}) {
+    await expectLocalDataReady(page);
     await page.locator('input[type=file][accept=".json"]').setInputFiles({
         name: 'r28-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(archive(memories, local))),
     });

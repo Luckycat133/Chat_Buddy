@@ -1,5 +1,6 @@
 import { getDirectPeerId, getChatActivityTimestamp, isTaskParticipant } from './ChatNormalizer';
 import { deriveChatTitle } from './ChatAIOperator';
+import { resolveHistoryMessage } from './MessageHistory';
 
 function buildCompositeTurnKey(chatId, aiId) {
     const chatPart = String(chatId ?? '');
@@ -323,12 +324,9 @@ export function resolveBookmarkRecord(
     messageId,
     currentUserId = 'user-me'
 ) {
-    const chat = chats.find((c) => c.id === chatId);
-    if (!chat) return { ok: false, error: 'Chat not found' };
-
-    const message = chat.messages.find((m) => m.id === messageId);
-    if (!message) return { ok: false, error: 'Message not found' };
-
+    const resolved = resolveHistoryMessage(chats, chatId, messageId);
+    if (!resolved) return { ok: false, error: chats.some(c => c?.id === chatId) ? 'Message not found' : 'Chat not found' };
+    const { chat, message } = resolved;
     const sender = personas.find((p) => p.id === message.senderId);
     const senderName = message.senderId === currentUserId ? 'You' : (sender?.name || 'Unknown');
     return {

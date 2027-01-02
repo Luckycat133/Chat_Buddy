@@ -63,11 +63,13 @@ class ImageStorageService {
     async migrateFromLocalStorage() {
         let changed = false;
         try {
-            // Cheap normal path, but the hint is never consulted alone: an
-            // explicit restore may have added new inline bytes.
+            // The actual configuration, not the historical hint, determines
+            // whether migration has work. A normal startup with no inline
+            // bytes must not acquire a maintenance mutation permit merely
+            // to create an optional hint or compete with a user's import.
             const initialGlobal = readBackgroundRecord(GLOBAL_BACKGROUND_KEY, null);
             const initialChats = readBackgroundRecord(CHAT_BACKGROUNDS_KEY, {});
-            if (localStorage.getItem(BACKGROUND_MIGRATION_HINT) === '1' && !isCustomInline(initialGlobal) &&
+            if (!isCustomInline(initialGlobal) &&
                 !Object.values(initialChats).some(isCustomInline)) return { ok: true, pending: false };
             const result = await withBackgroundMediaOperation(async () => {
                 const global = readBackgroundRecord(GLOBAL_BACKGROUND_KEY, null);

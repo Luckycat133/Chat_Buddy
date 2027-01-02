@@ -594,3 +594,11 @@ describe('ChatLifecycleCoordinator & AbortSignal / Hydration Race Guards', () =>
         });
     });
 });
+
+describe('history bookmark source eligibility', () => {
+    it.each([{ recalled: true }, { type: 'ai_stream' }, { type: 'ai_error' }, { type: 'tool_event' }])(
+        'does not save a new bookmark of a withdrawn or transient row (%o)', extra => {
+            const chat = { id: 'chat', name: 'History', messages: [{ id: 'm', senderId: 'ai-1', content: 'not a final message', ...extra }] };
+            expect(resolveBookmarkRecord([chat], [], 'chat', 'm').ok).toBe(false);
+        });
+});

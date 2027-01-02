@@ -112,6 +112,17 @@ describe('legacy background image migration', () => {
         expect(local.getItem(MIGRATION_KEY)).toBe('1');
     });
 
+    it('R29 startup without inline bytes needs no maintenance admission or hint write', async () => {
+        const { withLocalBackupOperation } = await import('../../config/localBackupStore.js');
+        local.setItem(GLOBAL_THEME_KEY, JSON.stringify({ type: 'none', value: null }));
+        const init = vi.spyOn(images, 'init');
+        await withLocalBackupOperation(async () => {
+            expect(await images.migrateFromLocalStorage()).toEqual({ ok: true, pending: false });
+        });
+        expect(init).not.toHaveBeenCalled();
+        expect(local.getItem(MIGRATION_KEY)).toBeNull();
+    });
+
     it('R26 admits an explicit restored inline background even when the older migration hint says complete', async () => {
         local.setItem(MIGRATION_KEY, '1');
         const save = vi.spyOn(images, 'saveImage').mockResolvedValue();

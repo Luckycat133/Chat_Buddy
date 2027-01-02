@@ -1,41 +1,40 @@
 import React from 'react';
 import { X, Bookmark, MessageSquare, ArrowRight } from 'lucide-react';
 import { useLanguage } from '../../../context/LanguageContext';
-import { readBookmarkCollection, removeBookmark } from '../services/BookmarkService';
+import { removeBookmark } from '../services/BookmarkService';
 import { formatTimeSeparator } from '../../../utils/formatTime';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useUser } from '../../../context/UserContext';
+import { withBookmarkMutation } from '../services/bookmarkAuthority';
+import { describeHistoryMessage, historyChatName, historyExcerpt, historyMessageKey, historySenderName, indexHistorySources, resolveHistoryMessage } from '../../../core/chat/MessageHistory';
 
-export default function BookmarkPanel({ isOpen, onClose, onNavigateToMessage, personas }) {
+export default function BookmarkPanel({ isOpen, onClose, onNavigateToMessage, personas = [], chats = [], chatsHydrated, bookmarks }) {
     const { t, language } = useLanguage();
-    const [bookmarks, setBookmarks] = React.useState(readBookmarkCollection);
+    const { getDisplayName } = useUser();
     const [removeFailed, setRemoveFailed] = React.useState(false);
+    const [pendingKey, setPendingKey] = React.useState(null);
+    const pending = React.useRef(false);
+    const active = React.useRef(false);
     const trapRef = useFocusTrap(isOpen, onClose);
+    const sources = React.useMemo(() => chatsHydrated ? indexHistorySources(chats, bookmarks) : new Map(), [chats, bookmarks, chatsHydrated]);
+    React.useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
-    const handleRemove = (e, messageId) => {
-        e.stopPropagation();
-        if (removeBookmark(messageId) === null) {
-            setRemoveFailed(true);
-            return;
-        }
+    const handleRemove = async (bookmark) => {
+        if (pending.current) return;
+        pending.current = true;
+        const { messageId, chatId } = bookmark;
+        setPendingKey(historyMessageKey(chatId, messageId));
         setRemoveFailed(false);
-        setBookmarks(readBookmarkCollection());
+        try {
+            const result = await withBookmarkMutation(() => removeBookmark(messageId, chatId ?? null));
+            if (active.current && result === null) setRemoveFailed(true);
+        } catch { if (active.current) setRemoveFailed(true); }
+        finally { pending.current = false; if (active.current) setPendingKey(null); }
     };
 
     const handleNavigate = (bookmark) => {
-        onNavigateToMessage?.(bookmark.chatId, bookmark.messageId);
-        onClose?.();
-    };
-
-    const getSenderName = (senderId) => {
-        if (senderId === 'user-me') return t('you');
-        const sender = personas?.find(p => p.id === senderId);
-        return language === 'zh' ? (sender?.name_zh || sender?.name) : sender?.name;
-    };
-
-    // Truncate content for preview
-    const truncateContent = (content, maxLength = 80) => {
-        if (content.length <= maxLength) return content;
-        return content.substring(0, maxLength) + '...';
+        if (!chatsHydrated || !resolveHistoryMessage(chats, bookmark.chatId, bookmark.messageId)) return;
+        if (onNavigateToMessage?.(bookmark.chatId, bookmark.messageId) !== false) onClose?.();
     };
 
     if (!isOpen) return null;
@@ -107,16 +106,19 @@ export default function BookmarkPanel({ isOpen, onClose, onNavigateToMessage, pe
                         </div>
                     ) : (
                         <div className="space-y-3">
-                            {bookmarks.map((bookmark) => (
+                            {bookmarks.map((bookmark, index) => {
+                                const key = historyMessageKey(bookmark.chatId, bookmark.messageId);
+                                const source = sources.get(key);
+                                return (
                                 <article
-                                    key={bookmark.messageId}
+                                    key={`${key}:${index}`}
                                     className="group p-4 bg-[var(--color-bg-app)] rounded-xl border border-[var(--color-border)] hover:border-[var(--color-primary)]/30 hover:shadow-md transition-all"
                                 >
                                     {/* Chat name and time */}
                                     <div className="flex items-center justify-between mb-2">
                                         <span className="text-xs font-medium text-[var(--color-primary)] flex items-center gap-1">
                                             <MessageSquare size={12} />
-                                            {bookmark.chatName}
+                                            {source ? historyChatName(source.chat, personas, language) : (bookmark.chatName || t('history_original_unavailable'))}
                                         </span>
                                         <span className="text-xs text-[var(--color-text-muted)]">
                                             {formatTimeSeparator(bookmark.bookmarkedAt, language)}
@@ -125,34 +127,35 @@ export default function BookmarkPanel({ isOpen, onClose, onNavigateToMessage, pe
 
                                     {/* Sender */}
                                     <p className="text-xs text-[var(--color-text-muted)] mb-1">
-                                        {getSenderName(bookmark.senderId)}
+                                        {source ? historySenderName(source.message.senderId, personas, getDisplayName(language), language) : ''}
                                     </p>
 
                                     {/* Content preview */}
                                     <p className="text-sm text-[var(--color-text-main)] line-clamp-2">
-                                        {truncateContent(bookmark.content)}
+                                        {source ? historyExcerpt(describeHistoryMessage(source.message, language, source.chat).text, '', 120) : t(chatsHydrated ? 'history_original_unavailable' : 'history_unavailable')}
                                     </p>
 
                                     {/* Actions */}
                                     <div className="flex items-center justify-between mt-3 pt-3 border-t border-[var(--color-border-light)]">
-                                        <button
+                                        {source && <button
                                             type="button"
                                             onClick={() => handleNavigate(bookmark)}
                                             className="min-h-11 px-2 text-xs text-[var(--color-primary)] flex items-center gap-1 group-hover:translate-x-1 transition-transform"
                                         >
                                             {t('view_message') || 'View Message'}
                                             <ArrowRight size={12} />
-                                        </button>
+                                        </button>}
                                         <button
                                             type="button"
-                                            onClick={(e) => handleRemove(e, bookmark.messageId)}
+                                            disabled={pendingKey !== null}
+                                            onClick={() => void handleRemove(bookmark)}
                                             className="min-h-11 px-3 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-danger)] transition-colors rounded hover:bg-red-50"
                                         >
                                             {t('remove') || 'Remove'}
                                         </button>
                                     </div>
                                 </article>
-                            ))}
+                            ); })}
                         </div>
                     )}
                 </div>

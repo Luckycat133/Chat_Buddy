@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { expectLocalDataReady } from './helpers/local-data-readiness.js';
 
 test.use({ serviceWorkers: 'block' });
 const globalKey = 'chat-buddy:background:global-theme', chatsKey = 'chat-buddy:background:chat-backgrounds';
@@ -72,6 +73,7 @@ async function expectDecoded(page, data) {
 }
 const nativeArchive = (rows, storage = {}) => ({ _meta: { app: 'Chat Buddy', version: 2 }, localStorage: storage, indexedDB: { [images]: { images: rows } } });
 async function importArchive(page, archive) {
+    await expectLocalDataReady(page);
     await page.locator('input[type=file][accept=".json"]').setInputFiles({ name: 'r26-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(archive)) });
     await expect(page.locator('.import-msg-success')).toBeVisible();
 }

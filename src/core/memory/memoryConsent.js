@@ -20,6 +20,19 @@ export function getMemoryConsent(characterId) {
         return { ...value, share: value.share === true };
     } catch { return null; }
 }
+/** Snapshot only explicit valid device decisions. An inaccessible or unknown
+ * consent catalog never authorizes an optional startup scan. */
+export function listMemoryConsentEpochs() {
+    const result = new Map();
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            const id = memoryConsentId(localStorage.key(i));
+            const consent = id && getMemoryConsent(id);
+            if (consent) result.set(id, consent.epoch);
+        }
+        return result;
+    } catch { return new Map(); }
+}
 export function memoryEpochMatches(characterId, expected) {
     return Boolean(expected && getMemoryConsent(characterId)?.epoch === expected);
 }

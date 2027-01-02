@@ -1,12 +1,15 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { X, Search, MessageSquare, ChevronRight } from 'lucide-react';
 import { useChat } from '../context/ChatContext';
 import { useLanguage } from '../../../context/LanguageContext';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useUser } from '../../../context/UserContext';
+import { normalizeHistoryQuery, canBrowseHistory, searchMessageHistory, resolveHistoryMessage, historyMessageKey } from '../../../core/chat/MessageHistory';
 import { cn } from '../../../utils/cn';
 
 export default function MessageSearchPanel({ onClose, onSelectMessage, currentChatId }) {
-    const { chats, personas } = useChat();
+    const { chats = [], personas = [], chatsHydrated = true } = useChat();
+    const { getDisplayName } = useUser();
     const { t, language } = useLanguage();
     const trapRef = useFocusTrap(true, onClose);
     const [searchTerm, setSearchTerm] = useState('');
@@ -14,80 +17,30 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
     const [searchScope, setSearchScope] = useState(currentChatId ? 'current' : 'all'); // 'all' or 'current'
     const [fileType, setFileType] = useState('all'); // 'all', 'text', 'image', 'file', 'audio'
 
+    const query = normalizeHistoryQuery(searchTerm);
+    const canSearch = canBrowseHistory(query, fileType);
+    const pending = query !== debouncedTerm;
+    const userName = getDisplayName(language);
     useEffect(() => {
-        const timer = setTimeout(() => {
-            setDebouncedTerm(searchTerm);
-        }, 300);
+        const timer = setTimeout(() => setDebouncedTerm(query), 300);
         return () => clearTimeout(timer);
-    }, [searchTerm]);
+    }, [query]);
 
-    const getChatName = useCallback((chat) => {
-        if (!chat || !chat.participants) return 'Chat';
-        const otherId = chat.participants.find(p => p !== 'user-me');
-        const persona = personas?.find(p => p.id === otherId);
-        return persona ? (language === 'zh' ? persona.name_zh || persona.name : persona.name) : 'Chat';
-    }, [personas, language]);
-
-    // Search through all messages
     const searchResults = useMemo(() => {
-        if (!debouncedTerm.trim() || debouncedTerm.length < 2) return [];
-        if (!chats || !personas) return [];
-
-        const results = [];
-        const term = debouncedTerm.toLowerCase();
-
-        const chatsToSearch = searchScope === 'current' && currentChatId
-            ? chats.filter(c => c.id === currentChatId)
-            : chats;
-
-        chatsToSearch.forEach(chat => {
-            if (!chat || !chat.messages) return;
-
-            chat.messages.forEach(msg => {
-                if (msg.recalled) return;
-                let matchesType = true;
-                const content = String(msg.content || '');
-
-                // Filter by type
-                if (fileType === 'image') {
-                    matchesType = content.includes('[IMG:');
-                } else if (fileType === 'file') {
-                    matchesType = content.includes('[FILE]');
-                } else if (fileType === 'audio') {
-                    matchesType = content.includes('[VOICE:');
-                } else if (fileType === 'text') {
-                    matchesType = !content.includes('[IMG:') && !content.includes('[FILE]') && !content.includes('[VOICE:');
-                }
-
-                if (!matchesType) return;
-
-                let contentToMatch = content;
-                if (content.includes('[FILE]')) {
-                    contentToMatch = content.replace('[FILE]', '').trim();
-                } else if (content.includes('[IMG:')) {
-                    contentToMatch = "Image";
-                }
-
-                if (contentToMatch.toLowerCase().includes(term)) {
-                    const sender = msg.senderId === 'user-me'
-                        ? { name: language === 'zh' ? '我' : 'Me' }
-                        : personas.find(p => p.id === msg.senderId);
-
-                    results.push({
-                        chatId: chat.id,
-                        chatName: chat.name || getChatName(chat),
-                        messageId: msg.id,
-                        content: content,
-                        senderName: sender ? (language === 'zh' ? sender.name_zh || sender.name : sender.name) : 'Unknown',
-                        timestamp: msg.timestamp
-                    });
-                }
-            });
+        if (!chatsHydrated || pending || !canSearch) return [];
+        return searchMessageHistory(chats, personas, {
+            query: debouncedTerm, currentChatId, scope: searchScope, kind: fileType, language, currentUserName: userName,
         });
+    }, [chatsHydrated, pending, canSearch, debouncedTerm, chats, personas, language, searchScope, currentChatId, fileType, userName]);
 
-        // Sort by timestamp, newest first
-        return results.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 50);
-    }, [debouncedTerm, chats, personas, language, searchScope, currentChatId, fileType, getChatName]);
+    // Selection and cancellation are different intents. Each caller owns
+    // its successful navigation/close; issuing an additional onClose here
+    // would replace a cross-conversation route with the old conversation.
+    const selectResult = (result) => {
+        if (pending || !chatsHydrated || !resolveHistoryMessage(chats, result.chatId, result.messageId)) return;
+        if (onSelectMessage) onSelectMessage(result.chatId, result.messageId);
+        else onClose?.();
+    };
 
     const highlightMatch = (text, term) => {
         if (!term || !text) return text;
@@ -150,7 +103,7 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
                 {t('search_messages_title')}
             </h2>
             <div className="flex items-center gap-3 px-4 py-3 border-b border-[var(--color-border)]">
-                <button onClick={onClose} className="text-[var(--color-text-muted)]" aria-label="Close">
+                <button onClick={onClose} className="text-[var(--color-text-muted)]" aria-label={t('close') || 'Close'}>
                     <X size={24} />
                 </button>
 
@@ -167,12 +120,15 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
                 </div>
             </div>
 
+            <p className="px-4 py-1.5 text-xs text-[var(--color-text-muted)]" role="note">{t('history_local_scope')}</p>
+
             {/* Filters */}
             <div className="px-4 py-2 bg-[var(--color-bg-white)] border-b border-[var(--color-border-light)] flex flex-wrap gap-2">
                 {currentChatId && (
                     <div className="flex bg-[var(--color-bg-app)] rounded-lg p-0.5">
                         <button
                             onClick={() => setSearchScope('current')}
+                            aria-pressed={searchScope === 'current'}
                             className={cn(
                                 "px-3 py-1 text-xs font-medium rounded-md transition-all",
                                 searchScope === 'current' ? "bg-[var(--color-bg-white)] shadow-sm text-[var(--color-primary)]" : "text-[var(--color-text-muted)]"
@@ -182,6 +138,7 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
                         </button>
                         <button
                             onClick={() => setSearchScope('all')}
+                            aria-pressed={searchScope === 'all'}
                             className={cn(
                                 "px-3 py-1 text-xs font-medium rounded-md transition-all",
                                 searchScope === 'all' ? "bg-[var(--color-bg-white)] shadow-sm text-[var(--color-primary)]" : "text-[var(--color-text-muted)]"
@@ -197,6 +154,7 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
                         <button
                             key={type}
                             onClick={() => setFileType(type)}
+                            aria-pressed={fileType === type}
                             className={cn(
                                 "px-3 py-1 text-xs font-medium rounded-md transition-all whitespace-nowrap",
                                 fileType === type ? "bg-[var(--color-bg-white)] shadow-sm text-[var(--color-primary)]" : "text-[var(--color-text-muted)]"
@@ -213,13 +171,18 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
             </div>
 
             {/* Results */}
-            <div className="flex-1 overflow-y-auto">
-                {searchTerm.length < 2 ? (
+            <div className="flex-1 overflow-y-auto" aria-busy={pending || undefined}>
+                {!chatsHydrated ? (
+                    <p role="status" className="p-8 text-center text-[var(--color-text-muted)]">{t('history_unavailable')}</p>
+                ) : !canSearch ? (
                     <div className="p-8 text-center text-[var(--color-text-muted)]">
                         <MessageSquare size={48} className="mx-auto mb-4 opacity-50" />
                         <p>{t('search_enter_keywords')}</p>
                         <p className="text-sm mt-1">{t('search_min_chars')}</p>
+                        <p className="text-sm mt-1">{t('history_browse_media')}</p>
                     </div>
+                ) : pending ? (
+                    <p role="status" className="p-8 text-center text-[var(--color-text-muted)]">{t('history_searching')}</p>
                 ) : searchResults.length === 0 ? (
                     <div className="p-8 text-center text-[var(--color-text-muted)]">
                         <Search size={48} className="mx-auto mb-4 opacity-50" />
@@ -228,15 +191,12 @@ export default function MessageSearchPanel({ onClose, onSelectMessage, currentCh
                 ) : (
                     <>
                         <div className="px-4 py-2 bg-[var(--color-bg-app)] text-sm text-[var(--color-text-muted)]">
-                            {t('search_results_count', { count: searchResults.length })}
+                            {t(searchResults.length === 50 ? 'history_results_limited' : 'search_results_count', { count: searchResults.length })}
                         </div>
                         {searchResults.map((result) => (
                             <button
-                                key={`${result.chatId}-${result.messageId}`}
-                                onClick={() => {
-                                    onSelectMessage?.(result.chatId, result.messageId);
-                                    onClose?.();
-                                }}
+                                key={historyMessageKey(result.chatId, result.messageId)}
+                                onClick={() => selectResult(result)}
                                 className="w-full px-4 py-3 flex items-start gap-3 hover:bg-[var(--color-bg-app)] transition-colors border-b border-[var(--color-border-light)]"
                             >
                                 <div className="w-10 h-10 rounded-full bg-[var(--color-primary)] flex items-center justify-center text-[var(--color-on-primary)] flex-shrink-0">

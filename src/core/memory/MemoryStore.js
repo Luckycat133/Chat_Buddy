@@ -3,7 +3,7 @@
 import { memoryStoreSchema, isBrowserIndexedDBAvailable, openDatabase } from '../../services/storage/indexedDB.js';
 import { withLocalDataMutation } from '../../config/localBackupStore.js';
 import { notifyMemoryChanged } from './memoryAuthority.js';
-import { getMemoryConsent, rotateMemoryConsent } from './memoryConsent.js';
+import { rotateMemoryConsent, listMemoryConsentEpochs, memoryEpochMatches } from './memoryConsent.js';
 
 const DAYS_PER_IMPORTANCE = 3;
 const CATEGORIES = new Set(['preference', 'fact', 'event']);
@@ -80,6 +80,35 @@ function recallUpdate(record, now) {
  * is what authorizes forgetting the selected record. */
 function sameSelection(record, expected) {
     return ['id', 'characterId', 'fact', 'category', 'importance', 'timestamp'].every(key => Object.is(record?.[key], expected?.[key]));
+}
+
+function decayEligible(row, characterId, now) {
+    return usable(row, characterId) && Number.isFinite(row.importance) && row.importance >= 1 &&
+        row.importance <= 10 && Number.isFinite(row.lastRecalledAt) &&
+        (now - row.lastRecalledAt) / 86_400_000 > row.importance * DAYS_PER_IMPORTANCE;
+}
+
+/** During startup, inspect only the indexed, explicitly consented scopes.
+ * The readonly pass returns candidate IDs, never facts or a write receipt.
+ * A subsequent guarded write revalidates current rows and consent epochs. */
+function scanDecay(store, finish, guard, epochs, write) {
+    const affected = new Set(), now = Date.now();
+    let remaining = epochs.size;
+    if (!remaining) { finish(affected); return; }
+    for (const [characterId, epoch] of epochs) {
+        const request = store.index('byCharacter').getAll(characterId);
+        request.onsuccess = guard(() => {
+            if (!Array.isArray(request.result)) throw new Error('memory_storage_invalid');
+            if (memoryEpochMatches(characterId, epoch)) {
+                for (const row of request.result) {
+                    if (!decayEligible(row, characterId, now)) continue;
+                    if (write) store.put({ ...row, isForgotten: true });
+                    affected.add(characterId);
+                }
+            }
+            if (--remaining === 0) finish(affected);
+        });
+    }
 }
 
 export class MemoryStore {
@@ -231,22 +260,18 @@ export class MemoryStore {
 
     async applyDecay() {
         try {
-            const affected = await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite', (store, finish, guard) => {
-                const request = store.getAll();
-                request.onsuccess = guard(() => {
-                    if (!Array.isArray(request.result)) throw new Error('memory_storage_invalid');
-                    const now = Date.now(), characters = new Set();
-                    for (const row of request.result) {
-                        if (!usable(row) || !getMemoryConsent(row.characterId) || !Number.isFinite(row.importance) || row.importance < 1 || row.importance > 10 || !Number.isFinite(row.lastRecalledAt)) continue;
-                        const days = (now - row.lastRecalledAt) / (1000 * 60 * 60 * 24);
-                        if (days > row.importance * DAYS_PER_IMPORTANCE) {
-                            store.put({ ...row, isForgotten: true });
-                            characters.add(row.characterId);
-                        }
-                    }
-                    finish(characters);
-                });
-            }));
+            const epochs = listMemoryConsentEpochs();
+            if (!epochs.size) return;
+            // No consent or no actually due memory means there is no startup
+            // mutation. This committed, read-only scan may overlap a restore:
+            // it never publishes rows and is not evidence of write authority.
+            const candidates = await memoryTransaction(await this.init(), 'readonly',
+                (store, finish, guard) => scanDecay(store, finish, guard, epochs, false));
+            if (!candidates.size) return;
+            const due = new Map([...epochs].filter(([id, epoch]) => candidates.has(id) && memoryEpochMatches(id, epoch)));
+            if (!due.size) return;
+            const affected = await withLocalDataMutation(async () => memoryTransaction(await this.init(), 'readwrite',
+                (store, finish, guard) => scanDecay(store, finish, guard, due, true)));
             for (const characterId of affected) notifyMemoryChanged(characterId, { invalidated: true });
         } catch (error) {
             console.warn('[MemoryStore] Memory decay unavailable:', error);

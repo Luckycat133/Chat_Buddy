@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { expectLocalDataReady, MAINTENANCE_LOCK } from './helpers/local-data-readiness.js';
 
 // Exercise the Settings file picker and native Chromium storage. Never use
 // real conversations, provider credentials or remote endpoints.
@@ -209,6 +210,30 @@ test('another same-origin tab holding the maintenance lock rejects a restore wit
         expect(await retained(page)).toEqual(before);
         await other.evaluate(() => window.__r22ReleaseLock());
         await expect.poll(() => other.evaluate(async () => (await navigator.locks.query()).held.length)).toBe(0);
+        await importFile(page, archive);
+        await expect(message(page)).toContainText('items restored. Reload to apply.');
+        expect(await inspectStore(page, main)).toEqual([newChat]);
+        expect(await inspectStore(page, images)).toEqual(before.images);
+    } finally { await other.close(); }
+});
+
+test('a real shared startup-style permit rejects import; its release permits one explicit retry', async ({ page }) => {
+    const before = await retained(page);
+    const other = await page.context().newPage();
+    await other.route('**/r29-shared-lock-fixture', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>shared lock fixture</title>' }));
+    await other.goto('/r29-shared-lock-fixture');
+    try {
+        await other.evaluate(name => new Promise(resolve => {
+            void navigator.locks.request(name, { mode: 'shared' }, () => new Promise(release => {
+                window.__r29ReleaseShared = release; resolve();
+            }));
+        }), MAINTENANCE_LOCK);
+        const archive = v2({ [oldLocal]: 'new value' }, { [main.db]: { [main.store]: [newChat] } });
+        await importFile(page, archive);
+        await expect(message(page)).toContainText('Another local data operation is in progress');
+        expect(await retained(page)).toEqual(before);
+        await other.evaluate(() => { window.__r29ReleaseShared(); delete window.__r29ReleaseShared; });
+        await expectLocalDataReady(page);
         await importFile(page, archive);
         await expect(message(page)).toContainText('items restored. Reload to apply.');
         expect(await inspectStore(page, main)).toEqual([newChat]);

@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { X, FileText, Code, FileCode, Download } from 'lucide-react';
 import { useLanguage } from '../../../context/LanguageContext';
 import { exportChat } from '../services/ExportService';
+import { useUser } from '../../../context/UserContext';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { transcriptMessages } from '../../../core/chat/MessageHistory';
 import { cn } from '../../../utils/cn';
 
 /**
@@ -13,7 +16,10 @@ import { cn } from '../../../utils/cn';
 export default function ExportModal({ chat, personas, onClose }) {
     const { t, language } = useLanguage();
     const [selectedFormat, setSelectedFormat] = useState('txt');
-    const [isExporting, setIsExporting] = useState(false);
+    const [exportFailed, setExportFailed] = useState(false);
+    const { getDisplayName } = useUser();
+    const trapRef = useFocusTrap(Boolean(chat), onClose);
+    const messageCount = useMemo(() => transcriptMessages(chat).length, [chat]);
 
     const formats = [
         {
@@ -44,32 +50,27 @@ export default function ExportModal({ chat, personas, onClose }) {
 
     const handleExport = () => {
         if (!chat) return;
-
-        setIsExporting(true);
-
-        // Small delay to show loading state
-        setTimeout(() => {
-            try {
-                exportChat(chat, personas, selectedFormat);
-                setIsExporting(false);
-                onClose();
-            } catch (error) {
-                console.error('Export failed:', error);
-                setIsExporting(false);
-                alert(t('export_failed') || 'Export failed. Please try again.');
-            }
-        }, 300);
+        // A download is initiated directly by the user's click. Do not keep
+        // a queued timeout alive after the modal/conversation is closed.
+        setExportFailed(false);
+        try { exportChat(chat, personas, selectedFormat, getDisplayName(language), language); }
+        catch (error) {
+            console.error('Export failed:', error);
+            setExportFailed(true);
+            return;
+        }
+        onClose();
     };
 
     if (!chat) return null;
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-fade-in">
-            <div className="bg-[var(--color-bg-white)] rounded-[var(--radius-xl)] shadow-2xl w-full max-w-md mx-4 overflow-hidden animate-scale-spring">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-labelledby="export-chat-title" tabIndex={-1} className="bg-[var(--color-bg-white)] rounded-[var(--radius-xl)] shadow-2xl w-full max-w-md mx-4 max-h-[90dvh] flex flex-col overflow-hidden animate-scale-spring">
                 {/* Header */}
                 <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
                     <div>
-                        <h2 className="text-lg font-bold text-[var(--color-text-main)]">
+                        <h2 id="export-chat-title" className="text-lg font-bold text-[var(--color-text-main)]">
                             {t('export_chat') || 'Export Chat'}
                         </h2>
                         <p className="text-sm text-[var(--color-text-muted)] mt-0.5">
@@ -86,7 +87,7 @@ export default function ExportModal({ chat, personas, onClose }) {
                 </div>
 
                 {/* Content */}
-                <div className="p-6">
+                <div className="p-6 overflow-y-auto">
                     <p className="text-sm text-[var(--color-text-secondary)] mb-4">
                         {t('export_format_label') || 'Select export format:'}
                     </p>
@@ -100,6 +101,7 @@ export default function ExportModal({ chat, personas, onClose }) {
                                 <button
                                     key={format.id}
                                     onClick={() => setSelectedFormat(format.id)}
+                                    aria-pressed={isSelected}
                                     className={cn(
                                         "w-full flex items-center gap-4 p-4 rounded-[var(--radius-lg)] border-2 transition-all text-left",
                                         isSelected
@@ -134,10 +136,12 @@ export default function ExportModal({ chat, personas, onClose }) {
                     <div className="mt-6 p-3 bg-[var(--color-bg-active)] rounded-[var(--radius-lg)]">
                         <p className="text-xs text-[var(--color-text-muted)]">
                             {language === 'zh'
-                                ? `共 ${chat.messages?.length || 0} 条消息将被导出`
-                                : `${chat.messages?.length || 0} messages will be exported`
+                                ? `共 ${messageCount} 条消息将被导出`
+                                : `${messageCount} messages will be exported`
                             }
                         </p>
+                        <p className="text-xs text-[var(--color-text-muted)] mt-1">{t('history_transcript_notice')}</p>
+                        {exportFailed && <p role="alert" className="text-sm text-[var(--color-danger)] mt-2">{t('export_failed')}</p>}
                     </div>
                 </div>
 
@@ -151,25 +155,10 @@ export default function ExportModal({ chat, personas, onClose }) {
                     </button>
                     <button
                         onClick={handleExport}
-                        disabled={isExporting}
-                        className={cn(
-                            "flex items-center gap-2 px-6 py-2 rounded-[var(--radius-lg)] font-medium text-white transition-all",
-                            isExporting
-                                ? "bg-[var(--color-primary)]/70 cursor-not-allowed"
-                                : "bg-[var(--color-primary)] hover:bg-[var(--color-primary-active)] hover:scale-105 active:scale-95"
-                        )}
+                        className="flex items-center gap-2 px-6 py-2 rounded-[var(--radius-lg)] font-medium text-white transition-all bg-[var(--color-primary)] hover:bg-[var(--color-primary-active)] hover:scale-105 active:scale-95"
                     >
-                        {isExporting ? (
-                            <>
-                                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                {t('exporting') || 'Exporting...'}
-                            </>
-                        ) : (
-                            <>
-                                <Download size={18} />
-                                {t('export') || 'Export'}
-                            </>
-                        )}
+                        <Download size={18} />
+                        {t('export') || 'Export'}
                     </button>
                 </div>
             </div>

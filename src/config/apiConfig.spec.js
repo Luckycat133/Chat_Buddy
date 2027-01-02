@@ -359,7 +359,7 @@ describe('apiConfig', () => {
         localStorage.setItem(legacy, raw);
         localStorage.setItem(canonical, raw);
         const originalRemove = localStorage.removeItem.bind(localStorage);
-        vi.spyOn(localStorage, 'removeItem').mockImplementation(key => {
+        const failure = vi.spyOn(localStorage, 'removeItem').mockImplementation(key => {
             if (key === legacy) throw new Error('denied');
             return originalRemove(key);
         });
@@ -369,7 +369,7 @@ describe('apiConfig', () => {
             await expect(clearAllAppData()).rejects.toThrow('clear_app_data_incomplete');
             expect(localStorage.getItem(legacy)).toBe(raw);
             expect(localStorage.getItem(canonical)).toBe('null');
-        } finally { Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true }); }
+        } finally { failure.mockRestore(); Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true }); }
     });
 
     it('test_when_clear_all_data_without_indexeddb_should_still_wipe_session_and_local_storage_before_rejecting', async () => {
@@ -591,5 +591,49 @@ describe('apiConfig', () => {
     it('returns missing_fields from validateConfig without calling network', async () => {
         const result = await validateConfig({ baseUrl: '', apiKey: '', model: '' });
         expect(result).toEqual({ valid: false, error: 'missing_fields' });
+    });
+});
+
+describe('R29 legacy bookmark backup compatibility', () => {
+    beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
+    afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
+    const legacy = 'message-bookmarks', canonical = 'chat-buddy:message-bookmarks';
+    const saved = [{ chatId: 'chat', messageId: 'id', content: 'history' }];
+    const raw = JSON.stringify(saved);
+    it('explicit application clear removes the historical bookmark alias', async () => {
+        localStorage.setItem(legacy, raw);
+        localStorage.setItem(canonical, '[]');
+        localStorage.setItem('other-app-bookmarks', 'keep');
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true });
+        try {
+            await clearAllAppData();
+            expect(localStorage.getItem(legacy)).toBeNull();
+            expect(localStorage.getItem(canonical)).toBeNull();
+            expect(localStorage.getItem('other-app-bookmarks')).toBe('keep');
+        } finally { Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true }); }
+    });
+
+    it('does not revive a denied legacy alias after a partial application clear', async () => {
+        localStorage.setItem(legacy, raw);
+        localStorage.setItem(canonical, raw);
+        const remove = localStorage.removeItem.bind(localStorage);
+        const failure = vi.spyOn(localStorage, 'removeItem').mockImplementation(key => {
+            if (key === legacy) throw new Error('denied');
+            return remove(key);
+        });
+        const prevIdb = window.indexedDB;
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true });
+        try {
+            await expect(clearAllAppData()).rejects.toThrow('clear_app_data_incomplete');
+            expect(localStorage.getItem(legacy)).toBe(raw);
+            expect(localStorage.getItem(canonical)).toBe('[]');
+        } finally { failure.mockRestore(); Object.defineProperty(window, 'indexedDB', { value: prevIdb, configurable: true }); }
+    });
+
+    it('accepts an explicitly named historical bookmark alias as a canonical archive record', async () => {
+        const file = new File([JSON.stringify({ _meta: { app: 'Chat Buddy', version: 1 }, [legacy]: saved })], 'legacy.json', { type: 'application/json' });
+        await expect(importData(file)).resolves.toBe(1);
+        expect(JSON.parse(localStorage.getItem(canonical))).toEqual(saved);
     });
 });
