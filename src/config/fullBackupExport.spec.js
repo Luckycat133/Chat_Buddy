@@ -109,3 +109,21 @@ it('omits only the known legacy Moments session credential from Web v2 copy with
     expect(backup.localStorage['chat-buddy-moments']).toEqual({posts:[{id:'legacy',content:'Synthetic retained'}],imageApiUrl:'/local-images',unknown:{keep:true}});
     expect(localStorage.getItem('chat-buddy-moments')).toBe(raw);localStorage.clear();
 });
+
+it('uses the effective historical learner key as a portable v2 record without rewriting it or exporting unrelated old keys',async()=>{
+    localStorage.clear();
+    const real='sensei_learner_profile',portable='chat-buddy:sensei-learner-profile';
+    const value={mastered:['math_arithmetic'],quiz_history:[],unknown:{retain:true}},raw=JSON.stringify(value,null,2);
+    localStorage.setItem(real,raw);localStorage.setItem(portable,JSON.stringify({mastered:['stale']}));
+    localStorage.setItem('sensei_unrelated','keep');
+    openDatabase.mockImplementation(async schema=>openedStore(schema,[]));
+    try{
+        const backup=await buildWebV2Backup();
+        expect(backup.localStorage[portable]).toEqual(value);
+        expect(backup.localStorage).not.toHaveProperty(real);expect(backup.localStorage).not.toHaveProperty('sensei_unrelated');
+        expect(localStorage.getItem(real)).toBe(raw);
+        expect(JSON.parse(localStorage.getItem(portable))).toEqual({mastered:['stale']});
+        localStorage.removeItem(real);
+        expect((await buildWebV2Backup()).localStorage[portable]).toEqual({mastered:['stale']});
+    }finally{localStorage.clear();}
+});

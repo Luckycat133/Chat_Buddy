@@ -449,3 +449,20 @@ Keep the existing `chat-buddy-stickers` record (`favorites`, `recentlyUsed`, unk
 ### Browser UI and portable presentation preferences
 
 The portable preference format stays `chat-buddy.preferences` version 1 with the same six preference values, and the three original Web keys remain `chat-buddy-lang`, `chat-buddy-ai-lang`, and `chat-buddy-theme`. Known legacy plain locale strings are readable without rewriting them; a system UI language remains a device-resolved choice rather than being stored as an explicit language. Partial or malformed presentation values use display defaults without silently rewriting retained Web records. Explicit theme changes patch only their fields and preserve unknown local settings, including old background references. Portable preference import refreshes mounted language and appearance immediately; the existing full Web backup reload recommendation remains for other restored stores. No new account synchronization, archive shape or iOS contract is introduced.
+
+### Local learning records and concept catalog
+
+The historically tool-owned browser record `sensei_learner_profile` retains
+its original ID fields, mastered/in-progress/difficulty arrays, quiz history,
+preferences and unknown fields. Its explicitly exported Web v2 map entry is
+`chat-buddy:sensei-learner-profile` (the existing prefix-compatible namespace).
+The Web reader accepts an explicit old alias and restores the actual historical
+key; a portable value supplied alongside that exact old alias takes precedence.
+The separate legacy report `chat-buddy-sensei-progress` and local custom concept
+catalog `chat-buddy-custom-kg-nodes` retain their original shapes and are not
+merged with the learner record. Omitted records are not deletion instructions.
+Reports project recorded states and scored attempts only; old malformed and
+unknown records are retained, not silently reconstructed from chat history or
+treated as model-memory consent. Custom concepts remain local and do not extend
+the existing model-facing built-in graph. No new archive version, server schema,
+cloud actor authority or native iOS import claim is introduced.

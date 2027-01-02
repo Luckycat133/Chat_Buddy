@@ -343,3 +343,10 @@ Browser-local Moments now use committed draft, publication and interaction recei
 Local group details and poll creation now use one guarded local save-queue receipt, including the ordinary activity marker; unavailable older ballots remain retained without writable controls.
 
 Local chat snapshots now distinguish enqueue receipts from native transaction completion, retain unsaved edits for explicit persistence retry, and honor the authoritative older or explicitly empty archive on reload.
+
+The local Sensei learning report reads both the actual tool-owned learner
+record and the separate historical report without merging or rescanning
+chat history. The concept catalog shows the built-in bilingual labels and
+keeps custom concepts local. Local learning writes use confirmed storage
+receipts and cooperate with backup maintenance; full Web backups retain the
+effective historical learner record under a compatible portable key.

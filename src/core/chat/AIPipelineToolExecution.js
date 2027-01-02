@@ -82,6 +82,17 @@ export async function executeAuthorizedToolCall(
             requireCurrentMemory(epochs);
             turnContext.memoryEpochs = epochs;
         }
+        // Existing local education commands can return an honest domain
+        // refusal instead of a storage receipt. Mark the actual tool card
+        // failed, while preserving the direct user-visible result without
+        // asking a provider to reattempt the refused write.
+        const educationRefusal =
+            (toolName === 'track_progress' && output?.startsWith?.('[Progress Not Saved]')) ||
+            (toolName === 'check_prerequisites' && output?.startsWith?.('[Prerequisites Not Checked]'));
+        if (educationRefusal) {
+            if (emitToolEvents) callbacks.onToolEnd?.(chatId, toolMsgId, null, output);
+            return { ok: false, directResult: true, output, errorMessage: output };
+        }
         if (emitToolEvents) {
             callbacks.onToolEnd?.(chatId, toolMsgId, output, null);
         }
@@ -108,6 +119,11 @@ export async function runPreflightToolCall(pipeline, chatId, ai, plan, personas,
         emitToolEvents: true,
     });
     turnContext.preplannedTool = plan.name;
+    if (execution.directResult) {
+        turnContext.lastToolOutput = String(execution.output || '');
+        turnContext.lastToolName = plan.name;
+        return { role: 'user',content: `[PRECOMPUTED TOOL ERROR: ${plan.name}] ${execution.errorMessage}` };
+    }
     if (execution.ok) {
         turnContext.lastToolOutput = String(execution.output || '');
         turnContext.lastToolName = plan.name;

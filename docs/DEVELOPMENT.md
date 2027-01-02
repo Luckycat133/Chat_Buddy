@@ -972,3 +972,58 @@ Ordinary UI message receipts remain enqueue receipts. A true primary write abort
 A legacy Web v1 (or local-only v2) chat import explicitly patches its one primary row and effective canonical local key, even when it names only the historical alias. Other main-store records remain untouched; the existing compensation boundary rolls back that exact row if a later local write fails. Explicit v2 main-store replacement is authoritative, including an empty store. A device-local fallback suppression receipt prevents omitted raw legacy chat bytes from reseeding that primary; it is not a backup field or schema migration. Explicit later chat-only import can intentionally restore the history. An incomplete privacy clear that could not remove a known chat fallback suppresses remigration when the primary was actually cleared. Existing wire versions, count of supplied archive rows, normal hosted APIs and database migrations are unchanged.
 
 Run the default production build and `CI=true npx playwright test --project=chromium e2e/local-chat-archive.spec.js` for actual synthetic legacy/native archives, same-ID replacement, independent primary CAS, late put-abort and maintenance refusal, one explicit persistence retry, compensation, and partial clear. No provider request or real data is used.
+
+### Browser-local Sensei learning records and concept catalog
+
+The existing authorized local education-tool path writes the historical
+`sensei_learner_profile` record. Ordinary progress and quiz-attempt commands
+read and patch the current owned record under the shared maintenance permit
+and a dedicated Web Lock (same-page serialization when native locks are
+unavailable). The old 80% mastery threshold and quiz row fields stay
+unchanged; the high-score mastery update and quiz history are one confirmed
+write. Default reads never share mutable arrays. A malformed or unreadable
+record is not a new empty writable one; a denied save does not produce a
+successful progress card or a hidden provider retry. Cancellation before
+admission or commit rejects the command. Requests keep the existing tool
+capabilities and request routing. No new model access or automatic session,
+chat-history, memory or grading collection is added.
+
+The built-in graph presents its existing bilingual title fields, actual node
+count and direct prerequisite labels. Multi-hop checks traverse unique
+edges by actual depth and check all reachable prerequisites; ambiguous
+labels are not guessed as a built-in topic. Negated mastery intent becomes a difficulty record; a new explicit
+difficulty receipt withdraws that topic’s old active mastery claim but
+retains prior quiz history and unrelated records. Custom concept rows remain a separate user-managed
+browser-local catalog, not a new model-facing graph, and unresolved old
+references are displayed honestly. Failed, conflicted or cancelled writes
+do not create phantom concepts. Retained malformed/colliding records remain
+portable. The report renders the actual learner record and the older
+`chat-buddy-sensei-progress` report as separate sources. Scores are derived
+only from valid stored attempts, status-only topics do not gain fictional
+mastery percentages, and the explicit text download uses the same projection.
+No existing quiz-generation action invents a grade or session count. A
+completed local quiz is delivered as one coherent question/choices/self-check
+receipt instead of delayed independent conversation bubbles. Its literal
+labels are not narrative control instructions. Explicit mastery
+inquiries do not offer the mutating progress tool through the preflight/native
+intent path.
+
+Web v1/v2 still uses the same JSON map and database schemas. The effective
+legacy learner record is exported as `chat-buddy:sensei-learner-profile` to
+fit the existing portable namespace; the actual historical unprefixed key
+is consulted first, including an explicit empty record. A precise incoming
+legacy alias is accepted and an explicit portable value wins if both appear.
+Restore writes the original reader key and retires the redundant imported
+fallback inside the existing compensation sequence. Full clear owns those
+two exact keys plus the existing graph and historical report; a denied
+fallback removal is reported incomplete and may be suppressed without
+removing unrelated keys. Opening or exporting never migrates old bytes or
+turns imported records into a model permission. Hosted settings/actor
+authority, database migrations and remote archive validation are unchanged.
+
+Run the default production build and
+`CI=true npx playwright test --project=chromium e2e/local-education.spec.js`
+for the existing Settings panels, native quota refusal, two-tab restore,
+maintenance and cancellation locks, actual learner report/export/clear and
+the existing Sensei direct local tool. Synthetic loopback only; no provider
+request or native iOS behavior is claimed.

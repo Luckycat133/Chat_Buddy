@@ -280,23 +280,22 @@ export const KNOWLEDGE_EDGES = [
  * Get all prerequisites for a given topic (multi-hop)
  */
 export function getPrerequisites(topicId, depth = 3) {
-    const prerequisites = [];
-    const visited = new Set();
-
-    function traverse(currentId, currentDepth) {
-        if (currentDepth > depth || visited.has(currentId)) return;
-        visited.add(currentId);
-
-        KNOWLEDGE_EDGES
-            .filter(edge => edge.to === currentId && edge.type === 'PREREQUISITE_OF')
-            .forEach(edge => {
-                prerequisites.push(edge.from);
-                traverse(edge.from, currentDepth + 1);
-            });
+    if (!Number.isInteger(depth) || depth <= 0 || !Object.hasOwn(KNOWLEDGE_NODES,topicId)) return [];
+    const result = [], seen = new Set([topicId]);
+    // Breadth-first visits the shortest prerequisite path first. Diamonds
+    // contribute a topic only once, and a depth of N means exactly N edges.
+    let frontier = [topicId];
+    for (let hop = 0; hop < depth && frontier.length; hop++) {
+        const next = [];
+        for (const id of frontier) {
+            for (const edge of KNOWLEDGE_EDGES) {
+                if (edge.to !== id || edge.type !== 'PREREQUISITE_OF' || seen.has(edge.from)) continue;
+                seen.add(edge.from); result.push(edge.from); next.push(edge.from);
+            }
+        }
+        frontier = next;
     }
-
-    traverse(topicId, 0);
-    return prerequisites;
+    return result;
 }
 
 /**
@@ -312,12 +311,48 @@ export function getDependents(topicId) {
  * Find topic by keyword matching
  */
 export function findTopicByKeyword(keyword) {
-    const lowerKeyword = keyword.toLowerCase();
-    return Object.values(KNOWLEDGE_NODES).find(node =>
-        node.keywords?.some(k => k.toLowerCase().includes(lowerKeyword)) ||
-        node.title.toLowerCase().includes(lowerKeyword) ||
-        node.title_en?.toLowerCase().includes(lowerKeyword)
-    );
+    if (typeof keyword !== 'string') return undefined;
+    const query = keyword.trim().toLowerCase();
+    if (!query) return undefined;
+    const nodes = Object.values(KNOWLEDGE_NODES);
+    const titles = node => [node.title,node.title_en].filter(Boolean).map(value=>value.toLowerCase());
+    const keywords = node => (node.keywords || []).map(value=>value.toLowerCase());
+    const unique = candidates => candidates.length === 1 ? candidates[0] : undefined;
+    const tiers = [
+        nodes.filter(node=>node.id.toLowerCase()===query),
+        nodes.filter(node=>titles(node).includes(query)),
+        nodes.filter(node=>keywords(node).includes(query)),
+    ];
+    for (const candidates of tiers) if (candidates.length) return unique(candidates);
+    // Existing preflight passes an ordinary utterance, not necessarily a
+    // bare title. Match full names/keywords, prioritizing the most specific
+    // evidence; an ambiguous result is never guessed as a different topic.
+    const phraseMatches = term => {
+        const ascii = [...term].every(char=>char.charCodeAt(0)<128);
+        // Short/generic control-flow keywords remain valid exact lookups,
+        // not evidence that "prerequisite for ..." is about programming.
+        if (ascii && (term.length < 3 || ['for','while','if'].includes(term))) return [];
+        if (!ascii && term.length < 2) return [];
+        const spans=[];
+        for (let start=query.indexOf(term);start!==-1;start=query.indexOf(term,start+1)) {
+            const end=start+term.length;
+            if (!ascii || (!/[a-z0-9_]/.test(query[start-1]||'') && !/[a-z0-9_]/.test(query[end]||''))) spans.push({start,end});
+        }
+        return spans;
+    };
+    const matched = candidates => {
+        const hits=nodes.flatMap(node=>candidates(node).flatMap(term=>phraseMatches(term).map(span=>({node,...span}))));
+        // A more specific label can contain a generic keyword in the same
+        // occurrence (dynamic programming); an independent mention is
+        // still independent evidence and may leave the query ambiguous.
+        return [...new Set(hits.filter(hit=>!hits.some(other=>other.start<=hit.start&&other.end>=hit.end&&
+            (other.start<hit.start||other.end>hit.end))).map(({node})=>node))];
+    };
+    for (const candidates of [matched(titles),matched(keywords)]) if (candidates.length) return unique(candidates);
+    // Keep unambiguous historical partial-name searches, but reject empty
+    // or multiple matching records rather than selecting array order.
+    if (query.length>=2) return unique(nodes.filter(node=>[...titles(node),...keywords(node)].some(value=>value.includes(query))));
+    return undefined;
 }
 
 /**
@@ -331,7 +366,7 @@ export function getTopicsByCategory(category) {
  * Check which prerequisites a learner is missing
  */
 export function checkMissingPrerequisites(topicId, masteredTopics = []) {
-    const prereqs = getPrerequisites(topicId);
+    const prereqs = getPrerequisites(topicId,Object.keys(KNOWLEDGE_NODES).length);
     return prereqs.filter(prereq => !masteredTopics.includes(prereq));
 }
 

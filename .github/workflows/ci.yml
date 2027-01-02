@@ -109,7 +109,7 @@ jobs:
           VITE_CLOUD_BASE_URL: 'http://127.0.0.1:8080'
         run: |
           npm run build
-          npx playwright test --project=chromium e2e/local-friend-data.spec.js e2e/local-stickers.spec.js e2e/presentation-preferences.spec.js e2e/modal-keyboard.spec.js e2e/local-social-ledger.spec.js e2e/local-moments.spec.js e2e/local-group-lifecycle.spec.js e2e/local-chat-archive.spec.js
+          npx playwright test --project=chromium e2e/local-friend-data.spec.js e2e/local-stickers.spec.js e2e/presentation-preferences.spec.js e2e/modal-keyboard.spec.js e2e/local-social-ledger.spec.js e2e/local-moments.spec.js e2e/local-group-lifecycle.spec.js e2e/local-chat-archive.spec.js e2e/local-education.spec.js
       - name: Verify migration and upgrade on PostgreSQL
         env:
           MIGRATION_TEST_DATABASE_URL: postgres://chat_buddy:chat_buddy@127.0.0.1:5432/chat_buddy

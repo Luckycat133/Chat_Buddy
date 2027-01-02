@@ -42,8 +42,8 @@ const TOOL_HANDLERS = {
     // Sensei Education Tools
     check_prerequisites: (args) => checkPrerequisitesTool(args.topic),
     execute_math: (args) => executeMathTool(args.expression),
-    generate_quiz: (args) => generateQuizTool(args.topic),
-    track_progress: (args) => trackProgressTool(args.topic, args.status, args.misconception),
+    generate_quiz: (args, extras) => generateQuizTool(args.topic, extras.signal),
+    track_progress: (args, extras) => trackProgressTool(args.topic, args.status, args.misconception, extras.signal),
 
     // Programming Tools
     run_code: (args) => executeInSandbox(args.code, args.language || 'javascript'),

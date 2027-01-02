@@ -266,7 +266,7 @@ describe('generate_quiz tool', () => {
         expect(result).toContain('二次方程');
         expect(result).toContain('A)');
         expect(result).toContain('ANSWER_KEY');
-        expect(mocks.markAsInProgress).toHaveBeenCalledWith('math_quadratic');
+        expect(mocks.markAsInProgress).toHaveBeenCalledWith('math_quadratic', { signal: undefined });
     });
 
     it('falls back to a generic prompt when no pre-made quiz exists', async () => {
@@ -297,7 +297,7 @@ describe('track_progress tool', () => {
         const result = await executeTool('track_progress', { topic: '二次方程', status: 'mastered' });
 
         expect(result).toContain('MASTERED');
-        expect(mocks.markAsMastered).toHaveBeenCalledWith('math_quadratic');
+        expect(mocks.markAsMastered).toHaveBeenCalledWith('math_quadratic', { signal: undefined });
     });
 
     it('records a struggle with an attached misconception', async () => {
@@ -309,14 +309,14 @@ describe('track_progress tool', () => {
 
         expect(result).toContain('difficulty');
         expect(result).toContain('forgot the formula');
-        expect(mocks.recordStruggle).toHaveBeenCalledWith('math_quadratic', 'forgot the formula');
+        expect(mocks.recordStruggle).toHaveBeenCalledWith('math_quadratic', 'forgot the formula', { signal: undefined });
     });
 
     it('defaults unknown status to in_progress', async () => {
         const result = await executeTool('track_progress', { topic: '二次方程' });
 
         expect(result).toContain('IN PROGRESS');
-        expect(mocks.markAsInProgress).toHaveBeenCalledWith('math_quadratic');
+        expect(mocks.markAsInProgress).toHaveBeenCalledWith('math_quadratic', { signal: undefined });
     });
 
     it('records the raw keyword when topic is unknown to the graph', async () => {
@@ -325,7 +325,7 @@ describe('track_progress tool', () => {
         const result = await executeTool('track_progress', { topic: 'custom_topic' });
 
         expect(result).toContain('IN PROGRESS');
-        expect(mocks.markAsInProgress).toHaveBeenCalledWith('custom_topic');
+        expect(mocks.markAsInProgress).toHaveBeenCalledWith('custom_topic', { signal: undefined });
     });
 
     it('returns error for empty topic', async () => {

@@ -666,3 +666,68 @@ describe('R30 local speech lifetime and backup', () => {
         }
     });
 });
+
+describe('R40 learner history compatibility',()=>{
+    const real='sensei_learner_profile',portable='chat-buddy:sensei-learner-profile',report='chat-buddy-sensei-progress',graph='chat-buddy-custom-kg-nodes';
+    const saved={mastered:['math_arithmetic'],quiz_history:[],unknown:{keep:true}};
+    const archive=values=>new File([JSON.stringify({_meta:{app:'Chat Buddy',version:1},...values})],'r40.json',{type:'application/json'});
+    beforeEach(()=>localStorage.clear());
+    afterEach(()=>{vi.restoreAllMocks();localStorage.clear();sessionStorage.clear();});
+    it('accepts the exact old learner alias and writes the actual reader key; explicit portable value wins',async()=>{
+        localStorage.setItem(portable,JSON.stringify({mastered:['stale old-reader alias']}));
+        await expect(importData(archive({[real]:saved}))).resolves.toBe(1);
+        expect(JSON.parse(localStorage.getItem(real))).toEqual(saved);expect(localStorage.getItem(portable)).toBeNull();
+        await expect(importData(archive({[real]:saved,[portable]:{}}))).resolves.toBe(1);
+        expect(JSON.parse(localStorage.getItem(real))).toEqual({});
+        expect(localStorage.getItem(portable)).toBeNull();
+        // No broadened unprefixed-key import policy.
+        await expect(importData(archive({sensei_unrelated:'not ours'}))).rejects.toThrow('invalid_backup_key');
+    });
+    it('a failed later import write restores the exact learner and independent fallback preimages',async()=>{
+        const old=JSON.stringify(saved,null,2),fallback=JSON.stringify({mastered:['old fallback']},null,2);
+        localStorage.setItem(real,old);localStorage.setItem(portable,fallback);
+        const original=localStorage.setItem.bind(localStorage);
+        const spy=vi.spyOn(localStorage,'setItem').mockImplementation((key,value)=>{
+            if(key===report)throw new Error('fixture quota');
+            return original(key,value);
+        });
+        try{
+            await expect(importData(archive({[portable]:{mastered:['replacement']},[report]:{topics:[]}}))).rejects.toThrow('fixture quota');
+            expect(localStorage.getItem(real)).toBe(old);expect(localStorage.getItem(portable)).toBe(fallback);
+        }finally{spy.mockRestore();}
+    });
+    it('denied fallback removal during restore compensates the real key instead of claiming success',async()=>{
+        const old=JSON.stringify(saved,null,2),fallback=JSON.stringify({mastered:['fallback']});
+        localStorage.setItem(real,old);localStorage.setItem(portable,fallback);
+        const original=localStorage.removeItem.bind(localStorage);
+        const spy=vi.spyOn(localStorage,'removeItem').mockImplementation(key=>{
+            if(key===portable)throw new Error('fixture denied fallback');return original(key);
+        });
+        try{
+            await expect(importData(archive({[portable]:{mastered:['replacement']}}))).rejects.toThrow('fixture denied fallback');
+            expect(localStorage.getItem(real)).toBe(old);expect(localStorage.getItem(portable)).toBe(fallback);
+        }finally{spy.mockRestore();}
+    });
+    it('privacy clear removes all three learning records and the specific historical learner alias, not neighboring keys',async()=>{
+        localStorage.setItem(real,JSON.stringify(saved));localStorage.setItem(portable,'{}');localStorage.setItem(report,'{}');localStorage.setItem(graph,'[]');
+        localStorage.setItem('sensei_unrelated','keep');
+        const previous=window.indexedDB;Object.defineProperty(window,'indexedDB',{value:createMemoryIndexedDB(),configurable:true});
+        try{
+            await clearAllAppData();for(const key of [real,portable,report,graph])expect(localStorage.getItem(key)).toBeNull();
+            expect(localStorage.getItem('sensei_unrelated')).toBe('keep');
+        }finally{Object.defineProperty(window,'indexedDB',{value:previous,configurable:true});}
+    });
+    it('partial clear reports denial and prevents the retained alias replacing a removed real learner key',async()=>{
+        const fallback=JSON.stringify(saved,null,2);
+        localStorage.setItem(real,JSON.stringify({mastered:['other']}));localStorage.setItem(portable,fallback);
+        const original=localStorage.removeItem.bind(localStorage);
+        const spy=vi.spyOn(localStorage,'removeItem').mockImplementation(key=>{
+            if(key===portable)throw new Error('fixture denied fallback');return original(key);
+        });
+        const previous=window.indexedDB;Object.defineProperty(window,'indexedDB',{value:createMemoryIndexedDB(),configurable:true});
+        try{
+            await expect(clearAllAppData()).rejects.toThrow('clear_app_data_incomplete');
+            expect(localStorage.getItem(portable)).toBe(fallback);expect(localStorage.getItem(real)).toBe('{}');
+        }finally{spy.mockRestore();Object.defineProperty(window,'indexedDB',{value:previous,configurable:true});}
+    });
+});

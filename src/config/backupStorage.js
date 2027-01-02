@@ -18,6 +18,7 @@ import { PREFERENCE_KEYS, notifyPreferencesChanged } from './preferenceAuthority
 import { SOCIAL_KEY, notifySocialChanged } from '../services/storage/socialAuthority.js';
 import {CHAT_ARCHIVE_KEYS,CHAT_MIGRATION_RECEIPT,notifyLocalChatArchiveChanged} from '../core/chat/localChatArchiveAuthority.js';
 import {MOMENTS_KEY,notifyMomentsChanged,withoutLegacyMomentCredential} from '../features/moments/services/localMomentsStore.js';
+import {EDUCATION_KEYS,LEARNER_PROFILE_KEY,LEARNER_PORTABLE_KEY,notifyEducationChanged} from '../services/storage/educationAuthority.js';
 
 const LOCAL_STORAGE_PREFIX = 'chat-buddy';
 const ENV_OVERRIDE_STORAGE_SLOT = `${LOCAL_STORAGE_PREFIX}:session-api-key`;
@@ -159,7 +160,9 @@ function validateBackupPayload(data) {
         // One precisely known historical bookmark alias is readable. The
         // canonical key, even an empty shelf, takes precedence when both exist.
         if (key === LEGACY_BOOKMARKS_KEY && Object.hasOwn(rawLocalStorage, BOOKMARKS_KEY)) continue;
-        const destination = key === LEGACY_BOOKMARKS_KEY ? BOOKMARKS_KEY : key;
+        if (key === LEARNER_PROFILE_KEY && Object.hasOwn(rawLocalStorage, LEARNER_PORTABLE_KEY)) continue;
+        const destination = key === LEGACY_BOOKMARKS_KEY ? BOOKMARKS_KEY :
+            key === LEARNER_PROFILE_KEY ? LEARNER_PORTABLE_KEY : key;
         if (!isAllowedStorageKey(destination)) throw new Error(`invalid_backup_key:${key}`);
         // A portable archive never grants this browser consent to remember.
         if (isMemoryConsentKey(destination)) continue;
@@ -216,6 +219,12 @@ function getLocalStorageBackupData() {
         const raw = localStorage.getItem(LEGACY_BOOKMARKS_KEY);
         if (raw !== null) backup[BOOKMARKS_KEY] = parseBackupValue(raw);
     }
+    // The live learner tool key predates the prefix. Keep the existing
+    // v2 localStorage map and validator-compatible portable namespace.
+    // The historical real key, including an explicitly empty record, wins
+    // over a copy previously imported by an older reader.
+    const learner = localStorage.getItem(LEARNER_PROFILE_KEY);
+    if (learner !== null) backup[LEARNER_PORTABLE_KEY] = parseBackupValue(learner);
     return backup;
 }
 
@@ -239,11 +248,11 @@ export function clearAllAppData(onClearSession) {
         invalidateLocalSpeech();
         // Clearing is deliberately best-effort. Unlike restore, never undo a
         // successful deletion when an independently owned store is inaccessible.
-        let incomplete = false, legacyDocumentRemovalFailed = false, legacyBookmarkRemovalFailed = false, legacyChatRemovalFailed=false;
+        let incomplete = false, legacyDocumentRemovalFailed = false, legacyBookmarkRemovalFailed = false, legacyChatRemovalFailed=false, learnerAliasRemovalFailed=false;
         const failedLegacyBackgrounds = new Set();
         try { resetImportSession(onClearSession); } catch { incomplete = true; }
         try { rotateAllMemoryConsents({ disable: true }); } catch { incomplete = true; }
-        const keysToRemove = new Set([...CHAT_ARCHIVE_KEYS,CHAT_MIGRATION_RECEIPT, ...PREFERENCE_KEYS, SOCIAL_KEY, MOMENTS_KEY, STICKER_KEY, DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, LEGACY_BOOKMARKS_KEY, BOOKMARKS_KEY]);
+        const keysToRemove = new Set([...CHAT_ARCHIVE_KEYS,CHAT_MIGRATION_RECEIPT, ...EDUCATION_KEYS, ...PREFERENCE_KEYS, SOCIAL_KEY, MOMENTS_KEY, STICKER_KEY, DOCUMENT_MIGRATION_KEY, LEGACY_GLOBAL_BACKGROUND_KEY, LEGACY_CHAT_BACKGROUNDS_KEY, LEGACY_BOOKMARKS_KEY, BOOKMARKS_KEY]);
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const key = localStorage.key(i);
@@ -256,6 +265,7 @@ export function clearAllAppData(onClearSession) {
                 if (key === DOCUMENTS_KEY || key === DOCUMENT_INDEX_KEY) legacyDocumentRemovalFailed = true;
                 if (key === LEGACY_BOOKMARKS_KEY) legacyBookmarkRemovalFailed = true;
                 if(CHAT_ARCHIVE_KEYS.includes(key))legacyChatRemovalFailed=true;
+                if(key===LEARNER_PORTABLE_KEY)learnerAliasRemovalFailed=true;
                 if (key === LEGACY_GLOBAL_BACKGROUND_KEY || key === LEGACY_CHAT_BACKGROUNDS_KEY) failedLegacyBackgrounds.add(key);
             }
         }
@@ -266,6 +276,14 @@ export function clearAllAppData(onClearSession) {
             try {
                 if (key === LEGACY_GLOBAL_BACKGROUND_KEY) localStorage.setItem(GLOBAL_BACKGROUND_KEY, 'null');
                 else localStorage.setItem(CHAT_BACKGROUNDS_KEY, '{}');
+            } catch { incomplete = true; }
+        }
+        if (learnerAliasRemovalFailed) {
+            // If the effective real learner key was removed but an older
+            // imported alias could not be, suppress only that fallback.
+            // Keep reporting incomplete clear and preserve unrelated keys.
+            try {
+                if (localStorage.getItem(LEARNER_PROFILE_KEY) === null) localStorage.setItem(LEARNER_PROFILE_KEY, '{}');
             } catch { incomplete = true; }
         }
         if (legacyBookmarkRemovalFailed) {
@@ -291,7 +309,7 @@ export function clearAllAppData(onClearSession) {
             } else { incomplete = true; }
         } catch { incomplete = true; }
         if (incomplete) throw new Error('clear_app_data_incomplete');
-    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); notifyFriendDataChanged(true); notifyStickerChanged(true); notifyPreferencesChanged(true); notifySocialChanged(true); notifyMomentsChanged(true); notifyLocalChatArchiveChanged(); } });
+    }).finally(() => { if (started) { notifyDocumentsChanged(); notifyBackgroundsChanged(); notifyAgentsChanged(); notifyMemoryChanged(null, { invalidated: true }); notifyBookmarksChanged(); notifyProfileChanged(true); notifyFriendDataChanged(true); notifyStickerChanged(true); notifyPreferencesChanged(true); notifySocialChanged(true); notifyMomentsChanged(true); notifyLocalChatArchiveChanged(); notifyEducationChanged(true); } });
 }
 
 async function buildBackup({ requireComplete }) {
@@ -377,8 +395,14 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
     });
     // Presence matters even for an explicitly empty store.
     if (storePlans.length && !isBrowserIndexedDBAvailable()) throw new Error('indexeddb_unavailable');
-    const localWrites = Object.entries(localStorageData).map(([key, value]) => [key, serializeLocalValue(key, value)]);
+    const localWrites = Object.entries(localStorageData).map(([key, value]) => [
+        key === LEARNER_PORTABLE_KEY ? LEARNER_PROFILE_KEY : key, serializeLocalValue(key, value)
+    ]);
     const importedLocalCount = localWrites.length;
+    // An explicit learner restore patches its actual old reader key; an
+    // older-build fallback copy must not later replace that chosen record.
+    // This is part of the same compensated local write sequence.
+    if (Object.hasOwn(localStorageData, LEARNER_PORTABLE_KEY)) localWrites.push([LEARNER_PORTABLE_KEY, null]);
     const explicitMain=storePlans.some(plan=>plan.schema.dbName===mainStoreSchema.dbName);
     const legacyChatKey=CHAT_ARCHIVE_KEYS.find(key=>Object.hasOwn(localStorageData,key));
     let chatPatch=null;
@@ -464,11 +488,12 @@ async function restoreBackup(localStorageData, indexedDBData, onImportSessionRes
 
 /** Import v1/v2 or portable preferences through the existing Settings entry. */
 export function importData(file, onImportSessionReset) {
-    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false, touchesFriendData = false, touchesStickers = false, touchesPreferences = false, touchesSocial = false, touchesMoments = false, touchesChats = false;
+    let touchesDocuments = false, touchesBackgrounds = false, touchesAgents = false, touchesMemories = false, touchesBookmarks = false, touchesProfile = false, touchesFriendData = false, touchesStickers = false, touchesPreferences = false, touchesSocial = false, touchesMoments = false, touchesChats = false, touchesEducation = false;
     return withLocalBackupOperation(async () => {
         const data = JSON.parse(await readImportFile(file));
         if (data?.format === 'chat-buddy.preferences') { touchesPreferences = true; return importPortablePreferences(data); }
         const { localStorageData, indexedDBData } = validateBackupPayload(data);
+        touchesEducation=EDUCATION_KEYS.some(key=>Object.hasOwn(localStorageData,key));
         touchesChats=CHAT_ARCHIVE_KEYS.some(key=>Object.hasOwn(localStorageData,key))||Array.isArray(indexedDBData?.[mainStoreSchema.dbName]?.[mainStoreSchema.storeName]);
         touchesDocuments = Array.isArray(indexedDBData?.[mainStoreSchema.dbName]?.[mainStoreSchema.storeName]) ||
             Object.hasOwn(localStorageData, DOCUMENTS_KEY) || Object.hasOwn(localStorageData, DOCUMENT_INDEX_KEY);
@@ -488,5 +513,5 @@ export function importData(file, onImportSessionReset) {
         touchesSocial = true; touchesMoments = true;
         invalidateLocalSpeech();
         return restoreBackup(localStorageData, stripDangerousKeys(indexedDBData), onImportSessionReset);
-    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); if (touchesFriendData) notifyFriendDataChanged(true); if (touchesStickers) notifyStickerChanged(true); if (touchesPreferences) notifyPreferencesChanged(true); if (touchesSocial) notifySocialChanged(true); if(touchesMoments)notifyMomentsChanged(true); if(touchesChats)notifyLocalChatArchiveChanged(); });
+    }).finally(() => { if (touchesDocuments) notifyDocumentsChanged(); if (touchesBackgrounds) notifyBackgroundsChanged(); if (touchesAgents) notifyAgentsChanged(); if (touchesMemories) notifyMemoryChanged(null, { invalidated: true }); if (touchesBookmarks) notifyBookmarksChanged(); if (touchesProfile) notifyProfileChanged(true); if (touchesFriendData) notifyFriendDataChanged(true); if (touchesStickers) notifyStickerChanged(true); if (touchesPreferences) notifyPreferencesChanged(true); if (touchesSocial) notifySocialChanged(true); if(touchesMoments)notifyMomentsChanged(true); if(touchesChats)notifyLocalChatArchiveChanged(); if(touchesEducation)notifyEducationChanged(true); });
 }

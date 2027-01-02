@@ -2,27 +2,14 @@
  * T15: KnowledgeGraphPanel
  * View the knowledge graph and add custom concept nodes for Sensei.
  */
-import React, { useState, useMemo } from 'react';
-import { X, Network, Plus, Trash2, Search, ChevronRight } from 'lucide-react';
+import React, { useState, useMemo, useRef, useLayoutEffect } from 'react';
+import { X, Network, Plus, Trash2, Search } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useLanguage } from '../context/LanguageContext';
-import { KNOWLEDGE_NODES, KNOWLEDGE_EDGES, getPrerequisites } from '../data/knowledgeGraph';
+import { builtinConcepts,projectCustomGraph,conceptName,searchConcepts,mutateCustomGraph } from '../data/customKnowledgeGraph.js';
+import { CUSTOM_GRAPH_KEY } from '../services/storage/educationAuthority.js';
+import { useEducationSnapshot } from '../hooks/useEducationSnapshot.js';
 import { cn } from '../utils/cn';
-
-const CUSTOM_KG_KEY = 'chat-buddy-custom-kg-nodes';
-
-function loadCustomNodes() {
-    try {
-        const raw = localStorage.getItem(CUSTOM_KG_KEY);
-        return raw ? JSON.parse(raw) : [];
-    } catch (e) { console.warn('[KnowledgeGraph] Failed to load custom nodes:', e?.message); return []; }
-}
-
-function saveCustomNodes(nodes) {
-    try {
-        localStorage.setItem(CUSTOM_KG_KEY, JSON.stringify(nodes));
-    } catch (e) { console.warn('[KnowledgeGraph] Failed to save custom nodes:', e?.message); }
-}
 
 const CATEGORY_COLORS = {
     math: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
@@ -33,16 +20,17 @@ const CATEGORY_COLORS = {
     custom: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-300',
 };
 
-function NodeCard({ node, language, onDelete, isCustom }) {
-    const prereqs = getPrerequisites(node.id).slice(0, 3);
-    const colorCls = CATEGORY_COLORS[node.category] || CATEGORY_COLORS.custom;
+function NodeCard({ node, language, t, concepts, onDelete, busy }) {
+    const prereqs = node.prerequisites;
+    const title = conceptName(node,language);
+    const colorCls = Object.hasOwn(CATEGORY_COLORS,node.category) ? CATEGORY_COLORS[node.category] : CATEGORY_COLORS.custom;
 
     return (
         <div className="flex items-start gap-3 p-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-bg-white)]">
             <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-semibold text-sm text-[var(--color-text-main)]">
-                        {language === 'zh' ? (node.name_zh || node.name) : node.name}
+                        {title}
                     </span>
                     <span className={cn('text-[10px] px-1.5 py-0.5 rounded font-semibold', colorCls)}>
                         {node.category}
@@ -53,24 +41,26 @@ function NodeCard({ node, language, onDelete, isCustom }) {
                         </span>
                     )}
                 </div>
-                {node.description && (
+                <p className="text-[10px] text-[var(--color-text-muted)] break-all">{node.id}</p>
+                {(node.description || node.description_zh) && (
                     <p className="text-xs text-[var(--color-text-muted)] mt-0.5 line-clamp-2">
-                        {language === 'zh' ? (node.description_zh || node.description) : node.description}
+                        {language === 'zh' ? (node.description_zh || node.description) : (node.description || node.description_zh)}
                     </p>
                 )}
                 {prereqs.length > 0 && (
                     <div className="flex items-center gap-1 mt-1 flex-wrap">
-                        <span className="text-[10px] text-[var(--color-text-muted)]">Requires:</span>
+                        <span className="text-[10px] text-[var(--color-text-muted)]">{t('kg_requires')}</span>
                         {prereqs.map(p => (
                             <span key={p} className="text-[10px] px-1 py-0.5 rounded bg-[var(--color-bg-hover)] text-[var(--color-text-muted)]">
-                                {p}
+                                {conceptName(concepts.get(p),language)||p}{!concepts.has(p)?' ('+t('kg_unresolved')+')':''}
                             </span>
                         ))}
                     </div>
                 )}
             </div>
-            {isCustom && (
+            {node.isCustom && (
                 <button
+                    type="button" disabled={busy} aria-label={t('delete')+': '+title}
                     onClick={() => onDelete(node.id)}
                     className="p-1.5 text-[var(--color-text-muted)] hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-[var(--radius-sm)] transition-colors shrink-0"
                 >
@@ -84,49 +74,61 @@ function NodeCard({ node, language, onDelete, isCustom }) {
 export default function KnowledgeGraphPanel({ onClose }) {
     const { t, language } = useLanguage();
     const trapRef = useFocusTrap(true, onClose);
-    const [customNodes, setCustomNodes] = useState(loadCustomNodes);
-    const [search, setSearch] = useState('');
-    const [showAddForm, setShowAddForm] = useState(false);
-    const [newNode, setNewNode] = useState({ name: '', name_zh: '', category: 'custom', description: '', prerequisites: '' });
-    const [activeTab, setActiveTab] = useState('all'); // 'all' | 'custom'
+    const {snapshot,refresh}=useEducationSnapshot();
+    const graph=useMemo(()=>projectCustomGraph(snapshot.raw[CUSTOM_GRAPH_KEY]),[snapshot]);
+    const [search,setSearch]=useState('');
+    const [showAddForm,setShowAddForm]=useState(false);
+    const emptyDraft=()=>({name:'',name_zh:'',description:'',prerequisites:''});
+    const [newNode,setNewNode]=useState(emptyDraft);
+    const [activeTab,setActiveTab]=useState('all');
+    const [pending,setPending]=useState(false);
+    const [error,setError]=useState(null);
+    const operation=useRef(null),formOpened=useRef(null);
 
-    const allNodes = useMemo(() => [
-        ...Object.values(KNOWLEDGE_NODES).map(n => ({ ...n, isCustom: false })),
-        ...customNodes.map(n => ({ ...n, isCustom: true }))
-    ], [customNodes]);
+    useLayoutEffect(()=>()=>{operation.current?.abort();operation.current=null;},[]);
+    const allNodes=useMemo(()=>[...builtinConcepts,...graph.nodes],[graph]);
+    const concepts=useMemo(()=>new Map(allNodes.map(node=>[node.id,node])),[allNodes]);
+    const filtered=useMemo(()=>searchConcepts(allNodes,search,activeTab==='custom'),[allNodes,search,activeTab]);
+    const busy=pending||!graph.writable;
 
-    const filtered = useMemo(() => {
-        const q = search.toLowerCase();
-        return allNodes.filter(n => {
-            if (activeTab === 'custom' && !n.isCustom) return false;
-            if (!q) return true;
-            return n.name?.toLowerCase().includes(q) || n.name_zh?.includes(q) || n.category?.includes(q);
+    const update=async(command,opened,onSuccess)=>{
+        if(operation.current||!graph.writable)return;
+        const controller=new AbortController();operation.current=controller;
+        const active=()=>operation.current===controller;
+        setPending(true);setError(null);
+        try{
+            await mutateCustomGraph(opened,command,{signal:controller.signal});
+            if(active()){refresh();onSuccess?.();}
+        }catch(cause){
+            if(active()){
+                const next=refresh();
+                if(command.kind==='add')formOpened.current=next;
+                const reason=cause?.message;
+                setError(reason==='local_data_busy'?'local_data_busy':
+                    reason==='education_conflict'?'kg_conflict':
+                    reason==='education_invalid_topic'?'kg_name_required':
+                    reason==='education_read_failed'?'kg_read_failed':'kg_save_failed');
+            }
+        }finally{
+            if(active()){operation.current=null;setPending(false);}
+        }
+    };
+    const openForm=()=>{
+        formOpened.current=snapshot;
+        setError(null);setShowAddForm(true);
+    };
+    const cancelForm=()=>{
+        operation.current?.abort();operation.current=null;
+        formOpened.current=null;setPending(false);setError(null);
+        setNewNode(emptyDraft());setShowAddForm(false);
+    };
+    const handleAddNode=()=>{
+        if(!newNode.name.trim()){setError('kg_name_required');return;}
+        return update({kind:'add',draft:newNode},formOpened.current,()=>{
+            formOpened.current=null;setNewNode(emptyDraft());setShowAddForm(false);
         });
-    }, [allNodes, search, activeTab]);
-
-    const handleAddNode = () => {
-        if (!newNode.name.trim()) return;
-        const node = {
-            id: `custom-${Date.now()}`,
-            name: newNode.name.trim(),
-            name_zh: newNode.name_zh.trim() || newNode.name.trim(),
-            category: newNode.category || 'custom',
-            description: newNode.description.trim(),
-            prerequisites: newNode.prerequisites.split(',').map(s => s.trim()).filter(Boolean),
-            isCustom: true,
-        };
-        const updated = [node, ...customNodes];
-        setCustomNodes(updated);
-        saveCustomNodes(updated);
-        setNewNode({ name: '', name_zh: '', category: 'custom', description: '', prerequisites: '' });
-        setShowAddForm(false);
     };
-
-    const handleDeleteCustom = (nodeId) => {
-        const updated = customNodes.filter(n => n.id !== nodeId);
-        setCustomNodes(updated);
-        saveCustomNodes(updated);
-    };
+    const handleDeleteCustom=nodeId=>update({kind:'delete',id:nodeId},snapshot);
 
     return (
         <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4">
@@ -141,7 +143,7 @@ export default function KnowledgeGraphPanel({ onClose }) {
                         <div>
                             <h2 className="font-display font-bold text-[var(--color-text-main)]">{t('kg_title')}</h2>
                             <p className="text-xs text-[var(--color-text-muted)]">
-                                {KNOWLEDGE_NODES.length} {t('kg_builtin')} · {customNodes.length} {t('kg_custom')}
+                                {builtinConcepts.length} {t('kg_builtin')} · {graph.nodes.length} {t('kg_custom')}
                             </p>
                         </div>
                     </div>
@@ -180,6 +182,12 @@ export default function KnowledgeGraphPanel({ onClose }) {
                     </div>
                 </div>
 
+                {/* This catalog does not expand the model-facing graph. */}
+                <p className="px-5 pt-2 text-xs text-[var(--color-text-muted)]">{t('kg_local_only')}</p>
+                {graph.warning && <div className="px-5 pt-2 text-xs text-[var(--color-text-muted)]" role="status">
+                    {t(graph.writable?'kg_retained_warning':'kg_read_failed')}
+                    {!graph.writable && <button className="ml-2 underline" type="button" onClick={refresh}>{t('kg_retry_read')}</button>}
+                </div>}
                 {/* Node List */}
                 <div className="flex-1 overflow-y-auto custom-scrollbar px-5 py-3 space-y-2">
                     {filtered.map(node => (
@@ -187,8 +195,10 @@ export default function KnowledgeGraphPanel({ onClose }) {
                             key={node.id}
                             node={node}
                             language={language}
+                            t={t}
+                            concepts={concepts}
                             onDelete={handleDeleteCustom}
-                            isCustom={node.isCustom}
+                            busy={busy}
                         />
                     ))}
                     {filtered.length === 0 && (
@@ -198,19 +208,20 @@ export default function KnowledgeGraphPanel({ onClose }) {
                     )}
                 </div>
 
+                {error && <p role="alert" className="px-5 py-2 text-xs text-[var(--color-danger)]">{t(error)}</p>}
                 {/* Add Custom Node Form */}
                 {showAddForm && (
                     <div className="px-5 pb-3 pt-3 border-t border-[var(--color-border)] space-y-2.5 bg-[var(--color-bg-hover)]">
                         <p className="text-xs font-semibold text-[var(--color-text-main)]">{t('kg_add_node')}</p>
                         <div className="grid grid-cols-2 gap-2">
-                            <input type="text" placeholder={t('kg_name_en')} value={newNode.name} onChange={e => setNewNode(p => ({ ...p, name: e.target.value }))} className="input-modern text-xs py-2" />
-                            <input type="text" placeholder={t('kg_name_zh')} value={newNode.name_zh} onChange={e => setNewNode(p => ({ ...p, name_zh: e.target.value }))} className="input-modern text-xs py-2" />
+                            <input type="text" placeholder={t('kg_name_en')} value={newNode.name} disabled={pending} onChange={e => setNewNode(p => ({ ...p, name: e.target.value }))} className="input-modern text-xs py-2" />
+                            <input type="text" placeholder={t('kg_name_zh')} value={newNode.name_zh} disabled={pending} onChange={e => setNewNode(p => ({ ...p, name_zh: e.target.value }))} className="input-modern text-xs py-2" />
                         </div>
-                        <input type="text" placeholder={t('kg_description')} value={newNode.description} onChange={e => setNewNode(p => ({ ...p, description: e.target.value }))} className="w-full input-modern text-xs py-2" />
-                        <input type="text" placeholder={t('kg_prerequisites_hint')} value={newNode.prerequisites} onChange={e => setNewNode(p => ({ ...p, prerequisites: e.target.value }))} className="w-full input-modern text-xs py-2" />
+                        <input type="text" placeholder={t('kg_description')} value={newNode.description} disabled={pending} onChange={e => setNewNode(p => ({ ...p, description: e.target.value }))} className="w-full input-modern text-xs py-2" />
+                        <input type="text" placeholder={t('kg_prerequisites_hint')} value={newNode.prerequisites} disabled={pending} onChange={e => setNewNode(p => ({ ...p, prerequisites: e.target.value }))} className="w-full input-modern text-xs py-2" />
                         <div className="flex gap-2">
-                            <button onClick={handleAddNode} className="flex-1 py-2 rounded-[var(--radius-lg)] bg-[var(--color-primary)] text-[var(--color-on-primary)] text-xs font-semibold hover:opacity-90">{t('add')}</button>
-                            <button onClick={() => setShowAddForm(false)} className="px-4 py-2 rounded-[var(--radius-lg)] text-xs text-[var(--color-text-muted)] hover:bg-[var(--color-bg-hover)]">{t('cancel')}</button>
+                            <button type="button" onClick={handleAddNode} disabled={busy} className="flex-1 py-2 rounded-[var(--radius-lg)] bg-[var(--color-primary)] text-[var(--color-on-primary)] text-xs font-semibold hover:opacity-90">{t('kg_add_submit')}</button>
+                            <button type="button" onClick={cancelForm} className="px-4 py-2 rounded-[var(--radius-lg)] text-xs text-[var(--color-text-muted)] hover:bg-[var(--color-bg-hover)]">{t('cancel')}</button>
                         </div>
                     </div>
                 )}
@@ -219,7 +230,7 @@ export default function KnowledgeGraphPanel({ onClose }) {
                 {!showAddForm && (
                     <div className="px-5 pt-3 pb-5 border-t border-[var(--color-border)]">
                         <button
-                            onClick={() => setShowAddForm(true)}
+                            onClick={openForm} disabled={busy}
                             className="w-full flex items-center justify-center gap-2 py-2.5 rounded-[var(--radius-xl)] bg-gradient-to-r from-violet-500 to-purple-600 text-white font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all"
                         >
                             <Plus size={15} />

@@ -27,7 +27,10 @@ test('exports a complete combined account and browser archive and rejects an abo
     const panel = page.getByRole('region', { name: 'Portable account backup' });
     await expect(panel).toBeVisible();
     const record = { key: 'r22-cloud-local', value: [{ text: 'Synthetic local backup record' }], updatedAt: 42 };
-    await page.evaluate(async record => {
+    const learner = { mastered: ['math_arithmetic'], quiz_history: [], preferences: { pace: 'slow' }, historical: 'synthetic learner fixture' };
+    const learnerRaw = JSON.stringify(learner, null, 2);
+    await page.evaluate(async ({ record, learnerRaw }) => {
+        localStorage.setItem('sensei_learner_profile', learnerRaw);
         const db = await new Promise((resolve, reject) => {
             const open = indexedDB.open('chat-buddy-main', 1);
             open.onupgradeneeded = () => open.result.createObjectStore('kv', { keyPath: 'key' });
@@ -42,7 +45,7 @@ test('exports a complete combined account and browser archive and rejects an abo
                 tx.onabort = () => reject(tx.error);
             });
         } finally { db.close(); }
-    }, record);
+    }, { record, learnerRaw });
     const exportButton = panel.getByRole('button', { name: 'Export current account and browser data' });
     const downloaded = page.waitForEvent('download');
     await exportButton.click();
@@ -52,6 +55,12 @@ test('exports a complete combined account and browser archive and rejects an abo
     expect(archive.cloudAccount).toMatchObject({ accountId: tokens.accountId, actorId: tokens.actorId });
     expect(archive.cloudAccount.conversations).toHaveLength(1);
     expect(archive.localStorage['chat-buddy-ai-lang']).toBe('zh');
+    // The exact old learner key is browser-local. Its portable alias must
+    // round-trip through the existing combined archive validation below,
+    // with no implicit migration or actor/account synchronization.
+    expect(archive.localStorage['chat-buddy:sensei-learner-profile']).toEqual(learner);
+    expect(archive.localStorage).not.toHaveProperty('sensei_learner_profile');
+    expect(await page.evaluate(() => localStorage.getItem('sensei_learner_profile'))).toBe(learnerRaw);
     expect(archive.indexedDB['chat-buddy-main'].kv).toContainEqual(record);
     expect(Object.keys(archive.indexedDB)).toHaveLength(5);
     const stored = await request.put(cloud + '/v1/account/backup', { headers, data: { document: original } });

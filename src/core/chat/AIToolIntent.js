@@ -65,6 +65,14 @@ export const TOOL_INTENT_PATTERNS = {
     color_palette: /(?:配色|色板|颜色方案|color palette|colour palette)/i,
 };
 
+// A question about mastery and a request to view existing progress are not
+// an instruction to mark a concept as mastered. Keep the old explicit report
+// and track-progress commands; do not offer this mutating tool for a clear
+// read/inquiry intent merely because it contains a mastery keyword.
+function isLearningProgressInquiry(source) {
+    return /(?:查看|查询|看看|显示).{0,10}(?:学习进度|掌握情况)|(?:是否|有没有|有无|怎么|如何|怎样).{0,16}(?:掌握|学会)|(?:掌握|学会)(?:了|过)?[^。！？.!?]{0,30}[吗么?？]|\b(?:have|did|do|can|could|am)\s+i\b[^.!?]{0,50}\b(?:mastered|master|learned|learn|proficient)\b|\b(?:how|what)\b[^.!?]{0,40}\b(?:master|mastered|learning progress|my progress)\b|\b(?:show|view|check|read)\b[^.!?]{0,25}\b(?:learning progress|my progress)\b/i.test(String(source||''));
+}
+
 /**
  * Convert common calculator phrasing into a small math.js expression without
  * asking a language model to rewrite it. Returns null when the wording is not
@@ -139,6 +147,7 @@ export function buildNativeToolsForAI(ai, latestUserText = '') {
 
     const relevantTools = ai.tools.filter((tool) => {
         if (MODEL_BACKED_TOOL_NAMES.has(tool.name)) return false;
+        if (tool.name==='track_progress' && isLearningProgressInquiry(latestUserText)) return false;
         const intentPattern = TOOL_INTENT_PATTERNS[tool.name];
         return intentPattern ? intentPattern.test(latestUserText) : false;
     });
@@ -163,6 +172,7 @@ export function planExplicitTool(ai, latestUserText = '') {
     const tool = ai.tools.find(
         (candidate) =>
             PREFLIGHT_TOOL_NAMES.has(candidate.name)
+            && (candidate.name!=='track_progress'||!isLearningProgressInquiry(latestUserText))
             && TOOL_INTENT_PATTERNS[candidate.name]?.test(latestUserText)
     );
     if (!tool) return null;
@@ -198,11 +208,9 @@ export function planExplicitTool(ai, latestUserText = '') {
                 name: tool.name,
                 args: {
                     topic: compactTopic,
-                    status: /(?:掌握|学会|mastered)/i.test(latestUserText)
-                        ? 'mastered'
-                        : /(?:卡在|不会|struggl)/i.test(latestUserText)
-                            ? 'struggling'
-                            : 'in_progress',
+                    status: /(?:没(?:有)?掌握|未掌握|不(?:太|完全)?掌握|没(?:有)?学会|未学会|卡在|不会|struggl|(?:not|never|haven[’']t|hasn[’']t)\s+(?:yet\s+)?mastered)/i.test(latestUserText)
+                        ? 'struggling'
+                        : /(?:掌握|学会|mastered)/i.test(latestUserText) ? 'mastered' : 'in_progress',
                 },
             };
         case 'check_prerequisites':

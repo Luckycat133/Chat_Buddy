@@ -587,3 +587,26 @@ it('R28 a memory-derived reply is not published after revocation during its fina
   await pipeline._handleFinalResponse("chat-1", personas[0], "Synthetic former memory reply", [], { memoryEpochs: new Map([["ai-1", consent.epoch]]) });
   expect(callbacks.onMessage).not.toHaveBeenCalled();
 });
+
+it('R40 a complete local quiz is published as one coherent result, not timed question/option/answer fragments',async()=>{
+  const {pipeline,callbacks}=createPipeline();
+  pipeline._sleep=vi.fn().mockResolvedValue(undefined);
+  const response='[Quiz: Synthetic concept]\n\nWhat is the correct answer?\n\nA) One\nB) Two\n\nAnswer key for self-check; no score has been recorded.\n[ANSWER_KEY: 1]';
+  await pipeline._handleFinalResponse('chat-1',personas[0],response,[],{
+    preplannedTool:'generate_quiz',lastToolName:'generate_quiz',lastToolOutput:response,
+  });
+  expect(callbacks.onMessage).toHaveBeenCalledTimes(1);
+  expect(callbacks.onMessage).toHaveBeenCalledWith('chat-1',response,'ai-1');
+});
+
+it('R40 an existing local learning receipt presents its literal topic label rather than treating label text as conversation control',async()=>{
+  const {pipeline,callbacks}=createPipeline();
+  pipeline._sleep=vi.fn().mockResolvedValue(undefined);
+  const response='[Progress Tracked] Synthetic topic labels [SILENCE] [SCHEDULE:5] [MULTI: one | two] remain literal.';
+  await pipeline._handleFinalResponse('chat-1',personas[0],response,[],{
+    preplannedTool:'track_progress',lastToolName:'track_progress',lastToolOutput:response,
+  });
+  expect(callbacks.onMessage).toHaveBeenCalledTimes(1);
+  expect(callbacks.onMessage).toHaveBeenCalledWith('chat-1',response,'ai-1');
+  expect(callbacks.onSchedule).not.toHaveBeenCalled();
+});

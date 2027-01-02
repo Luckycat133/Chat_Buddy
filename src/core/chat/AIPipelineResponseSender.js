@@ -9,6 +9,7 @@ import {
 } from './AIToolRouter';
 
 const SCHEDULE_TAG_GLOBAL_RE = /\[SCHEDULE:(\d+)\]/g;
+const DIRECT_EDUCATION_RESULTS = new Set(['generate_quiz','track_progress','check_prerequisites']);
 
 export async function deliverFinalResponse(
     pipeline,
@@ -35,12 +36,18 @@ export async function deliverFinalResponse(
         TRUNCATED_RESPONSE_MARKER
     );
 
-    if (displayResponse.includes('[SILENCE]')) {
+    // These are already-complete deterministic local receipts, not a
+    // provider's conversational prose. Keep the question, all choices and
+    // self-check note together and interpret no local receipt text as a
+    // narrative control instruction.
+    const localEducationResult = _turnContext.preplannedTool === _turnContext.lastToolName &&
+        DIRECT_EDUCATION_RESULTS.has(_turnContext.preplannedTool);
+    if (!localEducationResult && displayResponse.includes('[SILENCE]')) {
         callbacks.onTyping?.(chatId, ai.id, false);
         return;
     }
 
-    const scheduleMatches = [...displayResponse.matchAll(SCHEDULE_TAG_GLOBAL_RE)];
+    const scheduleMatches = localEducationResult ? [] : [...displayResponse.matchAll(SCHEDULE_TAG_GLOBAL_RE)];
     let cleanResponse = displayResponse;
     if (scheduleMatches.length > 0) {
         const lastSchedule = scheduleMatches[scheduleMatches.length - 1];
@@ -56,7 +63,7 @@ export async function deliverFinalResponse(
         return;
     }
 
-    const bubblePlan = splitReplyIntoBubbles(cleanResponse);
+    const bubblePlan = localEducationResult ? { mode: 'single' } : splitReplyIntoBubbles(cleanResponse);
     if (bubblePlan.mode === 'multi_tag' || bubblePlan.mode === 'multi_plain') {
         for (let i = 0; i < bubblePlan.parts.length; i++) {
             if (!current()) return;
