@@ -5,6 +5,7 @@
  */
 import React, { useState, useCallback } from 'react';
 import { X, Brain, Trophy, RefreshCw, CheckCircle, XCircle } from 'lucide-react';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 import { useSocial } from '../../../context/SocialContext';
 import { getLocalQuizQuestions } from '../../../data/localGameContent';
@@ -18,6 +19,7 @@ const CATEGORIES_ZH = ['常识', '科学', '历史', '流行文化', '科技', '
 
 export default function TriviaQuiz({ aiName: _aiName, onClose }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const { addPoints, updateTaskProgress } = useSocial();
     const [phase, setPhase] = useState('select'); // 'select' | 'playing' | 'result'
     const [category, setCategory] = useState('');
@@ -68,7 +70,7 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
     if (phase === 'select') {
         return (
             <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-                <div className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
+                <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('trivia_title')} className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
                     <div className="flex items-center justify-between px-5 pt-5 pb-3 border-b border-[var(--color-border)]">
                         <div>
                             <h2 className="font-display font-bold text-[var(--color-text-main)] flex items-center gap-2">
@@ -77,7 +79,7 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
                             </h2>
                             <p className="text-xs text-[var(--color-text-muted)]">{t('trivia_select_category')}</p>
                         </div>
-                        <button onClick={onClose} className="p-1.5 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)]">
+                        <button type="button" aria-label={t('close')} onClick={onClose} className="p-1.5 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)]">
                             <X size={16} />
                         </button>
                     </div>
@@ -107,7 +109,7 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
         const emoji = pct >= 80 ? '🏆' : pct >= 60 ? '😊' : '📚';
         return (
             <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm">
-                <div className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
+                <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('trivia_title')} className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
                     <div className="p-6 text-center">
                         <div className="text-5xl mb-3">{emoji}</div>
                         <h2 className="text-xl font-display font-bold text-[var(--color-text-main)]">{t('trivia_finished')}</h2>
@@ -133,7 +135,7 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
     const q = questions[currentQ];
     return (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm">
-            <div className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring flex flex-col max-h-[85vh]">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('trivia_title')} className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring flex flex-col max-h-[85vh]">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 pt-5 pb-3 border-b border-[var(--color-border)]">
                     <div className="flex items-center gap-2">
@@ -151,7 +153,7 @@ export default function TriviaQuiz({ aiName: _aiName, onClose }) {
                                 )} />
                             ))}
                         </div>
-                        <button onClick={onClose} className="p-1.5 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)]">
+                        <button type="button" aria-label={t('close')} onClick={onClose} className="p-1.5 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)]">
                             <X size={16} />
                         </button>
                     </div>

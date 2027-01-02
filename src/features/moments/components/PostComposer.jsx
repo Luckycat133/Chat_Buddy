@@ -305,7 +305,7 @@ function PostComposerForm({ onClose, initialPrompt }) {
                     onChange={(e) => setContent(e.target.value)}
                     placeholder={t('whats_new') || "What's on your mind?"}
                     className="w-full h-40 resize-none outline-none text-[16px] placeholder:text-[var(--color-text-light)]"
-                    autoFocus
+                    data-autofocus="true"
                 />
 
                 {/* Image Grid Preview */}

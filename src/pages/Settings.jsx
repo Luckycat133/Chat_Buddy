@@ -596,9 +596,6 @@ export default function Settings() {
             {showMemorySelector && (
                 <div
                     className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="memory-selector-title"
                 >
                       <button
                           type="button"
@@ -610,7 +607,7 @@ export default function Settings() {
                         ref={memorySelectorRef}
                         tabIndex={-1}
                         className="relative w-full max-w-sm glass-crystal rounded-[var(--radius-2xl)] shadow-floating p-5"
-                        role="document"
+                        role="dialog" aria-modal="true" aria-labelledby="memory-selector-title"
                     >
                         <div className="flex items-center justify-between mb-4">
                             <h3 id="memory-selector-title" className="font-semibold text-[var(--color-text-primary)] flex items-center gap-2">
@@ -654,9 +651,6 @@ export default function Settings() {
             {showPrivacyModal && (
                 <div
                     className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="privacy-modal-title"
                 >
                       <button
                           type="button"
@@ -664,7 +658,7 @@ export default function Settings() {
                           onClick={() => setShowPrivacyModal(false)}
                           aria-label={t('close') || 'Close'}
                       />
-                    <div ref={privacyModalRef} tabIndex={-1} className="relative w-full max-w-md glass-crystal rounded-[var(--radius-2xl)] shadow-floating p-6" role="document">
+                    <div ref={privacyModalRef} tabIndex={-1} className="relative w-full max-w-md glass-crystal rounded-[var(--radius-2xl)] shadow-floating p-6" role="dialog" aria-modal="true" aria-labelledby="privacy-modal-title">
                         <div className="flex items-center justify-between mb-6">
                             <h3 id="privacy-modal-title" className="font-semibold text-[var(--color-text-primary)] flex items-center gap-2">
                                 <Shield size={20} className="text-[var(--color-primary)]" />

@@ -1,5 +1,6 @@
 import React from 'react';
 import { X } from 'lucide-react';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 
 const GAMES = [
@@ -39,6 +40,7 @@ const GAMES = [
 
 export default function GameSelectorPanel({ aiName, onSelectGame, onClose }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const availableGames = GAMES.filter(g => !g.langFilter || g.langFilter === language);
 
     return (
@@ -46,7 +48,7 @@ export default function GameSelectorPanel({ aiName, onSelectGame, onClose }) {
             className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-sm"
             onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
-            <div className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('select_game')} className="w-full sm:max-w-sm bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 pt-5 pb-3 border-b border-[var(--color-border)]">
                     <div>

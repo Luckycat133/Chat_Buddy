@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { X, Megaphone, Pin } from 'lucide-react';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 
 export default function GroupAnnouncement({ announcement, isAdmin, onClose, onSave, onDelete }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const [isEditing, setIsEditing] = useState(!announcement);
     const [content, setContent] = useState(announcement?.content || '');
+    const editorRef = useRef(null);
+    useEffect(() => { if (isEditing) editorRef.current?.focus(); }, [isEditing]);
 
     const handleSave = () => {
         if (!content.trim()) return;
@@ -38,6 +42,7 @@ export default function GroupAnnouncement({ announcement, isAdmin, onClose, onSa
     return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
             <div
+                ref={trapRef} role="dialog" aria-modal="true" aria-label={t('group_announcement')}
                 className="bg-[var(--color-bg-white)] rounded-xl w-full max-w-md overflow-hidden animate-scale-in"
                 onClick={e => e.stopPropagation()}
             >
@@ -49,7 +54,7 @@ export default function GroupAnnouncement({ announcement, isAdmin, onClose, onSa
                             {t('group_announcement')}
                         </h3>
                     </div>
-                    <button onClick={onClose} className="text-white/80 hover:text-white">
+                    <button type="button" aria-label={t('close')} onClick={onClose} className="text-white/80 hover:text-white">
                         <X size={24} />
                     </button>
                 </div>
@@ -65,7 +70,7 @@ export default function GroupAnnouncement({ announcement, isAdmin, onClose, onSa
                                 maxLength={500}
                                 rows={6}
                                 className="w-full px-4 py-3 bg-[var(--color-bg-app)] rounded-lg text-[15px] outline-none focus:ring-2 ring-[var(--color-primary)]/30 resize-none"
-                                autoFocus
+                                ref={editorRef} data-autofocus="true"
                             />
                             <p className="text-xs text-[var(--color-text-muted)] text-right mt-1">
                                 {content.length}/500

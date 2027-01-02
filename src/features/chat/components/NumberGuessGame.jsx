@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { useSocial } from '../../../context/SocialContext';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 import { secureRandomInt } from '../../../utils/randomUtils';
@@ -10,6 +11,7 @@ const WIN_POINTS = 30;
 
 export default function NumberGuessGame({ aiName, onClose, onResult }) {
     const { t } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const { addPoints, updateTaskProgress } = useSocial();
 
     // Lazy state initializer — runs once at mount, not on re-renders
@@ -73,7 +75,7 @@ export default function NumberGuessGame({ aiName, onClose, onResult }) {
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
             onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-            <div className="w-full max-w-sm mx-4 bg-[var(--color-bg-white)] rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-scale-spring">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('number_guess')} className="w-full max-w-sm mx-4 bg-[var(--color-bg-white)] rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-scale-spring">
                 {/* Header */}
                 <div className="relative px-5 pt-5 pb-4"
                     style={{ background: 'linear-gradient(135deg, #6366f1, #8b5cf6)' }}>

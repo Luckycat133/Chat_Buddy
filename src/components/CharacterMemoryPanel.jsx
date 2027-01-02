@@ -139,7 +139,7 @@ function CharacterMemorySession({ character, onClose }) {
     };
 
     return (
-        <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="character-memory-title">
+        <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4">
             {/* Backdrop */}
             <div
                 className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -147,7 +147,7 @@ function CharacterMemorySession({ character, onClose }) {
             />
 
             {/* Panel */}
-            <div ref={focusRef} tabIndex={-1} className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating overflow-hidden flex flex-col max-h-[80vh]">
+            <div ref={focusRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="character-memory-title" className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating overflow-hidden flex flex-col max-h-[80vh]">
                 {/* Header */}
                 <div className="flex items-center justify-between p-5 border-b border-white/10">
                     <div className="flex items-center gap-3">

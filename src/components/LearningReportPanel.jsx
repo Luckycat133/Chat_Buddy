@@ -5,6 +5,7 @@
  */
 import React, { useMemo } from 'react';
 import { X, GraduationCap, Download, TrendingUp, CheckCircle, Circle } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useLanguage } from '../context/LanguageContext';
 import { LOCALES } from '../data/locales';
 import { cn } from '../utils/cn';
@@ -71,6 +72,7 @@ function exportReport(progress, language) {
 
 export default function LearningReportPanel({ onClose }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const progress = useMemo(() => loadProgress(), []);
 
     const avgQuizScore = useMemo(() => {
@@ -84,7 +86,7 @@ export default function LearningReportPanel({ onClose }) {
     return (
         <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-            <div className="relative w-full max-w-md glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('learning_report_title')} className="relative w-full max-w-md glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[var(--color-border)]">
                     <div className="flex items-center gap-3">
@@ -106,7 +108,7 @@ export default function LearningReportPanel({ onClose }) {
                                 <Download size={16} />
                             </button>
                         )}
-                        <button onClick={onClose} className="p-2 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] transition-colors">
+                        <button type="button" aria-label={t('close')} onClick={onClose} className="p-2 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] transition-colors">
                             <X size={18} />
                         </button>
                     </div>

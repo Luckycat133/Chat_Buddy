@@ -115,12 +115,12 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
     const selectedGradient = GRADIENT_OPTIONS.find(g => g.value === color) || GRADIENT_OPTIONS[0];
 
     return (
-        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="agent-editor-title">
+        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-4">
             {/* Backdrop */}
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={close} />
 
             {/* Sheet */}
-            <div ref={trapRef} tabIndex={-1} className={cn(
+            <div ref={trapRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="agent-editor-title" className={cn(
                 'relative z-10 w-full max-w-lg max-h-[90vh] flex flex-col',
                 'glass-strong rounded-3xl border border-[var(--color-border)] shadow-floating',
                 'animate-scale-spring',
@@ -157,7 +157,7 @@ function AgentEditorForm({ agent, onSave, onDelete, onClose }) {
                                 {t('agent_editor_name')} *
                             </span>
                             <input
-                                autoFocus
+                                data-autofocus="true"
                                 disabled={saving}
                                 value={name}
                                 onChange={e => setName(e.target.value)}

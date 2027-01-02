@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, Megaphone, BarChart3, Download, X, Check, Search } from 'lucide-react';
 import { useChat } from './context/ChatContext';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useLanguage } from '../../context/LanguageContext';
 import { cn } from '../../utils/cn';
 import GroupAnnouncement from './components/GroupAnnouncement';
@@ -136,12 +137,12 @@ export default function GroupDetails() {
                     })}
                     {!isDirectChat && (
                         <div className="flex flex-col items-center w-14">
-                            <div
+                            <button type="button" aria-label={t('add_member_title')}
                                 className="w-12 h-12 rounded-[4px] border-2 border-dashed border-[#C7C7CC] flex items-center justify-center mb-1 cursor-pointer hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] transition-colors"
                                 onClick={() => setShowAddMember(true)}
                             >
-                                <span className="text-[24px] text-[#C7C7CC]">+</span>
-                            </div>
+                                <span aria-hidden="true" className="text-[24px] text-[#C7C7CC]">+</span>
+                            </button>
                         </div>
                     )}
                 </div>
@@ -169,8 +170,8 @@ export default function GroupDetails() {
             {/* Group Features */}
             {!isDirectChat && (
                 <div className="bg-[var(--color-bg-white)] mb-2">
-                    <div
-                        className="flex items-center px-4 py-3 border-b border-[var(--color-border-light)] cursor-pointer active:bg-[var(--color-bg-hover)]"
+                    <button type="button"
+                        className="w-full text-left flex items-center px-4 py-3 border-b border-[var(--color-border-light)] cursor-pointer active:bg-[var(--color-bg-hover)]"
                         onClick={() => setShowAnnouncement(true)}
                     >
                         <Megaphone size={20} className="text-[var(--color-primary)] mr-3" />
@@ -183,9 +184,9 @@ export default function GroupDetails() {
                             </span>
                         )}
                         <ChevronRight size={20} className="text-[#C7C7CC]" />
-                    </div>
-                    <div
-                        className="flex items-center px-4 py-3 border-b border-[var(--color-border-light)] cursor-pointer active:bg-[var(--color-bg-hover)]"
+                    </button>
+                    <button type="button"
+                        className="w-full text-left flex items-center px-4 py-3 border-b border-[var(--color-border-light)] cursor-pointer active:bg-[var(--color-bg-hover)]"
                         onClick={() => setShowPoll(true)}
                     >
                         <BarChart3 size={20} className="text-[var(--color-primary)] mr-3" />
@@ -193,7 +194,7 @@ export default function GroupDetails() {
                             {t('group_poll')}
                         </span>
                         <ChevronRight size={20} className="text-[#C7C7CC]" />
-                    </div>
+                    </button>
                 </div>
             )}
 
@@ -301,6 +302,7 @@ export default function GroupDetails() {
 // AddMemberModal Component
 function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMembers }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const [selectedIds, setSelectedIds] = useState([]);
     const [searchTerm, setSearchTerm] = useState('');
 
@@ -331,12 +333,13 @@ function AddMemberModal({ currentParticipants, allPersonas, onClose, onAddMember
     return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
             <div
+                ref={trapRef} role="dialog" aria-modal="true" aria-label={t('add_member_title')}
                 className="bg-[var(--color-bg-white)] rounded-xl w-full max-w-md max-h-[80vh] flex flex-col overflow-hidden animate-scale-in"
                 onClick={e => e.stopPropagation()}
             >
                 {/* Header */}
                 <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)]">
-                    <button onClick={onClose} className="text-[var(--color-text-muted)]">
+                    <button type="button" aria-label={t('close')} onClick={onClose} className="text-[var(--color-text-muted)]">
                         <X size={24} />
                     </button>
                     <h3 className="font-medium text-[17px]">{t('add_member_title')}</h3>

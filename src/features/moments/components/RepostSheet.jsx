@@ -1,13 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Check, Repeat2, Send, X } from 'lucide-react';
 import { useChat } from '../../chat/context/ChatContext';
 import { useMoments } from '../context/MomentsContext';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 
 export default function RepostSheet({ post, authorName, onClose }) {
     const { chats, sendMessage } = useChat();
     const { incrementShare, repostPost } = useMoments();
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
+    const closeTimer = useRef(null);
+    useEffect(() => () => clearTimeout(closeTimer.current), []);
+    const closeAfter = delay => {
+        clearTimeout(closeTimer.current);
+        closeTimer.current = setTimeout(onClose, delay);
+    };
     const [sentTo, setSentTo] = useState(null);
     const [note, setNote] = useState('');
     const [repostedToFeed, setRepostedToFeed] = useState(false);
@@ -17,25 +25,25 @@ export default function RepostSheet({ post, authorName, onClose }) {
         sendMessage(chat.id, formattedContent);
         incrementShare(post.id, { sharerId: 'user-me', target: 'chat', targetId: chat.id });
         setSentTo(chat.id);
-        setTimeout(onClose, 1200);
+        closeAfter(1200);
     };
 
     const handleRepostToMoments = () => {
         repostPost(post.id, note.trim(), 'user-me');
         setRepostedToFeed(true);
-        setTimeout(onClose, 1000);
+        closeAfter(1000);
     };
 
     return (
         <>
             <div className="fixed inset-0 z-40 bg-black/40" onClick={onClose} />
 
-            <div className="fixed bottom-0 left-0 right-0 z-50 max-h-[78vh] rounded-t-[28px] bg-[var(--color-bg-white)] shadow-2xl">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={language === 'zh' ? '更多互动' : 'More ways to share'} className="fixed bottom-0 left-0 right-0 z-50 max-h-[78vh] rounded-t-[28px] bg-[var(--color-bg-white)] shadow-2xl">
                 <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-4">
                     <h3 className="text-[16px] font-semibold text-[var(--color-text-main)]">
                         {language === 'zh' ? '更多互动' : 'More ways to share'}
                     </h3>
-                    <button type="button" onClick={onClose} className="text-[var(--color-text-muted)]">
+                    <button type="button" aria-label={t('close')} onClick={onClose} className="text-[var(--color-text-muted)]">
                         <X size={20} />
                     </button>
                 </div>

@@ -19,8 +19,7 @@ export default function Layout() {
     const navigate = useNavigate();
     const mainRef = useRef(null);
     const prevPathRef = useRef(location.pathname);
-    const [showShortcuts, setShowShortcuts] = useState(false);
-    const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+    const [globalPanel, setGlobalPanel] = useState(null);
     const [logoError, setLogoError] = useState(false);
     const onboarding = useOnboarding();
 
@@ -47,13 +46,13 @@ export default function Layout() {
         ...SHORTCUT_DEFINITIONS.filter(s => s.route).map(s => ({
             key: s.key, ctrl: true, action: () => navigate(s.route),
         })),
-        { key: 'k', ctrl: true, action: () => setShowGlobalSearch(true) },
-        { key: '/', ctrl: true, action: () => setShowShortcuts(prev => !prev) },
-        { key: 'Escape', ctrl: false, action: () => {
-            if (showGlobalSearch) setShowGlobalSearch(false);
-            else if (showShortcuts) setShowShortcuts(false);
-        } },
-    ], [navigate, showShortcuts, showGlobalSearch]);
+        { key: 'k', ctrl: true, action: () => setGlobalPanel('search') },
+        { key: '/', ctrl: true, action: () => setGlobalPanel('shortcuts') },
+        // Escape can cancel a lazily loading panel before it registers its
+        // own modal owner. When neither panel is requested, Escape is not
+        // consumed by the global shortcut layer.
+        ...(globalPanel ? [{ key: 'Escape', ctrl: false, action: () => setGlobalPanel(null) }] : []),
+    ], [navigate, globalPanel]);
 
     useKeyboardShortcuts(shortcuts);
 
@@ -144,15 +143,15 @@ export default function Layout() {
             )}
 
             {/* Keyboard Shortcuts Modal */}
-            {showShortcuts && <KeyboardShortcutsModal onClose={() => setShowShortcuts(false)} />}
+            {globalPanel === 'shortcuts' && <KeyboardShortcutsModal onClose={() => setGlobalPanel(null)} />}
 
             {/* Global Search (Ctrl+K) */}
-            {showGlobalSearch && (
+            {globalPanel === 'search' && (
                 <Suspense fallback={<span role="status" className="sr-only">{t('loading')}</span>}>
                     <MessageSearchPanel
-                        onClose={() => setShowGlobalSearch(false)}
+                        onClose={() => setGlobalPanel(null)}
                         onSelectMessage={(chatId, messageId) => {
-                            setShowGlobalSearch(false);
+                            setGlobalPanel(null);
                             navigate(`/chat/${chatId}`, { state: { targetMessageId: messageId } });
                         }}
                     />

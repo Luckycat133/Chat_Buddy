@@ -101,3 +101,19 @@ test('A01 fresh cloud account lands in Chats with one real unread Mira welcome',
     await second.close();
   }
 });
+
+
+test('cloud Weather Capability dialog owns real keyboard focus and Escape never writes consent', async ({page,request})=>{
+  const tokens=await signIn(request,'r35-weather-'+randomUUID()+'@example.test');
+  await useSession(page,tokens);
+  await page.addInitScript(()=>localStorage.setItem('chat-buddy-lang','"en"'));
+  await page.goto('/chats');await page.getByTestId('first-contact-mira').click();
+  const opener=page.getByRole('button',{name:'Weather Capability',exact:true});await expect(opener).toBeVisible();
+  let writes=0;
+  page.on('request',req=>{if(new URL(req.url()).pathname==='/v1/capabilities/settings'&&req.method()==='POST')writes++;});
+  await opener.click();const sheet=page.getByRole('dialog',{name:'Weather Capability',exact:true});await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId('weather-consent-toggle')).toBeVisible();
+  const close=sheet.getByRole('button',{name:'Cancel',exact:true});await expect(close).toBeFocused();
+  await page.keyboard.press('Shift+Tab');await expect(sheet.getByTestId('weather-save-button')).toBeFocused();
+  await page.keyboard.press('Escape');await expect(sheet).toHaveCount(0);await expect(opener).toBeFocused();expect(writes).toBe(0);
+});

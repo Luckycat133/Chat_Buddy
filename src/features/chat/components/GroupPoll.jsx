@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { X, Plus, Check, BarChart3, Users, Clock } from 'lucide-react';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 
 export default function GroupPoll({ chatId, onClose, onCreatePoll }) {
     const { t } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const [question, setQuestion] = useState('');
     const [options, setOptions] = useState(['', '']);
     const [isMultiChoice, setIsMultiChoice] = useState(false);
@@ -56,12 +58,13 @@ export default function GroupPoll({ chatId, onClose, onCreatePoll }) {
     return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
             <div
+                ref={trapRef} role="dialog" aria-modal="true" aria-label={t('poll_create_title')}
                 className="bg-[var(--color-bg-white)] rounded-xl w-full max-w-md max-h-[80vh] flex flex-col overflow-hidden animate-scale-in"
                 onClick={e => e.stopPropagation()}
             >
                 {/* Header */}
                 <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)]">
-                    <button onClick={onClose} className="text-[var(--color-text-muted)]">
+                    <button type="button" aria-label={t('close')} onClick={onClose} className="text-[var(--color-text-muted)]">
                         <X size={24} />
                     </button>
                     <h3 className="font-medium text-[17px] flex items-center gap-2">

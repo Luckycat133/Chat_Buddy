@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import {
   X,
   Server,
@@ -70,15 +70,6 @@ export default function ApiConfigPanel({ onClose }) {
   const [profileName, setProfileName] = useState("");
   const [showProfileInput, setShowProfileInput] = useState(false);
   const panelRef = useFocusTrap(true, onClose);
-
-  // Close on outside click
-  useEffect(() => {
-    const handler = (e) => {
-      if (panelRef.current && !panelRef.current.contains(e.target)) onClose?.();
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [onClose, panelRef]);
 
   const updateField = (field, value) => {
     setConfig((prev) => ({ ...prev, [field]: value }));

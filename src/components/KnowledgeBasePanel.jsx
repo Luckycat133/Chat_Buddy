@@ -4,6 +4,7 @@
  */
 import React, { useEffect, useState, useRef } from 'react';
 import { X, Database, Trash2, Upload, ToggleLeft, ToggleRight, FileText, FileCode, File, ChevronDown, ChevronUp } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useLanguage } from '../context/LanguageContext';
 import { useDocuments } from '../context/DocumentContext';
 import { cn } from '../utils/cn';
@@ -81,6 +82,7 @@ function DocumentCard({ doc, chunksForDoc, language, t, onDelete, busy }) {
 
 export default function KnowledgeBasePanel({ onClose }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const { documents, ragEnabled, indexedChunks, addDocument, removeDocuments, toggleRAG,
         status = 'ready', storageError, warning, refresh } = useDocuments();
     const fileInputRef = useRef(null);
@@ -164,7 +166,7 @@ export default function KnowledgeBasePanel({ onClose }) {
                 className="absolute inset-0 bg-black/60 backdrop-blur-sm"
                 onClick={onClose}
             />
-            <div role="dialog" aria-modal="true" aria-labelledby="knowledge-base-title" className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-labelledby="knowledge-base-title" className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[var(--color-border)]">
                     <div className="flex items-center gap-3">

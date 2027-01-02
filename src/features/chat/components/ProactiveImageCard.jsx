@@ -26,6 +26,8 @@ import {
     Sliders,
     ImageOff,
 } from 'lucide-react';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 import { STYLE_PRESETS } from '../../../services/proactiveImageService';
 
@@ -135,14 +137,17 @@ function ParamsPanel({ params, onUpdate, onRegenerate, isLoading }) {
 
 // ─── 全屏预览 Modal ───────────────────────────────────────────────────────────
 function LightboxModal({ url, onClose }) {
+    const { t }=useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     return (
-        <div
+        <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('image')}
             className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/85 backdrop-blur-sm"
             onClick={onClose}
         >
             <button
                 className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors duration-200 cursor-pointer"
-                onClick={onClose}
+                type="button" aria-label={t('close')}
+                onClick={event => { event.stopPropagation(); onClose(); }}
             >
                 <X size={18} />
             </button>

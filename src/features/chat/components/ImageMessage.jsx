@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, ZoomIn, Download } from 'lucide-react';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 
@@ -24,14 +25,14 @@ export default function ImageMessage({ url, alt = '', isMe, onClick }) {
     }
 
     return (
-        <div
-            className="relative group cursor-pointer overflow-hidden rounded-xl max-w-[280px] md:max-w-[320px]"
+        <button type="button" aria-label={alt || t('image')} disabled={!onClick}
+            className="block text-left relative group cursor-pointer overflow-hidden rounded-xl max-w-[280px] md:max-w-[320px]"
             onClick={onClick}
         >
             {!isLoaded && (
-                <div className="absolute inset-0 bg-[var(--color-bg-active)] animate-pulse flex items-center justify-center">
-                    <div className="w-8 h-8 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin" />
-                </div>
+                <span className="absolute inset-0 bg-[var(--color-bg-active)] animate-pulse flex items-center justify-center">
+                    <span className="w-8 h-8 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin" />
+                </span>
             )}
             <img
                 src={url}
@@ -44,13 +45,13 @@ export default function ImageMessage({ url, alt = '', isMe, onClick }) {
                 onError={() => setHasError(true)}
             />
             {isLoaded && (
-                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-all duration-200 flex items-center justify-center opacity-0 group-hover:opacity-100">
-                    <div className="w-10 h-10 rounded-full bg-white/90 flex items-center justify-center shadow-lg transform scale-75 group-hover:scale-100 transition-transform">
+                <span className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-all duration-200 flex items-center justify-center opacity-0 group-hover:opacity-100">
+                    <span className="w-10 h-10 rounded-full bg-white/90 flex items-center justify-center shadow-lg transform scale-75 group-hover:scale-100 transition-transform">
                         <ZoomIn size={20} className="text-gray-700" />
-                    </div>
-                </div>
+                    </span>
+                </span>
             )}
-        </div>
+        </button>
     );
 }
 
@@ -61,6 +62,7 @@ export default function ImageMessage({ url, alt = '', isMe, onClick }) {
 export function ImageLightbox({ url, alt = '', isOpen, onClose }) {
     const { t } = useLanguage();
     const [scale, setScale] = useState(1);
+    const trapRef = useFocusTrap(isOpen, onClose);
 
     if (!isOpen) return null;
 
@@ -74,13 +76,14 @@ export function ImageLightbox({ url, alt = '', isOpen, onClose }) {
     };
 
     return (
-        <div
+        <div ref={trapRef} role="dialog" aria-modal="true" aria-label={alt || t('image')}
             className="fixed inset-0 z-[60] bg-black/95 flex items-center justify-center animate-fade-in"
             onClick={onClose}
         >
             {/* Close button */}
             <button
-                onClick={onClose}
+                type="button" aria-label={t('close')}
+                onClick={event => { event.stopPropagation(); onClose(); }}
                 className="absolute top-4 right-4 p-2 text-white/70 hover:text-white hover:bg-white/10 rounded-full transition-all z-10"
             >
                 <X size={28} />

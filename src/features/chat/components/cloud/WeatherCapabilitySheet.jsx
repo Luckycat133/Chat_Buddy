@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CloudSun, X } from 'lucide-react';
+import { useFocusTrap } from '../../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../../context/LanguageContext';
 import {
   authedCloudFetch,
@@ -18,12 +19,23 @@ import {
  */
 export default function WeatherCapabilitySheet({ open, onClose }) {
   const { t } = useLanguage();
+  const trapRef = useFocusTrap(open, onClose);
   const [loadState, setLoadState] = useState('idle'); // idle|loading|ready|error
   const [loadError, setLoadError] = useState(null);
   const [consent, setConsent] = useState(false);
   const [city, setCity] = useState('');
   const [saveState, setSaveState] = useState('idle'); // idle|saving|saved|error
   const [saveError, setSaveError] = useState(null);
+  const session = useRef(null);
+  // Escape can dismiss the sheet during an already-issued consent write.
+  // Its eventual completion must not close or edit a newer open sheet. The
+  // next explicit opening still reads the authoritative settings.
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const owner = { saving: false };
+    session.current = owner;
+    return () => { if (session.current === owner) session.current = null; };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -66,6 +78,9 @@ export default function WeatherCapabilitySheet({ open, onClose }) {
   if (!open) return null;
 
   const handleSave = async () => {
+    const owner = session.current;
+    if (!owner || owner.saving) return;
+    owner.saving = true;
     setSaveState('saving');
     setSaveError(null);
     try {
@@ -81,11 +96,17 @@ export default function WeatherCapabilitySheet({ open, onClose }) {
       if (!res.ok) {
         throw new Error(data?.error?.message || `HTTP ${res.status}`);
       }
-      setSaveState('saved');
-      onClose();
+      if (session.current === owner) {
+        setSaveState('saved');
+        onClose();
+      }
     } catch (err) {
-      setSaveError(err?.message || String(err));
-      setSaveState('error');
+      if (session.current === owner) {
+        setSaveError(err?.message || String(err));
+        setSaveState('error');
+      }
+    } finally {
+      owner.saving = false;
     }
   };
 
@@ -96,7 +117,9 @@ export default function WeatherCapabilitySheet({ open, onClose }) {
       onClick={onClose}
     >
       <div
+        ref={trapRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t('weather_capability_title')}
         className="w-full max-w-md rounded-t-3xl bg-[var(--color-bg-white)] p-5 shadow-xl sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}

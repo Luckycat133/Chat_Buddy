@@ -4,7 +4,7 @@
  * toggle + city and closes, and failures surface as alerts (never fake
  * success).
  */
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import WeatherCapabilitySheet from './WeatherCapabilitySheet';
@@ -137,4 +137,22 @@ describe('WeatherCapabilitySheet', () => {
       'alert',
     );
   });
+  it('a late consent save may settle but cannot close or mutate a reopened keyboard-dismissed sheet', async () => {
+    const user=userEvent.setup(),close=vi.fn();let resolveSave;
+    cloudMocks.authedCloudFetch
+      .mockResolvedValueOnce(settingsResponse())
+      .mockImplementationOnce(()=>new Promise(resolve=>{resolveSave=resolve;}))
+      .mockResolvedValueOnce(settingsResponse({weatherCity:'Newest authoritative city'}));
+    const sheet=open=><LanguageProvider><WeatherCapabilitySheet open={open} onClose={close}/></LanguageProvider>;
+    const view=render(sheet(true));
+    await waitFor(()=>expect(screen.getByTestId('weather-save-button')).toBeEnabled());
+    await user.click(screen.getByTestId('weather-save-button'));
+    await waitFor(()=>expect(screen.getByTestId('weather-save-button')).toBeDisabled());
+    view.rerender(sheet(false));view.rerender(sheet(true));
+    await waitFor(()=>expect(screen.getByTestId('weather-city-input')).toHaveValue('Newest authoritative city'));
+    await act(async()=>resolveSave({ok:true,status:200,json:async()=>({ok:true})}));
+    expect(close).not.toHaveBeenCalled();expect(screen.getByTestId('weather-city-input')).toHaveValue('Newest authoritative city');
+    expect(cloudMocks.authedCloudFetch.mock.calls.filter(([,options])=>options?.method==='POST')).toHaveLength(1);
+  });
+
 });

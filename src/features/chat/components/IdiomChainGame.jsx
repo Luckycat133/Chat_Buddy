@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X, Trophy, RefreshCw } from 'lucide-react';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { useLanguage } from '../../../context/LanguageContext';
 import { useSocial } from '../../../context/SocialContext';
 import { findNextIdiom, getIdiomMeaning, isKnownIdiom } from '../../../data/localGameContent';
@@ -8,6 +9,7 @@ const POINTS_PER_ROUND = 5;
 
 export default function IdiomChainGame({ aiName, onClose, onResult }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const { addPoints, updateTaskProgress } = useSocial();
 
     const [input, setInput] = useState('');
@@ -122,7 +124,7 @@ export default function IdiomChainGame({ aiName, onClose, onResult }) {
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
             onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
-            <div className="w-full max-w-sm mx-4 bg-[var(--color-bg-white)] rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-scale-spring flex flex-col max-h-[90vh]">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('game_idiom_chain')} className="w-full max-w-sm mx-4 bg-[var(--color-bg-white)] rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-scale-spring flex flex-col max-h-[90vh]">
                 {/* Header */}
                 <div
                     className="relative px-5 pt-5 pb-4 flex-shrink-0"

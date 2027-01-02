@@ -57,7 +57,7 @@ function AvatarSelectorSession({ onClose, currentAvatar, onSelect }) {
     const fileInputRef = useRef(null);
     const { busy: isUploading, error, select, cancel } = useAvatarDecode(QUICK_AVATAR_LIMIT);
     const handleCancel = () => { cancel(); onClose(); };
-    const dialogRef = useFocusTrap(!showAdvancedUploader, handleCancel);
+    const dialogRef = useFocusTrap(true, handleCancel);
 
     const handlePresetSelect = (avatarPath) => { cancel(); setSelectedAvatar(avatarPath); };
     const handleFileUpload = e => {

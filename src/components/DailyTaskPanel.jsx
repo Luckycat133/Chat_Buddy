@@ -1,12 +1,14 @@
 import React from 'react';
 import { X, CheckCircle2, Circle, ChevronRight, Star } from 'lucide-react';
 import { useSocial } from '../context/SocialContext';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useLanguage } from '../context/LanguageContext';
 import { cn } from '../utils/cn';
 
 export default function DailyTaskPanel({ onClose }) {
     const { getDailyTasks, getDailyTaskProgress, points } = useSocial();
     const { t } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
 
     const tasks = getDailyTasks();
     const { completed, total, totalPoints } = getDailyTaskProgress();
@@ -15,7 +17,7 @@ export default function DailyTaskPanel({ onClose }) {
     return (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-sm"
             onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-            <div className="w-full sm:max-w-md bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('daily_tasks')} className="w-full sm:max-w-md bg-[var(--color-bg-white)] rounded-t-[var(--radius-2xl)] sm:rounded-[var(--radius-2xl)] shadow-floating overflow-hidden animate-fade-slide-up sm:animate-scale-spring">
                 {/* Header */}
                 <div className="relative px-6 pt-6 pb-4"
                     style={{ background: 'linear-gradient(135deg, var(--color-primary), #f97316)' }}>

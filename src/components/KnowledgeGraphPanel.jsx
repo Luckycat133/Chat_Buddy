@@ -4,6 +4,7 @@
  */
 import React, { useState, useMemo } from 'react';
 import { X, Network, Plus, Trash2, Search, ChevronRight } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useLanguage } from '../context/LanguageContext';
 import { KNOWLEDGE_NODES, KNOWLEDGE_EDGES, getPrerequisites } from '../data/knowledgeGraph';
 import { cn } from '../utils/cn';
@@ -82,6 +83,7 @@ function NodeCard({ node, language, onDelete, isCustom }) {
 
 export default function KnowledgeGraphPanel({ onClose }) {
     const { t, language } = useLanguage();
+    const trapRef = useFocusTrap(true, onClose);
     const [customNodes, setCustomNodes] = useState(loadCustomNodes);
     const [search, setSearch] = useState('');
     const [showAddForm, setShowAddForm] = useState(false);
@@ -129,7 +131,7 @@ export default function KnowledgeGraphPanel({ onClose }) {
     return (
         <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-            <div className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
+            <div ref={trapRef} role="dialog" aria-modal="true" aria-label={t('kg_title')} className="relative w-full max-w-lg glass-crystal rounded-[var(--radius-2xl)] shadow-floating flex flex-col max-h-[85vh] overflow-hidden animate-scale-spring">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[var(--color-border)]">
                     <div className="flex items-center gap-3">
@@ -143,7 +145,7 @@ export default function KnowledgeGraphPanel({ onClose }) {
                             </p>
                         </div>
                     </div>
-                    <button onClick={onClose} className="p-2 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] transition-colors">
+                    <button type="button" aria-label={t('close')} onClick={onClose} className="p-2 rounded-full hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] transition-colors">
                         <X size={18} />
                     </button>
                 </div>
